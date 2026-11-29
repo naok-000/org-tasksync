@@ -97,9 +97,15 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
    cd ios && xcodegen generate
    ```
 
-   生成済みのプロジェクトは CI の成果物（`OrgTaskSync-xcodeproj`）からもダウンロードできます。
+   プロジェクトは共通ロジックのパッケージ（`ios/TaskSyncCore`）を相対パスで参照しています。`OrgTaskSync.xcodeproj` は必ず clone した `ios/` の中で生成・使用してください。別の場所に移したりコピーしたりすると `Unable to resolve module dependency: 'TaskSyncCore'` になります。
 3. `ios/OrgTaskSync.xcodeproj` を開き、ターゲット OrgTaskSync の「Signing & Capabilities」で Team を自分の Apple ID にします。Bundle Identifier が他と重なる場合は変えてください。
 4. iPhone をつないで Run します。無料の Apple ID の場合、7 日ごとに再インストールが必要です。
+
+`Unable to resolve module dependency: 'TaskSyncCore'` と出る場合：
+
+- 開いているのが clone した `ios/OrgTaskSync.xcodeproj` か確認する（同じ `ios/` に `TaskSyncCore/` フォルダがあること）
+- Xcode のメニュー File → Packages → Reset Package Caches を実行し、続けて Product → Clean Build Folder（⇧⌘K）を実行してからビルドし直す
+- それでも直らなければ、Xcode を閉じて `ios/OrgTaskSync.xcodeproj` を削除し、`xcodegen generate` で作り直す
 
 ### 3.2 アクセストークン
 
