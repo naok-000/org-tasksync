@@ -39,9 +39,14 @@ struct SyncStatusView: View {
 
     private var statusSection: some View {
         Section {
-            LabeledContent("状態") {
-                Label(model.phase.title, systemImage: model.phase.systemImage)
-                    .foregroundStyle(statusColor)
+            HStack {
+                Text("状態")
+                Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: model.phase.systemImage)
+                    Text(model.phase.title)
+                }
+                .foregroundStyle(statusColor)
             }
             if case .error(let message) = model.phase {
                 Text(message)

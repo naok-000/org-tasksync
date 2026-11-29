@@ -76,9 +76,13 @@ struct AgendaView: View {
                     Button {
                         showCapture = true
                     } label: {
-                        Label("新規タスク", systemImage: "plus.circle.fill")
-                            .labelStyle(.titleAndIcon)
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle.fill")
+                            Text("新規タスク")
+                        }
+                        .fontWeight(.semibold)
                     }
+                    .accessibilityLabel("新規タスク")
                 }
             }
             .sheet(isPresented: $showCapture) {

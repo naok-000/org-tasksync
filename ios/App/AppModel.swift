@@ -22,7 +22,7 @@ enum SyncPhase: Equatable {
 
     var systemImage: String {
         switch self {
-        case .notConfigured: return "icloud.slash"
+        case .notConfigured: return "exclamationmark.arrow.triangle.2.circlepath"
         case .synced: return "checkmark.circle"
         case .syncing: return "arrow.triangle.2.circlepath"
         case .offline: return "wifi.slash"
