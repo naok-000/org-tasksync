@@ -93,6 +93,12 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+      - name: Print small screenshots (for reviewing from the job log)
+        run: |
+          for f in agenda-light agenda-dark detail-light capture-light sync-light all-light; do
+            sips -Z 900 -s format jpeg -s formatOptions 40 "screenshots/$f.png" --out "/tmp/$f.jpg" >/dev/null
+            echo "SCREENSHOT $f $(base64 -i /tmp/$f.jpg | tr -d '\n')"
+          done
       - name: Upload Xcode project
         uses: actions/upload-artifact@v4
         with:
