@@ -99,6 +99,13 @@ public struct OpDraft: Hashable, Sendable {
     public var file: String?
     public var fields: [String: JSONValue]?
 
+    public init(op: Op.Kind, id: String, field: String? = nil, value: JSONValue? = nil,
+                base: String? = nil, parent: String? = nil, file: String? = nil,
+                fields: [String: JSONValue]? = nil) {
+        self.op = op; self.id = id; self.field = field; self.value = value
+        self.base = base; self.parent = parent; self.file = file; self.fields = fields
+    }
+
     public static func set(_ id: String, _ field: String, _ value: JSONValue, base: String? = nil) -> OpDraft {
         OpDraft(op: .set, id: id, field: field, value: value, base: base)
     }
