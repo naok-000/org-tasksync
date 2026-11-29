@@ -53,11 +53,15 @@ jobs:
           command -v xcodegen >/dev/null || brew install xcodegen
           cd ios && xcodegen generate
       - name: Build
+        shell: bash {0}
         run: |
           xcodebuild -project ios/OrgTaskSync.xcodeproj -scheme OrgTaskSync \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO build | tail -200
-          exit ${PIPESTATUS[0]}
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1
+          status=$?
+          grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -100
+          [ $status -eq 0 ] || tail -40 build.log
+          exit $status
       - name: Upload Xcode project
         uses: actions/upload-artifact@v4
         with:

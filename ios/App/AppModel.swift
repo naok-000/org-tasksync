@@ -75,7 +75,7 @@ final class AppModel {
         monitor.start(queue: DispatchQueue(label: "OrgTaskSync.network"))
     }
 
-    static var defaultDirectory: URL {
+    nonisolated static var defaultDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OrgTaskSync", isDirectory: true)
     }

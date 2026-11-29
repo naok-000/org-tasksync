@@ -199,6 +199,14 @@ putting the key here you can use `org-tasksync-encryption-key-file'."
   (format "%s|%s|%s" (org-tasksync-op-ts op) (org-tasksync-op-dev op)
           (org-tasksync-op-seq op)))
 
+(defun org-tasksync--stamp< (a b)
+  "Compare stamp strings \"TS|DEV|SEQ\" in operation order."
+  (let ((pa (split-string a "|")) (pb (split-string b "|")))
+    (cond ((not (equal (nth 0 pa) (nth 0 pb))) (string< (nth 0 pa) (nth 0 pb)))
+          ((not (equal (nth 1 pa) (nth 1 pb))) (string< (nth 1 pa) (nth 1 pb)))
+          (t (< (string-to-number (or (nth 2 pa) "0"))
+                (string-to-number (or (nth 2 pb) "0")))))))
+
 (defun org-tasksync--op< (a b)
   (let ((ta (org-tasksync-op-ts a)) (tb (org-tasksync-op-ts b)))
     (cond ((string< ta tb) t)
@@ -526,7 +534,8 @@ putting the key here you can use `org-tasksync-encryption-key-file'."
   id created parent file
   (values (make-hash-table :test 'equal))
   (stamps (make-hash-table :test 'equal))
-  conflicts)
+  conflicts
+  created-stamp)
 
 (defun org-tasksync-node-get (node field)
   (gethash field (org-tasksync-node-values node)
@@ -570,6 +579,8 @@ Also return the largest ts seen as the second value of a cons:
           (setq max-ts (org-tasksync-op-ts op)))
         (pcase (org-tasksync-op-op op)
           ("create"
+           (unless (org-tasksync-node-created-stamp node)
+             (setf (org-tasksync-node-created-stamp node) stamp))
            (setf (org-tasksync-node-created node) t
                  (org-tasksync-node-parent node) (org-tasksync-op-parent op)
                  (org-tasksync-node-file node) (org-tasksync-op-file op))
@@ -1141,10 +1152,15 @@ NODE is the merged state of the same id (or nil when unknown)."
                         when (and (org-tasksync-node-created node)
                                   (not (string-prefix-p "#" id)))
                         collect id)))
+      ;; Parents before children; siblings in the order they were created.
       (setq ids (sort ids (lambda (a b)
                             (let ((da (length (org-tasksync--ancestors state a)))
-                                  (db (length (org-tasksync--ancestors state b))))
-                              (if (/= da db) (< da db) (string< a b))))))
+                                  (db (length (org-tasksync--ancestors state b)))
+                                  (sa (or (org-tasksync-node-created-stamp (gethash a state)) ""))
+                                  (sb (or (org-tasksync-node-created-stamp (gethash b state)) "")))
+                              (cond ((/= da db) (< da db))
+                                    ((not (equal sa sb)) (org-tasksync--stamp< sa sb))
+                                    (t (string< a b)))))))
       (dolist (id ids)
         (let* ((node (gethash id state))
                (entry (gethash id entries))
