@@ -995,6 +995,11 @@ Return the level for the new heading."
           (or org-tasksync-files (org-agenda-files t))))
 
 (defun org-tasksync--file-buffer (file)
+  (let ((buf (find-buffer-visiting file)))
+    ;; A file changed on disk behind an unmodified buffer: read it again.
+    (when (and buf (not (buffer-modified-p buf)) (file-exists-p file)
+               (not (verify-visited-file-modtime buf)))
+      (with-current-buffer buf (revert-buffer t t t))))
   (or (find-buffer-visiting file)
       (let ((org-inhibit-startup t))
         (find-file-noselect file))))

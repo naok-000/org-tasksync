@@ -508,5 +508,55 @@
                        (insert (org-tasksync-test--read-org "inbox.org"))
                        (count-matches "共有" (point-min) (point-max)))))))))
 
+(defun org-tasksync-test--git-wait ()
+  "Run the git transport and wait for it.  Return non-nil on success."
+  (let ((result 'pending))
+    (org-tasksync--git (lambda (ok) (setq result ok)))
+    (with-timeout (30 (error "git timed out"))
+      (while (eq result 'pending) (accept-process-output nil 0.05)))
+    result))
+
+(ert-deftest org-tasksync-test-git-transport ()
+  (skip-unless (executable-find "git"))
+  (org-tasksync-test--with-sandbox
+    (let* ((bare (expand-file-name "remote.git" org-tasksync-test--base))
+           (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example.com"
+                                          "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example.com")
+                                        process-environment))
+           (clone (lambda (name)
+                    (let ((dir (expand-file-name name org-tasksync-test--base)))
+                      (should (zerop (call-process "git" nil nil nil "clone" "-q" bare dir)))
+                      dir))))
+      (should (zerop (call-process "git" nil nil nil "init" "-q" "--bare" "-b" "main" bare)))
+      (let ((org-tasksync-transport 'git))
+        (org-tasksync-test--as "mac"
+          (let ((org-tasksync-directory (funcall clone "sync-mac")))
+            (org-tasksync-test--write-org "inbox.org" "* TODO Git で運ぶ\n")
+            (org-tasksync-test--sync)
+            ;; First push to an empty remote.
+            (should (org-tasksync-test--git-wait))))
+        (org-tasksync-test--as "linux"
+          (let ((org-tasksync-directory (funcall clone "sync-linux")))
+            (org-tasksync-test--sync)
+            (should (string-match-p "Git で運ぶ" (org-tasksync-test--read-org "inbox.org")))
+            (org-tasksync-test--edit "inbox.org" (re-search-forward "Git") (org-todo "DONE"))
+            (org-tasksync-test--sync)
+            (should (org-tasksync-test--git-wait))))
+        (org-tasksync-test--as "mac"
+          (let ((org-tasksync-directory (expand-file-name "sync-mac" org-tasksync-test--base)))
+            ;; The mac has a new local change too: pull --rebase must merge both.
+            (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO 二つ目\n"))
+            (org-tasksync-test--sync)
+            (should (org-tasksync-test--git-wait))
+            (org-tasksync-test--sync)
+            (let ((text (org-tasksync-test--read-org "inbox.org")))
+              (should (string-match-p "^\\* DONE Git で運ぶ" text))
+              (should (string-match-p "^\\* TODO 二つ目" text)))))
+        (org-tasksync-test--as "linux"
+          (let ((org-tasksync-directory (expand-file-name "sync-linux" org-tasksync-test--base)))
+            (should (org-tasksync-test--git-wait))
+            (org-tasksync-test--sync)
+            (should (string-match-p "^\\* TODO 二つ目" (org-tasksync-test--read-org "inbox.org")))))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

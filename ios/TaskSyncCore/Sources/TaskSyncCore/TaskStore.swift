@@ -124,6 +124,15 @@ public final class TaskStore {
         rebuild()
     }
 
+    /// Add operations as if they had been received from another device (previews, demos, tests).
+    public func addRemote(_ ops: [Op], name: String) {
+        var log = data.remote[name] ?? RemoteLog(sha: "", ops: [], unreadable: 0)
+        log.ops += ops
+        data.remote[name] = log
+        save()
+        rebuild()
+    }
+
     // MARK: Sync
 
     public func sync(using transport: LogTransport) async throws {

@@ -51,13 +51,14 @@ final class AppModel {
     static let keyAccount = "encryption-key"
 
     init(directory: URL? = AppModel.defaultDirectory) {
-        let settings = SyncSettings.load()
+        let settings = Demo.isEnabled ? SyncSettings() : SyncSettings.load()
         self.settings = settings
-        store = TaskStore(directory: directory, device: settings.deviceName)
+        store = TaskStore(directory: Demo.isEnabled ? nil : directory, device: settings.deviceName)
+        if Demo.isEnabled { Demo.populate(store) }
         if store.device != settings.deviceName {
             // The store already belongs to a device name; it wins.
             self.settings.deviceName = store.device
-            self.settings.save()
+            if !Demo.isEnabled { self.settings.save() }
         }
         applyCipher()
         refresh()

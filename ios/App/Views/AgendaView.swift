@@ -6,10 +6,11 @@ struct AgendaView: View {
     @AppStorage("agendaRange") private var range: AgendaRange = .week
     @State private var showCapture = false
     @State private var showSync = false
+    @State private var path: [String] = []
 
     var body: some View {
         let sections = model.agenda(range)
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 ForEach(sections) { section in
                     Section(section.title) {
@@ -86,6 +87,17 @@ struct AgendaView: View {
             .sheet(isPresented: $showSync) {
                 SyncStatusView()
             }
+            .onAppear(perform: openDemoScreen)
+        }
+    }
+
+    private func openDemoScreen() {
+        switch Demo.screen {
+        case "detail": path = ["d1"]
+        case "capture": showCapture = true
+        case "sync": showSync = true
+        case "all": range = .all
+        default: break
         }
     }
 
