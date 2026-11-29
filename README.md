@@ -3,7 +3,7 @@
 Emacs の org-mode で管理している TODO を、Mac・Linux の Emacs と iPhone のどこから操作しても同じ状態にそろえるための仕組みです。
 
 - **状態ではなく操作を記録する。** 各端末は自分専用のログ（`log/<端末名>.jsonl`）にだけ追記し、全員のログを読んでフィールドごとに新しい方を採用します。同じファイルを複数の端末が書き換えないので、ファイル同期でのコンフリクトが起きません。
-- **常時起動のサーバーは不要。** ログの置き場は GitHub のプライベートリポジトリです。Emacs は `git`、iPhone は GitHub API を使い、どちらも自動で同期します。
+- **常時起動のサーバーは不要。** v1 のログの置き場は GitHub のプライベートリポジトリです。Emacs は `git`、iPhone は GitHub API を使い、どちらも自動で同期します。これは個人で使う範囲での選択で、ログは汎用のファイルなので WebDAV などにも移せます（[0002](docs/decisions/0002-transport-ethics.md)）。
 - **Emacs 側の体験はそのまま。** org-capture・org-agenda・普通の編集が使えます。
 - **iPhone はオフラインでも使える。** つながったときに送ります。
 - **暗号化もできる（任意）。** ChaCha20-Poly1305 で 1 行ずつ暗号化します。
@@ -14,6 +14,7 @@ Emacs の org-mode で管理している TODO を、Mac・Linux の Emacs と iP
 | --- | --- |
 | [`docs/VISION.md`](docs/VISION.md) | 目指す姿と受け入れシナリオ |
 | [`docs/design/screens.md`](docs/design/screens.md) | iPhone アプリの画面と表示内容 |
+| [`docs/design/screenshots/`](docs/design/screenshots/) | シミュレーターで撮った画面（Actions の「Screenshots」を手動実行すると更新） |
 | [`docs/protocol.md`](docs/protocol.md) | ログの形式とマージの規則（Emacs と iOS で共通） |
 | [`docs/setup.md`](docs/setup.md) | **セットアップ手順** |
 | [`docs/decisions/`](docs/decisions/) | 設計上の判断の記録 |
