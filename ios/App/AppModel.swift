@@ -1,0 +1,232 @@
+import Foundation
+import Network
+import Observation
+import TaskSyncCore
+
+enum SyncPhase: Equatable {
+    case notConfigured
+    case synced
+    case syncing
+    case offline
+    case error(String)
+
+    var title: String {
+        switch self {
+        case .notConfigured: return "未設定"
+        case .synced: return "同期済み"
+        case .syncing: return "同期中"
+        case .offline: return "オフライン"
+        case .error: return "エラー"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .notConfigured: return "icloud.slash"
+        case .synced: return "checkmark.circle"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .offline: return "wifi.slash"
+        case .error: return "exclamationmark.triangle"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var state = TaskState()
+    private(set) var pending: [Op] = []
+    private(set) var devices: [TaskStore.DeviceInfo] = []
+    private(set) var lastSync: Date?
+    private(set) var phase: SyncPhase = .notConfigured
+    private(set) var isOnline = true
+    private(set) var settings: SyncSettings
+    private(set) var canRenameDevice = true
+
+    @ObservationIgnored let store: TaskStore
+    @ObservationIgnored private let monitor = NWPathMonitor()
+    @ObservationIgnored private var pendingSync: Task<Void, Never>?
+
+    static let tokenAccount = "github-token"
+    static let keyAccount = "encryption-key"
+
+    init(directory: URL? = AppModel.defaultDirectory) {
+        let settings = SyncSettings.load()
+        self.settings = settings
+        store = TaskStore(directory: directory, device: settings.deviceName)
+        if store.device != settings.deviceName {
+            // The store already belongs to a device name; it wins.
+            self.settings.deviceName = store.device
+            self.settings.save()
+        }
+        applyCipher()
+        refresh()
+        phase = transport == nil ? .notConfigured : .synced
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                let wasOffline = !self.isOnline
+                self.isOnline = online
+                if online && wasOffline { self.scheduleSync(after: .milliseconds(500)) }
+                if !online && self.transport != nil { self.phase = .offline }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "OrgTaskSync.network"))
+    }
+
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("OrgTaskSync", isDirectory: true)
+    }
+
+    // MARK: Derived data
+
+    var keywords: Keywords { state.keywords }
+
+    func agenda(_ range: AgendaRange, today: Date = Date()) -> [AgendaSection] {
+        Agenda.sections(state, today: CivilDate(today), range: range)
+    }
+
+    func node(_ id: String?) -> TaskNode? { id.flatMap { state.nodes[$0] } }
+
+    func describe(_ op: Op) -> String { OpDescriber.describe(op, state: state) }
+
+    /// "親 › 子" style path for a heading.
+    func path(of id: String) -> String {
+        (state.ancestors(of: id).reversed().compactMap { state.nodes[$0]?.title } + [state.nodes[id]?.title ?? ""])
+            .joined(separator: " › ")
+    }
+
+    // MARK: Actions
+
+    func perform(_ drafts: [OpDraft]) {
+        guard !drafts.isEmpty else { return }
+        do {
+            try store.record(drafts)
+        } catch {
+            phase = .error("変更を保存できませんでした: \(error.localizedDescription)")
+        }
+        refresh()
+        scheduleSync()
+    }
+
+    func complete(_ node: TaskNode) {
+        perform(TaskActions.complete(node, keywords: keywords, now: LocalDateTime(Date())))
+    }
+
+    func postpone(_ node: TaskNode) { perform(TaskActions.postpone(node, days: 1)) }
+    func cancel(_ node: TaskNode) { perform(TaskActions.cancel(node, keywords: keywords)) }
+    func archive(_ node: TaskNode) { perform(TaskActions.archive(node)) }
+
+    func set(_ node: TaskNode, _ field: String, _ value: JSONValue) {
+        perform(TaskActions.set(node, field, value))
+    }
+
+    func move(_ node: TaskNode, under parentID: String?) {
+        perform(TaskActions.move(node, under: self.node(parentID)))
+    }
+
+    func create(title: String, body: String, scheduled: OrgTimestamp?, deadline: OrgTimestamp?,
+                tags: [String], parentID: String?) {
+        perform([TaskActions.create(title: title, body: body, todo: keywords.todoKeyword,
+                                    scheduled: scheduled?.string, deadline: deadline?.string,
+                                    tags: tags, parent: node(parentID))])
+    }
+
+    // MARK: Settings
+
+    var token: String { Keychain.get(Self.tokenAccount) ?? "" }
+    var encryptionKey: String { Keychain.get(Self.keyAccount) ?? "" }
+
+    func update(settings new: SyncSettings, token: String, encryptionKey: String) {
+        var new = new
+        if new.deviceName != settings.deviceName {
+            let name = new.deviceName.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            if !name.isEmpty && store.rename(device: name) {
+                new.deviceName = name
+            } else {
+                new.deviceName = store.device
+            }
+        }
+        let destinationChanged = !new.sameDestination(as: settings)
+        settings = new
+        settings.save()
+        if token != self.token { Keychain.set(token, for: Self.tokenAccount) }
+        if encryptionKey != self.encryptionKey { Keychain.set(encryptionKey, for: Self.keyAccount) }
+        applyCipher()
+        if destinationChanged { store.resetRemote() }
+        refresh()
+        if transport == nil {
+            phase = .notConfigured
+        } else {
+            scheduleSync(after: .milliseconds(300))
+        }
+    }
+
+    var encryptionKeyIsValid: Bool {
+        (try? ChaChaPolyCipher(base64Key: encryptionKey)) != nil
+    }
+
+    private func applyCipher() {
+        store.cipher = settings.encryption ? (try? ChaChaPolyCipher(base64Key: encryptionKey)) : nil
+    }
+
+    // MARK: Sync
+
+    var transport: LogTransport? {
+        guard settings.transport == .github,
+              !settings.owner.isEmpty, !settings.repo.isEmpty, !token.isEmpty else { return nil }
+        return GitHubTransport(owner: settings.owner.trimmingCharacters(in: .whitespaces),
+                               repo: settings.repo.trimmingCharacters(in: .whitespaces),
+                               branch: settings.branch.isEmpty ? "main" : settings.branch,
+                               directory: settings.directory.isEmpty ? "log" : settings.directory,
+                               token: token)
+    }
+
+    func scheduleSync(after delay: Duration = .seconds(2)) {
+        pendingSync?.cancel()
+        pendingSync = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.sync()
+        }
+    }
+
+    func sync() async {
+        guard let transport else {
+            phase = .notConfigured
+            return
+        }
+        guard isOnline else {
+            phase = .offline
+            return
+        }
+        if settings.encryption && store.cipher == nil {
+            phase = .error("暗号化の鍵が正しくありません")
+            return
+        }
+        phase = .syncing
+        do {
+            try await store.sync(using: transport)
+            refresh()
+            let unreadable = store.unreadableLines
+            phase = unreadable > 0 ? .error("読めない行が \(unreadable) 行あります（暗号化の鍵を確認してください）") : .synced
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut,
+                                              .cannotFindHost, .cannotConnectToHost].contains(error.code) {
+            refresh()
+            phase = .offline
+        } catch {
+            refresh()
+            phase = .error(error.localizedDescription)
+        }
+    }
+
+    private func refresh() {
+        state = store.state
+        pending = store.pendingOps
+        devices = store.devices
+        lastSync = store.lastSync
+        canRenameDevice = !store.hasOwnOps
+    }
+}

@@ -1,0 +1,104 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+
+public enum CipherError: Error {
+    case unavailable
+    case invalidKey
+    case authenticationFailed
+}
+
+/// Encrypts / decrypts a single log line.
+public protocol LineCipher: Sendable {
+    /// Returns nonce || ciphertext || tag.
+    func seal(_ plaintext: Data) throws -> Data
+    func open(_ sealed: Data) throws -> Data
+}
+
+#if canImport(CryptoKit)
+/// ChaCha20-Poly1305 (RFC 8439), compatible with the Emacs implementation.
+public struct ChaChaPolyCipher: LineCipher {
+    let key: SymmetricKey
+
+    public init(base64Key: String) throws {
+        guard let data = Data(base64Encoded: base64Key.trimmingCharacters(in: .whitespacesAndNewlines)),
+              data.count == 32 else { throw CipherError.invalidKey }
+        key = SymmetricKey(data: data)
+    }
+
+    public static func generateKey() -> String {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
+    }
+
+    public func seal(_ plaintext: Data) throws -> Data {
+        try ChaChaPoly.seal(plaintext, using: key).combined
+    }
+
+    public func open(_ sealed: Data) throws -> Data {
+        do {
+            return try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: sealed), using: key)
+        } catch {
+            throw CipherError.authenticationFailed
+        }
+    }
+}
+#endif
+
+public enum LineCodec {
+    static let encryptedPrefix = "E1:"
+
+    static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return e
+    }()
+
+    public static func encode(_ op: Op, cipher: LineCipher?) throws -> String {
+        let json = try encoder.encode(op)
+        guard let cipher else { return String(decoding: json, as: UTF8.self) }
+        return encryptedPrefix + (try cipher.seal(json)).base64EncodedString()
+    }
+
+    public static func decode(_ line: Substring, cipher: LineCipher?) -> Op? {
+        let data: Data
+        if line.hasPrefix("{") {
+            data = Data(line.utf8)
+        } else if line.hasPrefix(encryptedPrefix) {
+            guard let cipher,
+                  let sealed = Data(base64Encoded: String(line.dropFirst(encryptedPrefix.count))),
+                  let plain = try? cipher.open(sealed) else { return nil }
+            data = plain
+        } else {
+            return nil
+        }
+        return try? JSONDecoder().decode(Op.self, from: data)
+    }
+
+    public struct Parsed: Sendable {
+        public var ops: [Op]
+        /// Complete lines in their original form (to keep a device's own log intact).
+        public var lines: [String]
+        /// Lines that could not be read (broken, unknown format or wrong key).
+        public var unreadable: Int
+    }
+
+    /// Parse a whole log file. A last line without "\n" is still being written and is ignored.
+    public static func parse(_ text: String, cipher: LineCipher?) -> Parsed {
+        var parts = text.split(separator: "\n", omittingEmptySubsequences: false)
+        _ = parts.popLast()
+        var result = Parsed(ops: [], lines: [], unreadable: 0)
+        for raw in parts {
+            var line = raw
+            if line.hasSuffix("\r") { line = line.dropLast() }
+            if line.isEmpty { continue }
+            if let op = decode(line, cipher: cipher) {
+                result.ops.append(op)
+                result.lines.append(String(line))
+            } else {
+                result.unreadable += 1
+            }
+        }
+        return result
+    }
+}

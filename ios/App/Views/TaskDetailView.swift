@@ -1,0 +1,196 @@
+import SwiftUI
+import TaskSyncCore
+
+struct TaskDetailView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+
+    @State private var title = ""
+    @State private var bodyText = ""
+    @State private var tagsText = ""
+    @State private var loaded = false
+    @State private var confirmArchive = false
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable { case title, body, tags }
+
+    var body: some View {
+        if let node = model.node(id) {
+            form(node)
+        } else {
+            ContentUnavailableView("タスクが見つかりません", systemImage: "questionmark.circle")
+        }
+    }
+
+    private func form(_ node: TaskNode) -> some View {
+        Form {
+            Section {
+                TextField("タイトル", text: $title)
+                    .focused($focus, equals: .title)
+                    .submitLabel(.done)
+                    .onSubmit { commit(.title) }
+                TextField("メモ", text: $bodyText, axis: .vertical)
+                    .lineLimit(3...12)
+                    .focused($focus, equals: .body)
+            }
+
+            Section {
+                Picker("状態", selection: Binding(
+                    get: { node.todo },
+                    set: { model.set(node, "todo", .optionalString($0)) }
+                )) {
+                    Text("なし").tag(String?.none)
+                    ForEach(stateChoices(node), id: \.self) { kw in
+                        Text(kw).tag(String?.some(kw))
+                    }
+                }
+                Picker("優先度", selection: Binding(
+                    get: { node.priority },
+                    set: { model.set(node, "priority", .optionalString($0)) }
+                )) {
+                    Text("なし").tag(String?.none)
+                    ForEach(priorityChoices(node), id: \.self) { p in
+                        Text(p).tag(String?.some(p))
+                    }
+                }
+            }
+
+            Section("日付") {
+                OptionalDateRow(label: "予定", timestamp: dateBinding(node, "scheduled"))
+                OptionalDateRow(label: "期限", timestamp: dateBinding(node, "deadline"))
+                if node.scheduled != nil || node.deadline != nil {
+                    RepeatEditor(repeater: repeatBinding(node))
+                }
+            }
+
+            Section {
+                TextField("タグ（スペース区切り）", text: $tagsText)
+                    .focused($focus, equals: .tags)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { commit(.tags) }
+                NavigationLink {
+                    ParentPicker(selection: Binding(
+                        get: { node.parent },
+                        set: { model.move(node, under: $0) }
+                    ), excluding: model.state.subtree(of: node.id))
+                } label: {
+                    LabeledContent("親タスク", value: model.node(node.parent)?.title ?? "なし")
+                }
+                if let file = node.file {
+                    LabeledContent("ファイル", value: file)
+                }
+            }
+
+            if !node.conflicts.isEmpty {
+                Section {
+                    ForEach(Array(node.conflicts.enumerated()), id: \.offset) { _, c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(c.device) の版")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(c.value)
+                                .textSelection(.enabled)
+                        }
+                    }
+                } header: {
+                    Text("競合で退避された本文")
+                } footer: {
+                    Text("同時に編集され、採用されなかった本文です。")
+                }
+            }
+
+            Section {
+                Button("アーカイブ", role: .destructive) {
+                    confirmArchive = true
+                }
+            }
+        }
+        .navigationTitle(node.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { load(node) }
+        .onChange(of: focus) { old, _ in
+            if let old { commit(old) }
+        }
+        .onChange(of: node.title) { _, new in if focus != .title { title = new } }
+        .onChange(of: node.body) { _, new in if focus != .body { bodyText = new } }
+        .onChange(of: node.tags) { _, new in if focus != .tags { tagsText = new.joined(separator: " ") } }
+        .onDisappear {
+            commit(.title)
+            commit(.body)
+            commit(.tags)
+        }
+        .confirmationDialog("このタスクをアーカイブしますか？", isPresented: $confirmArchive, titleVisibility: .visible) {
+            Button("アーカイブ", role: .destructive) {
+                model.archive(node)
+                dismiss()
+            }
+        } message: {
+            Text("子タスクもアーカイブされ、アジェンダに表示されなくなります。")
+        }
+    }
+
+    private func load(_ node: TaskNode) {
+        guard !loaded else { return }
+        loaded = true
+        title = node.title
+        bodyText = node.body
+        tagsText = node.tags.joined(separator: " ")
+    }
+
+    private func commit(_ field: Field) {
+        guard loaded, let node = model.node(id) else { return }
+        switch field {
+        case .title:
+            let t = TaskActions.sanitizeTitle(title)
+            if !t.isEmpty { model.set(node, "title", .string(t)) }
+        case .body:
+            model.set(node, "body", .string(bodyText))
+        case .tags:
+            model.set(node, "tags", .strings(TaskActions.parseTags(tagsText)))
+        }
+    }
+
+    private func stateChoices(_ node: TaskNode) -> [String] {
+        var all = model.keywords.all
+        if let t = node.todo, !all.contains(t) { all.append(t) }
+        return all
+    }
+
+    private func priorityChoices(_ node: TaskNode) -> [String] {
+        var all = ["A", "B", "C"]
+        if let p = node.priority, !all.contains(p) { all.append(p) }
+        return all
+    }
+
+    private func dateBinding(_ node: TaskNode, _ field: String) -> Binding<OrgTimestamp?> {
+        Binding(
+            get: { (field == "scheduled" ? node.scheduled : node.deadline).flatMap { OrgTimestamp($0) } },
+            set: { model.set(node, field, .optionalString($0?.string)) }
+        )
+    }
+
+    private func repeatBinding(_ node: TaskNode) -> Binding<Repeater?> {
+        Binding(
+            get: { node.scheduledTimestamp?.repeater ?? node.deadlineTimestamp?.repeater },
+            set: { new in
+                let s = node.scheduledTimestamp
+                let d = node.deadlineTimestamp
+                // Change the dates that already repeat; otherwise the shown date (scheduled first).
+                var targets: [String] = []
+                if s?.repeater != nil { targets.append("scheduled") }
+                if d?.repeater != nil { targets.append("deadline") }
+                if targets.isEmpty { targets = s != nil ? ["scheduled"] : ["deadline"] }
+                var drafts: [OpDraft] = []
+                for field in targets {
+                    guard var ts = field == "scheduled" ? s : d else { continue }
+                    ts.repeater = new
+                    drafts += TaskActions.set(node, field, .string(ts.string))
+                }
+                model.perform(drafts)
+            }
+        )
+    }
+}

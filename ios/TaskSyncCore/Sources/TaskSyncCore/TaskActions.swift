@@ -1,0 +1,114 @@
+import Foundation
+
+/// Turns user intentions into log operations.
+public enum TaskActions {
+    // MARK: Sanitizing (same rules as the Emacs side)
+
+    /// No line of a body may look like an org heading.
+    public static func sanitizeBody(_ s: String) -> String {
+        s.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            let stars = line.prefix(while: { $0 == "*" })
+            if !stars.isEmpty, let next = line.dropFirst(stars.count).first, next == " " || next == "\t" {
+                return " " + String(line)
+            }
+            if line.hasPrefix(":END:") { return " " + String(line) }
+            return String(line)
+        }
+        .joined(separator: "\n")
+        .replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+    }
+
+    public static func sanitizeTitle(_ s: String) -> String {
+        s.replacingOccurrences(of: "[\r\n]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Splits user input into valid org tags.
+    public static func parseTags(_ s: String) -> [String] {
+        var seen = Set<String>()
+        return s.split(whereSeparator: { $0 == " " || $0 == "," || $0 == ":" || $0 == "、" || $0 == "　" || $0 == "#" })
+            .map { String($0.filter { $0.isLetter || $0.isNumber || "_@#%".contains($0) }) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    // MARK: Operations
+
+    public static func create(title: String, body: String = "", todo: String,
+                              scheduled: String? = nil, deadline: String? = nil,
+                              tags: [String] = [], priority: String? = nil,
+                              parent: TaskNode? = nil, id: String = UUID().uuidString.lowercased()) -> OpDraft {
+        var d = OpDraft(op: .create, id: id)
+        d.parent = parent?.id
+        d.file = parent?.file ?? TaskNode.defaultFile
+        d.fields = [
+            "title": .string(sanitizeTitle(title)),
+            "todo": .string(todo),
+            "priority": .optionalString(priority),
+            "tags": .strings(tags),
+            "scheduled": .optionalString(OrgTimestamp.normalize(scheduled)),
+            "deadline": .optionalString(OrgTimestamp.normalize(deadline)),
+            "body": .string(sanitizeBody(body)),
+            "properties": .object([:]),
+            "archived": .bool(false),
+        ]
+        return d
+    }
+
+    /// Mark done. Repeating tasks move to their next date instead (todo stays as is),
+    /// exactly like org-mode does when the entry is marked done in Emacs.
+    public static func complete(_ node: TaskNode, keywords: Keywords, now: LocalDateTime) -> [OpDraft] {
+        if node.isRepeating {
+            var drafts: [OpDraft] = []
+            if let s = node.scheduledTimestamp, s.repeater != nil {
+                drafts.append(.set(node.id, "scheduled", .string(s.repeated(now: now).string)))
+            }
+            if let d = node.deadlineTimestamp, d.repeater != nil {
+                drafts.append(.set(node.id, "deadline", .string(d.repeated(now: now).string)))
+            }
+            return drafts
+        }
+        return [.set(node.id, "todo", .string(keywords.doneKeyword))]
+    }
+
+    public static func cancel(_ node: TaskNode, keywords: Keywords) -> [OpDraft] {
+        [.set(node.id, "todo", .string(keywords.cancelKeyword))]
+    }
+
+    public static func archive(_ node: TaskNode) -> [OpDraft] {
+        [.set(node.id, "archived", .bool(true))]
+    }
+
+    /// Move the date the task is shown on (scheduled, or else the deadline) by `days`.
+    public static func postpone(_ node: TaskNode, days: Int = 1) -> [OpDraft] {
+        if var s = node.scheduledTimestamp {
+            s.date = s.date.adding(days: days)
+            return [.set(node.id, "scheduled", .string(s.string))]
+        }
+        if var d = node.deadlineTimestamp {
+            d.date = d.date.adding(days: days)
+            return [.set(node.id, "deadline", .string(d.string))]
+        }
+        return []
+    }
+
+    /// Set a field, only when it changes.
+    public static func set(_ node: TaskNode, _ field: String, _ value: JSONValue) -> [OpDraft] {
+        var value = value
+        switch field {
+        case "title": value = .string(sanitizeTitle(value.stringValue ?? ""))
+        case "body": value = .string(sanitizeBody(value.stringValue ?? ""))
+        case "scheduled", "deadline": value = .optionalString(OrgTimestamp.normalize(value.stringValue))
+        default: break
+        }
+        guard node.json(field) != value else { return [] }
+        return [.set(node.id, field, value, base: field == "body" ? node.stamps["body"] : nil)]
+    }
+
+    public static func move(_ node: TaskNode, under parent: TaskNode?) -> [OpDraft] {
+        guard node.parent != parent?.id else { return [] }
+        var d = OpDraft(op: .move, id: node.id)
+        d.parent = parent?.id
+        d.file = parent?.file ?? node.file ?? TaskNode.defaultFile
+        return [d]
+    }
+}
