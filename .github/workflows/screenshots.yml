@@ -1,0 +1,68 @@
+name: Screenshots
+
+# Run by hand (Actions → Screenshots → Run workflow). Builds the app, launches it in the
+# simulator with demo data and commits the screenshots to docs/design/screenshots/.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  screenshots:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Build
+        shell: bash {0}
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd ios && xcodegen generate)
+          xcodebuild -project ios/OrgTaskSync.xcodeproj -scheme OrgTaskSync \
+            -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build > build.log 2>&1
+          status=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u
+          exit $status
+      - name: Take screenshots
+        shell: bash {0}
+        run: |
+          set -x
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = [d for rt, ds in json.load(sys.stdin)["devices"].items() if "iOS" in rt for d in ds]
+          phones = [d for d in devs if d["name"].startswith("iPhone") and not any(w in d["name"] for w in ("Pro", "Plus", "Max", "Air", "SE"))] or devs
+          print(phones[-1]["udid"])')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$udid" build/dd/Build/Products/Debug-iphonesimulator/OrgTaskSync.app
+          out=docs/design/screenshots
+          mkdir -p "$out"
+          shoot() {
+            xcrun simctl ui "$udid" appearance "$2"
+            xcrun simctl launch --terminate-running-process "$udid" io.github.naok000.orgtasksync -demo -demoScreen "$1"
+            sleep 6
+            xcrun simctl io "$udid" screenshot "$out/tmp.png"
+            sips -Z 1200 "$out/tmp.png" --out "$out/$1-$2.png" >/dev/null
+            rm "$out/tmp.png"
+          }
+          shoot agenda light
+          shoot agenda dark
+          shoot all light
+          shoot detail light
+          shoot capture light
+          shoot sync light
+          ls -la "$out"
+      - name: Commit screenshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/design/screenshots
+          git diff --cached --quiet && exit 0
+          git commit -m "Update app screenshots"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

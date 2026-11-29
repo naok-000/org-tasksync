@@ -57,48 +57,11 @@ jobs:
         run: |
           xcodebuild -project ios/OrgTaskSync.xcodeproj -scheme OrgTaskSync \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \
-            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build > build.log 2>&1
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1
           status=$?
           grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -100
           [ $status -eq 0 ] || tail -40 build.log
           exit $status
-      - name: Screenshots (simulator, demo data)
-        shell: bash {0}
-        run: |
-          set -x
-          udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devs = [d for rt, ds in json.load(sys.stdin)["devices"].items() if "iOS" in rt for d in ds]
-          phones = [d for d in devs if d["name"].startswith("iPhone") and "Pro" not in d["name"] and "Plus" not in d["name"] and "Max" not in d["name"]] or devs
-          print(phones[-1]["udid"])')
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl install "$udid" build/dd/Build/Products/Debug-iphonesimulator/OrgTaskSync.app
-          mkdir -p screenshots
-          shoot() {
-            xcrun simctl ui "$udid" appearance "$2"
-            xcrun simctl launch --terminate-running-process "$udid" io.github.naok000.orgtasksync -demo -demoScreen "$1"
-            sleep 6
-            xcrun simctl io "$udid" screenshot "screenshots/$1-$2.png"
-          }
-          shoot agenda light
-          shoot agenda dark
-          shoot all light
-          shoot detail light
-          shoot capture light
-          shoot sync light
-          ls -la screenshots
-      - name: Upload screenshots
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: screenshots
-      - name: Print small screenshots (for reviewing from the job log)
-        run: |
-          for f in agenda-light agenda-dark detail-light capture-light sync-light all-light; do
-            sips -Z 900 -s format jpeg -s formatOptions 40 "screenshots/$f.png" --out "/tmp/$f.jpg" >/dev/null
-            echo "SCREENSHOT $f $(base64 -i /tmp/$f.jpg | tr -d '\n')"
-          done
       - name: Upload Xcode project
         uses: actions/upload-artifact@v4
         with:
