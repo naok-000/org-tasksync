@@ -1,0 +1,8 @@
+*.elc
+.DS_Store
+ios/*.xcodeproj/
+ios/build/
+ios/TaskSyncCore/.build/
+ios/TaskSyncCore/.swiftpm/
+xcuserdata/
+DerivedData/

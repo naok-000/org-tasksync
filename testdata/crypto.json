@@ -1,0 +1,17 @@
+{
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "cases": [
+    {
+      "plaintext": "{\"v\":1,\"op\":\"set\",\"id\":\"a\",\"field\":\"title\",\"value\":\"歯医者の予約\",\"ts\":\"2026-11-28T10:00:00.000Z\",\"dev\":\"iphone\",\"seq\":1}",
+      "line": "E1:AAAAAAAAAAAAAAAAY5o0E5fXivN8EX5bjTArU9qd0ZyFj2F+jdrQMExcEDAWKjJPpYdIMfijdAYSb2xJ/oLMfDjw9iuBkaL/tHbbY6ZIpTsTzrD5TtP5zROsQAtSFVIHdseMj6fRrAr+sNnStIYyK7oGKQi2qVn7eSlyF7ePzxYo1o/AmeQT8Fv04G95OjmoSz1ppAGDmSpgZX0="
+    },
+    {
+      "plaintext": "",
+      "line": "E1:AQEBAQEBAQEBAQEBqhVaRVifK67rIU5h5XI0cA=="
+    },
+    {
+      "plaintext": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "line": "E1:AgICAgICAgICAgICdmriv+4CnPWRuBTXT1p1tdGX/XXjhzHc9eP5LJFn6hm/jjfu9OHhesyltaV5Wy7tXG0DFFW9Ba3m8pP7FP3qQoS0YQm21ygzpV9xCJIZlHQRS4mTIuZfH+K6KE+tE2KnUzgW8mv2ILwImffSy3ojsqEhB6N6FftoU8eZeJ1e1Zpff5DayLusj5qMnc3JFhphskHmU4KZ6pimFSgmlFAIW9+cU8ExkqcDq4ikYmYnJYTxepWzyjvySMx24MHZW3CrJ6c24DdsgCy2hDfBjPmAWOVFzDezcgfo"
+    }
+  ]
+}
