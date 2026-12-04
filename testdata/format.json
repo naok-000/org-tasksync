@@ -325,6 +325,31 @@
    "writer": "iphone@bbbbbb",
    "line": "{\"v\":2,\"op\":\"move\",\"id\":\"t1\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"parent\":7,\"file\":null}",
    "result": "unsupported"
+  },
+  {
+   "writer": "mac@aaaaaa",
+   "line": "{\"v\":2,\"op\":\"create\",\"id\":\"#file/work.org\",\"parent\":null,\"file\":\"work.org\",\"fields\":{\"body\":\"#+TITLE: 仕事\\n#+TODO: TODO WAIT | DONE\"},\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}",
+   "result": "op"
+  },
+  {
+   "writer": "mac@aaaaaa",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"#file/sub/notes.org\",\"field\":\"body\",\"value\":\"#+TITLE: x\",\"base\":null,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}",
+   "result": "op"
+  },
+  {
+   "writer": "mac@aaaaaa",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"#file/../outside.org\",\"field\":\"body\",\"value\":\"#+TITLE: x\",\"base\":null,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}",
+   "result": "unsupported"
+  },
+  {
+   "writer": "mac@aaaaaa",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"#file//etc/x.org\",\"field\":\"body\",\"value\":\"#+TITLE: x\",\"base\":null,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}",
+   "result": "unsupported"
+  },
+  {
+   "writer": "mac@aaaaaa",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"#file/notes.txt\",\"field\":\"body\",\"value\":\"#+TITLE: x\",\"base\":null,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}",
+   "result": "unsupported"
   }
  ],
  "crlf_log": {

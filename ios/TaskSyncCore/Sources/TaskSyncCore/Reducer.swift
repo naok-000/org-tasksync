@@ -136,6 +136,9 @@ public struct Keywords: Hashable, Sendable {
 /// The result of merging all logs.
 public struct TaskState: Sendable {
     public static let configPrefix = "#config/"
+    /// Pseudo headings whose body is the preamble of an org file (§3.4). Only Emacs
+    /// uses them; like every internal id they are never shown.
+    public static let preamblePrefix = "#file/"
     /// Settings older than this, relative to the newest op, are not used (§3.3).
     static let configLifetime: Int64 = 60 * 24 * 3600 * 1000
 
@@ -171,8 +174,13 @@ public struct TaskState: Sendable {
 
     func isCreated(_ id: String?) -> Bool { id.flatMap { nodes[$0]?.created } ?? false }
 
-    /// Ids of pseudo headings (settings), which are never shown.
+    /// Ids of pseudo headings (settings, preambles), which are never shown.
     public static func isInternal(_ id: String) -> Bool { id.hasPrefix("#") }
+
+    /// The org file whose preamble the pseudo heading `id` holds, or nil.
+    public static func preambleFile(of id: String) -> String? {
+        id.hasPrefix(preamblePrefix) ? String(id.dropFirst(preamblePrefix.count)) : nil
+    }
 
     /// Compute the effective parents: a parent that is not created is ignored, and so
     /// is the parent of the smallest id of a cycle left by concurrent moves (§3.1).

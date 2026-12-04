@@ -30,6 +30,9 @@ final class InteropTests: XCTestCase {
         XCTAssertEqual(store.skipped.total, 0)
         let keywords = store.state.keywords
         XCTAssertEqual(keywords.active, ["TODO", "NEXT"])
+        // The preamble of work.org travels with the logs but is not a task.
+        XCTAssertEqual(store.state.nodes["#file/work.org"]?.body, "#+TITLE: 仕事\n#+FILETAGS: :work:")
+        XCTAssertFalse(store.state.visibleNodes.contains { $0.id.hasPrefix(TaskState.preamblePrefix) })
 
         let now = LocalDateTime(string: "2026-11-29 10:00")!
         let milk = try node(store, "牛乳を買う")

@@ -130,6 +130,17 @@
         {"v":2,"op":"set","id":"ca","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"linux@cccccc","seq":2}
       ],
       "expect": {"ca": {"effective_parent": null, "effective_file": "b.org", "effective_archived": true}, "cb": {"effective_parent": "ca", "effective_file": "b.org", "effective_archived": true}, "cc": {"effective_parent": "cb", "effective_file": "b.org", "effective_archived": true}}
+    },
+    {
+      "name": "ファイルの前文は #file/ の擬似的な見出しの本文で、見出しと同じ規則でマージする",
+      "ops": [
+        {"v":2,"op":"create","id":"#file/work.org","parent":null,"file":"work.org","fields":{"body":"#+TITLE: 元"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"#file/work.org","field":"body","value":"#+TITLE: Linux\n#+TODO: TODO WAIT | DONE","base":"mac@aaaaaa:1","ts":"2026-11-28T10:01:00.000Z","dev":"linux@cccccc","seq":1},
+        {"v":2,"op":"set","id":"#file/work.org","field":"body","value":"#+TITLE: Mac","base":"mac@aaaaaa:1","ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"create","id":"#file/old.org","parent":null,"file":"old.org","fields":{"body":"#+TITLE: 古い"},"ts":"2026-11-28T10:03:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"set","id":"#file/old.org","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"mac@aaaaaa","seq":4}
+      ],
+      "expect": {"#file/work.org": {"created": true, "body": "#+TITLE: Mac", "conflicts": ["#+TITLE: Linux\n#+TODO: TODO WAIT | DONE"], "effective_parent": null, "effective_file": "work.org", "archived": false}, "#file/old.org": {"body": "#+TITLE: 古い", "effective_file": "old.org", "archived": true}}
     }
   ]
 }

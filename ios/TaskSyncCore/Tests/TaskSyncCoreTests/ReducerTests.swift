@@ -46,6 +46,26 @@ final class ReducerTests: XCTestCase {
         }
     }
 
+    /// Preambles are for Emacs: the app keeps them in the state but shows nothing of them.
+    func testPreamblesAreNotShown() {
+        let ops = [
+            Op(op: .create, id: "t1", parent: nil, file: "work.org", fields: ["title": .string("x")],
+               ts: "2026-11-28T10:00:00.000Z", dev: "mac@aaaaaa", seq: 1),
+            Op(op: .create, id: "#file/work.org", parent: nil, file: "work.org",
+               fields: ["body": .string("#+TITLE: 仕事\n#+TODO: TODO WAIT | DONE")],
+               ts: "2026-11-28T10:00:01.000Z", dev: "mac@aaaaaa", seq: 2),
+            Op(op: .set, id: "#file/old.org", field: "archived", value: .bool(true),
+               ts: "2026-11-28T10:00:02.000Z", dev: "mac@aaaaaa", seq: 3),
+        ]
+        let state = Reducer.reduce(ops)
+        XCTAssertEqual(state.visibleNodes.map(\.id), ["t1"])
+        XCTAssertEqual(state.archivedNodes.map(\.id), [])
+        XCTAssertEqual(state.children(of: nil).map(\.id), ["t1"])
+        XCTAssertEqual(state.keywords, .default)
+        XCTAssertEqual(TaskState.preambleFile(of: "#file/work.org"), "work.org")
+        XCTAssertNil(TaskState.preambleFile(of: "t1"))
+    }
+
     func testKeywordsAreMergedAndExpire() {
         func config(_ writer: String, active: [String], done: [String], ts: String, seq: Int = 1) -> Op {
             Op(op: .set, id: TaskState.configPrefix + writer, field: "keywords",

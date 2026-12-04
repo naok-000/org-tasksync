@@ -60,11 +60,12 @@ public struct Op: Hashable, Sendable, Codable {
         }
         guard o["v"]?.integral == version,
               let kind = o["op"]?.stringValue.flatMap(Kind.init(rawValue:)),
-              o["id"]?.stringValue != nil, o["dev"]?.stringValue != nil,
+              let id = o["id"]?.stringValue, o["dev"]?.stringValue != nil,
               let seq = o["seq"]?.integral, seq > 0,
               let ts = o["ts"]?.stringValue, OpTime.milliseconds(ts) != nil,
               stringOrNull("parent"), stringOrNull("base")
         else { return false }
+        if let path = TaskState.preambleFile(of: id), !isValidFile(path) { return false }
         switch o["file"] {
         case nil, .null?: break
         case .string(let f)?: guard isValidFile(f) else { return false }
