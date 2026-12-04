@@ -90,8 +90,8 @@
 
 (defun org-tasksync-fuzz--emacs-step ()
   (let ((h (org-tasksync-fuzz--random-heading))
-        (action (random 11)))
-    (pcase (if h action 0)
+        (action (random 12)))
+    (pcase (if (or h (= action 11)) action 0)
       ((or 0 1)
        (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
              (parent (and h (= action 1) h))
@@ -167,7 +167,27 @@
          (org-tasksync-fuzz--at-heading h (org-toggle-archive-tag))
          (org-tasksync-fuzz--maybe-save (car h)))
       (10 (org-tasksync-fuzz--note "sync %s" org-tasksync-device)
-          (org-tasksync-sync-local)))))
+          (org-tasksync-sync-local))
+      (11 (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
+                (text (org-tasksync-fuzz--pick
+                       (list "" (concat "#+TITLE: " (org-tasksync-fuzz--text))
+                             (concat "#+TITLE: " (org-tasksync-fuzz--text)
+                                     "\n#+TODO: TODO NEXT WAIT | DONE CANCELLED")
+                             "#+FILETAGS: :fuzz:\n#+STARTUP: overview"))))
+            (org-tasksync-fuzz--note "preamble %s = %S" file text)
+            (with-current-buffer (org-tasksync-fuzz--buffer file)
+              (org-with-wide-buffer
+               (let ((end (org-tasksync--preamble-end)))
+                 (goto-char (point-min))
+                 ;; Keep the kept preambles, as a user who has not dealt
+                 ;; with them yet would.
+                 (insert (string-join
+                          (cons text (mapcar #'cdr (cdr (org-tasksync--parse-preamble
+                                                         (buffer-substring (point-min) end)))))
+                          "\n")
+                         "\n")
+                 (delete-region (point) (+ (point) (- end (point-min)))))))
+            (org-tasksync-fuzz--maybe-save file))))))
 
 ;;;; iPhone actions (written to its log as the app would, from the merged state)
 
@@ -274,12 +294,33 @@
              (org-tasksync-state-nodes state))
     table))
 
+(defun org-tasksync-fuzz--check-preambles (devices state)
+  "Problems with the preambles of DEVICES' files, compared with STATE."
+  (let (problems)
+    (dolist (dev devices)
+      (org-tasksync-test--as dev
+        (dolist (f org-tasksync-fuzz--files)
+          (when (file-exists-p (org-tasksync-test--file f))
+            (let* ((node (org-tasksync--node state (org-tasksync--file-node-id f)))
+                   (want (if (and node (org-tasksync-node-created node)
+                                  (not (org-tasksync-node-get node "archived")))
+                             (org-tasksync-sanitize-body (org-tasksync-node-get node "body"))
+                           ""))
+                   (got (with-current-buffer (org-tasksync-fuzz--buffer f)
+                          (car (org-tasksync--parse-preamble (org-tasksync--preamble-text))))))
+              (unless (equal want got)
+                (push (format "%s: preamble of %s\n    want %S\n    got  %S" dev f want got)
+                      problems)))))))
+    problems))
+
 (defun org-tasksync-fuzz--check (devices)
   "Sync DEVICES until quiet and check that they agree.  Return problems."
   (let (problems)
     (dolist (dev devices) (org-tasksync-test--as dev (org-tasksync-fuzz--save-all)))
-    ;; Two rounds to deliver everything, then one that must record nothing.
-    (dotimes (_ 2) (dolist (dev devices) (org-tasksync-test--as dev (org-tasksync-sync-local))))
+    ;; Three rounds to deliver everything, then one that must record nothing.
+    ;; The third is for TODO keywords that an Emacs learns from a preamble
+    ;; it received: it announces them on its next sync (protocol §3.3).
+    (dotimes (_ 3) (dolist (dev devices) (org-tasksync-test--as dev (org-tasksync-sync-local))))
     (dolist (dev devices)
       (org-tasksync-test--as dev
         (let ((n (org-tasksync-sync-local)))
@@ -300,7 +341,9 @@
                        (unless (or (gethash id expected) (nth 7 got)
                                    (org-tasksync-effectively-archived-p (org-tasksync-test--state) id))
                          (push (format "%s: unexpected heading %s %S" dev id got) problems)))
-                     shown)))))
+                     shown))))
+      (setq problems (append (org-tasksync-fuzz--check-preambles devices (org-tasksync-test--state))
+                             problems)))
     (nreverse problems)))
 
 ;;;; Runner
