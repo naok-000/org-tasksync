@@ -181,7 +181,7 @@ BENCH log total                                 3381.16 KiB
 `git diff --stat review/findings`の要約：
 
 ```
- docs/decisions/exp-scope-tasks.md                  | 223 +++++++++++++++
+ docs/decisions/exp-scope-tasks.md                  | 226 +++++++++++++++
  docs/protocol.md                                   |  17 +-
  docs/setup.md                                      |   6 +-
  emacs/org-tasksync.el                              | 301 +++++++++++++++------
@@ -194,7 +194,7 @@ BENCH log total                                 3381.16 KiB
  .../Tests/TaskSyncCoreTests/ActionTests.swift      |   3 +-
  .../Tests/TaskSyncCoreTests/ReducerTests.swift     |  14 +
  testdata/reduce.json                               |  15 +
- 13 files changed, 947 insertions(+), 157 deletions(-)
+ 13 files changed, 950 insertions(+), 157 deletions(-)
 ```
 
 `emacs/org-tasksync.el`は219行増えて82行減った。増えた行の多くはdocstringと、見出しを順にたどって祖先に印を付けるマクロである。
