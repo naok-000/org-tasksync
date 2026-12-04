@@ -780,6 +780,34 @@
         (should (string-match-p "^\\* 親\n\\(?:.*\n\\)*\\*\\* TODO 子"
                                 (org-tasksync-test--read-org "inbox.org")))))))
 
+(ert-deftest org-tasksync-test-edit-of-heading-waiting-for-parent-is-sent-once ()
+  "A heading that cannot go under its parent yet still has its fields
+written and recorded, so a later change from another device to a field
+edited here meanwhile is not taken back."
+  (org-tasksync-test--with-sandbox
+    (let (p c)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 親\n* TODO 子\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "親")
+              c (org-tasksync-test--id-of "inbox.org" "子"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "親") (org-cut-subtree))
+        (org-tasksync-test--sync))
+      ;; The iPhone moves the child under the parent it has not seen deleted.
+      (org-tasksync-test--iphone `((op . "move") (id . ,c) (parent . ,p) (file . "inbox.org")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-sync-local)
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "子") (org-toggle-archive-tag))
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (= 0 (org-tasksync-sync-local))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "archived") (value . :false))
+                                 `((op . "set") (id . ,c) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should-not (org-tasksync-test--get c "archived"))
+        (should (string-match-p "^\\* TODO 親\n\\(?:.*\n\\)*\\*\\* TODO 子$"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
 (ert-deftest org-tasksync-test-move-cycle-is-broken-the-same-way ()
   (org-tasksync-test--with-sandbox
     (let (a b)
