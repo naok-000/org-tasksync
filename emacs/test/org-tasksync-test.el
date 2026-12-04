@@ -158,6 +158,14 @@
     (setq org-tasksync-test--iphone-seq
           (plist-put org-tasksync-test--iphone-seq (intern org-tasksync-test--base) seq))))
 
+(defun org-tasksync-test--compact-iphone ()
+  "Compact the iPhone's log as the app does, with the Emacs implementation."
+  (let ((org-tasksync-device "iphone")
+        (org-tasksync--bases (make-hash-table :test 'equal))
+        (org-tasksync--writer-id org-tasksync-test--iphone-writer)
+        (org-tasksync-state-file (expand-file-name "state-iphone.eld" org-tasksync-test--base)))
+    (org-tasksync--compact)))
+
 (defun org-tasksync-test--own-log-files ()
   (directory-files (org-tasksync--log-dir) t (concat "\\`" (regexp-quote (org-tasksync--writer)))))
 
@@ -240,6 +248,23 @@
                       (_ (should (equal (org-tasksync--normalize
                                          k (aref (org-tasksync--parse-json (json-serialize (vector raw))) 0))
                                         (org-tasksync-node-get node k)))))))))))))))
+
+(ert-deftest org-tasksync-test-compact-vectors ()
+  "testdata/compact.json: which ops compaction rewrites, shared with the iPhone app."
+  (seq-doseq (c (cdr (assq 'cases (org-tasksync-test--testdata
+                                    "compact.json" :array-type 'array
+                                    :null-object :null :false-object :false))))
+    (let* ((ops (mapcar (lambda (o) (org-tasksync--json-to-op
+                                     (org-tasksync--parse-json (json-serialize o))))
+                        (append (cdr (assq 'ops c)) nil)))
+           (plan (org-tasksync--compaction-plan ops (cdr (assq 'writer c))))
+           (keys (lambda (action)
+                   (sort (cl-loop for k being the hash-keys of plan using (hash-values v)
+                                  when (eq v action) collect k)
+                         #'string<))))
+      (ert-info ((cdr (assq 'name c)))
+        (should (equal (funcall keys 'drop) (sort (append (cdr (assq 'drop c)) nil) #'string<)))
+        (should (equal (funcall keys 'stub) (sort (append (cdr (assq 'stub c)) nil) #'string<)))))))
 
 (ert-deftest org-tasksync-test-format-vectors ()
   "testdata/format.json: text rules and line parsing, shared with the iPhone app."
@@ -1134,6 +1159,137 @@
       (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))
       (should (= 4 (plist-get org-tasksync--last-report :unsupported))))))
 
+;;;; Compaction
+
+(defun org-tasksync-test--state-form (state)
+  "What a device shows of STATE, to compare states before and after compaction."
+  (sort (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
+                 using (hash-values n)
+                 collect (list id (org-tasksync-node-created n)
+                               (org-tasksync-effective-parent state id)
+                               (org-tasksync-effective-file state id)
+                               (mapcar (lambda (f) (org-tasksync-node-get n f)) org-tasksync-fields)
+                               (org-tasksync--body-key n)
+                               (mapcar (lambda (c) (plist-get c :key)) (org-tasksync--open-conflicts n))))
+        (lambda (a b) (string< (car a) (car b)))))
+
+(defun org-tasksync-test--log-text ()
+  "All of this device's log lines."
+  (mapconcat (lambda (f) (with-temp-buffer (insert-file-contents f) (buffer-string)))
+             (org-tasksync-test--own-log-files) ""))
+
+(defun org-tasksync-test--make-history ()
+  "Edit one heading on the mac many times, syncing after each edit."
+  (org-tasksync-test--write-org "inbox.org" "* TODO 一\n本文\n")
+  (org-tasksync-test--sync)
+  (dotimes (i 4)
+    (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo (if (= 0 (% i 2)) "DONE" "TODO")))
+    (org-tasksync-test--sync)
+    (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert (format "行%d\n" i)))
+    (org-tasksync-test--sync)))
+
+(ert-deftest org-tasksync-test-compact-keeps-the-state ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac" (org-tasksync-test--make-history))
+    (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+    (org-tasksync-test--as "mac"
+      (let* ((before (org-tasksync-test--state-form (org-tasksync-test--state)))
+             (lines (length (split-string (org-tasksync-test--log-text) "\n" t)))
+             (org (org-tasksync-test--read-org "inbox.org")))
+        ;; 4 todo edits, 4 body edits: 3 todo sets go, 3 bodies become stubs.
+        (should (= 6 (org-tasksync-compact)))
+        (should (= (- lines 3) (length (split-string (org-tasksync-test--log-text) "\n" t))))
+        (should (= 3 (cl-count-if (lambda (op) (org-tasksync--stub-p op)) (org-tasksync--read-all-ops))))
+        (should (equal before (org-tasksync-test--state-form (org-tasksync-test--state))))
+        (clrhash org-tasksync--log-cache)
+        (should (equal before (org-tasksync-test--state-form (org-tasksync-test--state))))
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (equal org (org-tasksync-test--read-org "inbox.org")))
+        ;; Nothing left to compact.
+        (should (= 0 (org-tasksync-compact)))))
+    (org-tasksync-test--as "linux"
+      ;; Linux parsed the old file: it reads the new one from the start.
+      (let ((org (org-tasksync-test--read-org "inbox.org")))
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (equal org (org-tasksync-test--read-org "inbox.org"))))
+      (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "Linux から\n"))
+      (should (= 1 (org-tasksync-test--sync))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should (string-match-p "行3\nLinux から" (org-tasksync-test--read-org "inbox.org")))
+      (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--read-org "inbox.org"))))))
+
+(ert-deftest org-tasksync-test-compact-encrypted ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-encryption-key (base64-encode-string (make-string 32 ?k) t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--make-history)
+        (should (= 6 (org-tasksync-compact)))
+        (should-not (string-match-p "{" (org-tasksync-test--log-text))))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 一\n\\(?:.*\n\\)*行3" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-compact-keeps-lines-it-cannot-read ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--make-history)
+      (let ((file (car (last (org-tasksync-test--own-log-files)))))
+        (write-region "E1:AAAA\n{\"v\":9}\n" nil file t 'silent)
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo "NEXT"))
+        (org-tasksync-test--sync)
+        ;; A line still being written stays at the end.
+        (write-region "{\"v\":2,\"op\":" nil file t 'silent)
+        (should (= 7 (org-tasksync-compact)))
+        (let ((text (org-tasksync-test--log-text)))
+          (should (string-match-p "^E1:AAAA\n{\"v\":9}\n" text))
+          (should (string-suffix-p "\n{\"v\":2,\"op\":" text)))
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (= 1 (plist-get org-tasksync--last-report :undecryptable)))))))
+
+(ert-deftest org-tasksync-test-compact-keeps-last-op-and-numbering ()
+  "The writer's last op stays, even when another device's op supersedes it."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo "DONE"))
+      (org-tasksync-test--sync)
+      (let ((id (org-tasksync-test--id-of "inbox.org" "一")))
+        (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo") (value . "TODO")))
+        (should (= 0 (org-tasksync-compact)))
+        (let ((last (car (last (org-tasksync--read-all-ops)))))
+          (org-tasksync-test--sync)
+          (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo "DONE"))
+          (org-tasksync-test--sync)
+          (should (= 1 (org-tasksync-compact)))
+          (should (equal (mapcar #'org-tasksync-op-seq
+                                 (cl-remove-if-not (lambda (op) (equal (org-tasksync-op-dev op)
+                                                                       (org-tasksync--writer)))
+                                                   (org-tasksync--read-all-ops)))
+                         '(1 2 4)))
+          (should (= 3 (org-tasksync-op-seq last))))))))
+
+(ert-deftest org-tasksync-test-compact-runs-during-sync ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-compact-min-lines 8))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (org-tasksync-test--sync)
+        (dotimes (i 6)
+          (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo (if (= 0 (% i 2)) "DONE" "TODO")))
+          (org-tasksync-sync-local))
+        ;; 8 lines: compacted to config, create and the last todo.
+        (should (= 3 (length (split-string (org-tasksync-test--log-text) "\n" t))))
+        (should (= 3 org-tasksync--compact-mark))
+        (dotimes (i 3)
+          (org-tasksync-test--edit "inbox.org" (re-search-forward "一") (org-todo (if (= 0 (% i 2)) "DONE" "TODO")))
+          (org-tasksync-sync-local))
+        ;; 6 lines: fewer than 8, so not yet.
+        (should (= 6 (length (split-string (org-tasksync-test--log-text) "\n" t))))
+        (org-tasksync--load-bases)
+        (should (= 3 org-tasksync--compact-mark))))))
+
 ;;;; Git transport
 
 (defun org-tasksync-test--git-wait ()
@@ -1185,6 +1341,47 @@
             (should (org-tasksync-test--git-wait))
             (org-tasksync-test--sync)
             (should (string-match-p "^\\* TODO 二つ目" (org-tasksync-test--read-org "inbox.org")))))))))
+
+(ert-deftest org-tasksync-test-git-transport-with-compaction ()
+  "A compacted file is committed, pushed and read like any other change."
+  (skip-unless (executable-find "git"))
+  (org-tasksync-test--with-sandbox
+    (let* ((bare (expand-file-name "remote.git" org-tasksync-test--base))
+           (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example.com"
+                                          "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example.com")
+                                        process-environment))
+           (org-tasksync-transport 'git))
+      (should (zerop (call-process "git" nil nil nil "init" "-q" "--bare" "-b" "main" bare)))
+      (cl-flet ((in (dev) (expand-file-name (concat "sync-" dev) org-tasksync-test--base))
+                (clone (dev) (should (zerop (call-process "git" nil nil nil "clone" "-q" bare
+                                                          (expand-file-name (concat "sync-" dev)
+                                                                            org-tasksync-test--base))))))
+        (org-tasksync-test--as "mac"
+          (clone "mac")
+          (let ((org-tasksync-directory (in "mac")))
+            (org-tasksync-test--make-history)
+            (should (org-tasksync-test--git-wait))))
+        (org-tasksync-test--as "linux"
+          (clone "linux")
+          (let ((org-tasksync-directory (in "linux")))
+            (org-tasksync-test--sync)
+            (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO Linux\n"))
+            (org-tasksync-test--sync)
+            (should (org-tasksync-test--git-wait))))
+        (org-tasksync-test--as "mac"
+          (let ((org-tasksync-directory (in "mac")))
+            (should (= 6 (org-tasksync-compact)))
+            ;; The pull brings Linux's commit under the compaction.
+            (should (org-tasksync-test--git-wait))
+            (org-tasksync-test--sync)
+            (should (string-match-p "^\\* TODO Linux" (org-tasksync-test--read-org "inbox.org")))
+            (should (zerop (call-process "git" nil nil nil "-C" (in "mac") "diff" "--quiet" "origin/main")))))
+        (org-tasksync-test--as "linux"
+          (let ((org-tasksync-directory (in "linux")))
+            (should (org-tasksync-test--git-wait))
+            (let ((org (org-tasksync-test--read-org "inbox.org")))
+              (org-tasksync-test--sync)
+              (should (equal org (org-tasksync-test--read-org "inbox.org"))))))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

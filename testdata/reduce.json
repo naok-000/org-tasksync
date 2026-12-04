@@ -130,6 +130,18 @@
         {"v":2,"op":"set","id":"ca","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"linux@cccccc","seq":2}
       ],
       "expect": {"ca": {"effective_parent": null, "effective_file": "b.org", "effective_archived": true}, "cb": {"effective_parent": "ca", "effective_file": "b.org", "effective_archived": true}, "cc": {"effective_parent": "cb", "effective_file": "b.org", "effective_archived": true}}
+    },
+    {
+      "name": "スタブは本文を変えず、退避もされない",
+      "ops": [
+        {"v":2,"op":"create","id":"s1","parent":null,"file":"inbox.org","fields":{"title":"S","body":"元"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"s1","field":"body","base":"mac@aaaaaa:1","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"s1","field":"body","value":"遅れて届いた","base":"mac@aaaaaa:1","ts":"2026-11-28T10:01:30.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"s1","field":"body","value":"最後","base":"mac@aaaaaa:2","ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"create","id":"s2","parent":null,"file":"inbox.org","fields":{"title":"T","body":"前の本文"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"set","id":"s2","field":"body","base":"linux@cccccc:9","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":5}
+      ],
+      "expect": {"s1": {"body": "最後", "conflicts": ["遅れて届いた"]}, "s2": {"body": "前の本文", "conflicts": ["前の本文"]}}
     }
   ]
 }

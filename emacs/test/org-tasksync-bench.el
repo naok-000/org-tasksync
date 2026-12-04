@@ -91,12 +91,9 @@
       ;; iPhone's 20000 ops shrink only when the iPhone compacts.  Its rules
       ;; are the ones `org-tasksync--compact' applies (testdata/compact.json).
       (when (fboundp 'org-tasksync--compact)
-        (let ((org-tasksync-device "iphone")
-              (org-tasksync--bases (make-hash-table :test 'equal))
-              (org-tasksync--writer-id org-tasksync-test--iphone-writer)
-              (org-tasksync-state-file (expand-file-name "state-iphone.eld" org-tasksync-test--base))
-              (inhibit-message nil))
-          (org-tasksync-bench--report "iPhone compacts its 20000 ops" (org-tasksync-bench--time #'org-tasksync--compact) "s"))
+        (let ((inhibit-message nil))
+          (org-tasksync-bench--report "iPhone compacts its 20000 ops"
+                                      (org-tasksync-bench--time #'org-tasksync-test--compact-iphone) "s"))
         (org-tasksync-test--as "mac"
           (let ((inhibit-message nil))
             (clrhash org-tasksync--log-cache)

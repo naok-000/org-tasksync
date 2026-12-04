@@ -248,6 +248,16 @@
   },
   {
    "writer": "iphone@bbbbbb",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"body\",\"base\":\"mac@k3f9qa:4\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
+   "result": "op"
+  },
+  {
+   "writer": "iphone@bbbbbb",
+   "line": "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"todo\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
+   "result": "op"
+  },
+  {
+   "writer": "iphone@bbbbbb",
    "line": "{\"v\":2.0,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":5.0}",
    "result": "op"
   },

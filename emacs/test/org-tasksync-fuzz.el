@@ -1,7 +1,7 @@
 ;;; org-tasksync-fuzz.el --- Random multi-device runs that must converge  -*- lexical-binding: t; -*-
 
-;; Two Emacs devices and a simulated iPhone make random edits and sync in
-;; random order.  After everyone has synced, the devices must agree with the
+;; Two Emacs devices and a simulated iPhone make random edits, sync and
+;; compact their logs in random order.  After everyone has synced, the devices must agree with the
 ;; merged state and with each other, and syncing again must record nothing.
 ;;
 ;;   emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-fuzz.el \
@@ -90,7 +90,7 @@
 
 (defun org-tasksync-fuzz--emacs-step ()
   (let ((h (org-tasksync-fuzz--random-heading))
-        (action (random 11)))
+        (action (random 12)))
     (pcase (if h action 0)
       ((or 0 1)
        (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
@@ -167,7 +167,9 @@
          (org-tasksync-fuzz--at-heading h (org-toggle-archive-tag))
          (org-tasksync-fuzz--maybe-save (car h)))
       (10 (org-tasksync-fuzz--note "sync %s" org-tasksync-device)
-          (org-tasksync-sync-local)))))
+          (org-tasksync-sync-local))
+      (11 (org-tasksync-fuzz--note "compact %s" org-tasksync-device)
+          (org-tasksync-compact)))))
 
 ;;;; iPhone actions (written to its log as the app would, from the merged state)
 
@@ -182,7 +184,7 @@
                                 nodes))
          (n (org-tasksync-fuzz--pick visible))
          (id (and n (org-tasksync-node-id n))))
-    (pcase (if n (random 7) 0)
+    (pcase (if n (random 8) 0)
       (0 (let ((new (org-tasksync-fuzz--new-id))
                (parent (and n (= 0 (random 2)) id)))
            (org-tasksync-fuzz--note "iphone create %s under %s" new parent)
@@ -216,7 +218,9 @@
            (when a
              (org-tasksync-fuzz--note "iphone unarchive %s" (org-tasksync-node-id a))
              (org-tasksync-test--iphone `((op . "set") (id . ,(org-tasksync-node-id a))
-                                          (field . "archived") (value . :false)))))))))
+                                          (field . "archived") (value . :false))))))
+      (7 (org-tasksync-fuzz--note "iphone compact")
+         (org-tasksync-test--compact-iphone)))))
 
 (defun org-tasksync-fuzz--subtree-ids (place)
   "IDs of the heading PLACE and the headings below it."
@@ -338,11 +342,11 @@
                   (org-tasksync-fuzz--note "[%s]" (nth who devices))
                   ;; Org itself can fail on an editing command (folded text at
                   ;; the start of a buffer); a user would see that and go on.
-                  ;; Errors inside a sync still fail the run.
+                  ;; Errors inside a sync or a compaction still fail the run.
                   (condition-case err
                       (org-tasksync-fuzz--emacs-step)
                     (error
-                     (if (string-prefix-p "sync " (car org-tasksync-fuzz--log))
+                     (if (string-match-p "\\`\\(?:sync\\|compact\\) " (car org-tasksync-fuzz--log))
                          (signal (car err) (cdr err))
                        (org-tasksync-fuzz--note "  (org failed: %S)" err))))))))
           (append (org-tasksync-fuzz--check devices) (reverse org-tasksync-fuzz--spontaneous)))

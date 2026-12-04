@@ -1,0 +1,98 @@
+{
+  "cases": [
+    {
+      "name": "後の set に上書きされた set を消す",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"元","todo":"TODO"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"todo","value":"DONE","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"Mac","ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"set","id":"t1","field":"todo","value":"TODO","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"tags","value":["a"],"ts":"2026-11-28T10:04:00.000Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"set","id":"t1","field":"tags","value":["b"],"ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":5},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"もっと前","ts":"2026-11-28T09:00:00.000Z","dev":"iphone@bbbbbb","seq":2}
+      ],
+      "drop": ["mac@aaaaaa:2", "mac@aaaaaa:4"],
+      "stub": []
+    },
+    {
+      "name": "create は消さず、create では上書きとみなさない",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"set","id":"t1","field":"title","value":"作成より前","ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"作成"},"ts":"2026-11-28T10:01:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"古いコピー"},"ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"#config/mac@aaaaaa","field":"keywords","value":{"active":["TODO"],"done":["DONE"]},"ts":"2026-11-28T10:03:00.000Z","dev":"mac@aaaaaa","seq":3}
+      ],
+      "drop": [],
+      "stub": []
+    },
+    {
+      "name": "move は後の move に上書きされたら消す",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"p1","parent":null,"file":"a.org","fields":{"title":"親"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"子"},"ts":"2026-11-28T10:00:01.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"move","id":"t1","parent":"p1","file":"a.org","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"move","id":"t1","parent":null,"file":"b.org","ts":"2026-11-28T10:02:00.000Z","dev":"linux@cccccc","seq":1},
+        {"v":2,"op":"move","id":"p1","parent":null,"file":"b.org","ts":"2026-11-28T10:03:00.000Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"set","id":"p1","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"mac@aaaaaa","seq":5},
+        {"v":2,"op":"set","id":"p1","field":"archived","value":false,"ts":"2026-11-28T10:05:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"p1","field":"title","value":"親'","ts":"2026-11-28T10:06:00.000Z","dev":"mac@aaaaaa","seq":6}
+      ],
+      "drop": ["mac@aaaaaa:3", "mac@aaaaaa:5"],
+      "stub": []
+    },
+    {
+      "name": "後の本文に引き継がれた本文はスタブにする",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"T","body":"一"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","base":"mac@aaaaaa:1","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"三","base":"mac@aaaaaa:2","ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"四","base":"mac@aaaaaa:3","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"U","ts":"2026-11-28T10:04:00.000Z","dev":"mac@aaaaaa","seq":4}
+      ],
+      "drop": [],
+      "stub": ["mac@aaaaaa:3"]
+    },
+    {
+      "name": "退避された本文と今の本文は残す",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"T","body":"一"},"ts":"2026-11-28T10:00:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"Mac","base":"iphone@bbbbbb:1","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"iPhone","base":"iphone@bbbbbb:1","ts":"2026-11-28T10:02:00.000Z","dev":"iphone@bbbbbb","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"conflict:mac@aaaaaa:1","value":"resolved","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":3},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"Mac2","base":"iphone@bbbbbb:2","ts":"2026-11-28T10:04:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t2","field":"title","value":"x","ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":3}
+      ],
+      "drop": [],
+      "stub": []
+    },
+    {
+      "name": "本文が同じかどうかで退避が決まった本文は残す",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"T","body":"同じ"},"ts":"2026-11-28T10:00:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"同じ","base":null,"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"次","base":"mac@aaaaaa:1","ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t2","field":"title","value":"x","ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":3}
+      ],
+      "drop": [],
+      "stub": []
+    },
+    {
+      "name": "書き手の最後の操作と、内容の食い違う操作は残す",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"set","id":"t1","field":"title","value":"a","ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"b","ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"c","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"d","ts":"2026-11-28T10:02:00.000Z","dev":"iphone@bbbbbb","seq":1}
+      ],
+      "drop": [],
+      "stub": []
+    }
+  ]
+}
