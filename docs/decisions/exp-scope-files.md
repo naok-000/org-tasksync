@@ -247,16 +247,16 @@ BENCH 1 of 3 files: no-op sync (median of 5)       0.22 s
 
 ```
  docs/protocol.md                       |   9 ++
- docs/setup.md                          |  30 ++++--
- emacs/org-tasksync.el                  | 183 ++++++++++++++++++++++++---------
- emacs/test/org-tasksync-bench-scope.el |  64 ++++++++++++
- emacs/test/org-tasksync-fuzz.el        |  83 ++++++++++++++-
+ docs/setup.md                          |  30 +++--
+ emacs/org-tasksync.el                  | 214 ++++++++++++++++++++++++---------
+ emacs/test/org-tasksync-bench-scope.el |  64 ++++++++++
+ emacs/test/org-tasksync-fuzz.el        |  83 ++++++++++++-
  emacs/test/org-tasksync-interop.el     |   4 +-
- emacs/test/org-tasksync-test.el        | 177 ++++++++++++++++++++++++++++++-
- 7 files changed, 481 insertions(+), 69 deletions(-)
+ emacs/test/org-tasksync-test.el        | 183 +++++++++++++++++++++++++++-
+ 7 files changed, 515 insertions(+), 72 deletions(-)
 ```
 
-`org-tasksync.el`は132行増えて51行減った。
+`org-tasksync.el`は160行増えて54行減った。そのうち27行増えて3行減った分は、見出しの木を本文から読む直しである。
 
 増えた概念:
 
