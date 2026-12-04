@@ -65,12 +65,16 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | `org-tasksync-encryption-key-file` | `nil` | 暗号化の鍵（Base64）を書いたファイル。init ファイルを公開の dotfiles で管理しているなら、こちらを使い、鍵のファイルはリポジトリの外に置く |
 | `org-tasksync-encryption-key` | `nil` | 暗号化の鍵（Base64）を直接書く場合 |
 | `org-tasksync-interval` | `300` | 自動同期の間隔（秒） |
+| `org-tasksync-save-buffers` | `t` | 同期の前に、同期する org バッファの未保存の変更を保存する。org-agenda で状態を変えただけで保存していない変更も送られる。タイマーによる同期では、選択中のウィンドウのバッファは保存しない |
+| `org-tasksync-bulk-limit` | `30` | 1 回の同期で、これより多くの見出しの変更があれば、記録せずに止めて確認する |
 
 コマンド：
 
 - `M-x org-tasksync-sync`：今すぐ同期
 - `M-x org-tasksync-status`：端末ごとの最終操作・seq・エラーを表示
 - `M-x org-tasksync-generate-key`：暗号化の鍵を作ってキルリングにコピー
+- `M-x org-tasksync-accept-bulk-changes`：多数の変更で止まった同期を、そのまま記録して続ける
+- `M-x org-tasksync-discard-local-changes`：多数の変更で止まった同期で、手元の変更を捨て、ログの内容で org ファイルを書き直す。本文が違っていた見出しには、手元の本文が `:CONFLICT:` ドロワーとして残る
 
 ### 2.3 最初の同期で起きること
 
@@ -82,7 +86,9 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 ### 2.4 Emacs 側の挙動
 
 - 普段どおり編集・保存するだけです。保存すると、前回同期したときとの差分がログに追記されます。
-- 他の端末の変更は、該当する見出しだけを書き換えて保存します。**未保存の変更があるバッファには触りません**（保存後の同期で反映されます）。
+- 他の端末の変更は、該当する見出しだけを書き換えて保存し、開いている org-agenda を描き直します。未保存の変更があるバッファには触りません（`org-tasksync-save-buffers` が `t` なら同期の前に保存されます）。
+- 1 回の同期で多数の見出しが変わる場合は、何も記録せずに止まって警告を出します。org ファイルを git で古い版に戻した、バックアップから戻した、といった場合に、他の端末の新しい変更を巻き戻さないためです。意図した一括編集なら `M-x org-tasksync-accept-bulk-changes` で送ります。
+- すべての Emacs で同じ `org-todo-keywords` を使ってください。他の Emacs が付けたキーワードを知らない Emacs では、そのキーワードがタイトルの一部として表示されます（警告が出ます）。
 - 繰り返しタスクを Emacs で DONE にしたときは、org-mode が次回の日付を計算し、その結果が送られます。iPhone で DONE にしたときは iPhone が計算した結果が届き、Emacs はそれを書き込むだけです（二重には進みません）。
 - 本文を同時に編集して負けた方は、見出しの下の `:CONFLICT:` ドロワーに残ります。確認したらドロワーごと消してください。消したことは他の端末にも伝わり、そちらのドロワーや iPhone の表示も消えます。iPhone では、詳細画面の退避された本文を左にスワイプして片付けます。
 - 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。org ファイルを丸ごと消した場合も、中の見出しがアーカイブされます。ただし、一度に半分以上のファイルが見つからないときは、設定の誤りとみなしてアーカイブせず、ログから作り直します。

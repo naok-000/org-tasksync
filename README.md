@@ -30,6 +30,7 @@ GitHub Actions（`.github/workflows/ci.yml`）で次を毎回確認していま�
   - 複数端末のシナリオ：キャプチャの伝播、DONE と DEADLINE の往復、本文と状態の同時変更、本文の競合の退避、未保存バッファの保護、refile、アーカイブ、暗号化、書き込み途中のクラッシュ、古いコピーからの開始、キャッシュの削除、移動の循環、重複した ID、ファイルの削除
   - 繰り返しタスクのテストベクターが、実際の `org-todo` の結果と一致すること
 - macOS で `TaskSyncCore` の `swift test` を実行する（同じテストベクター、暗号の相互運用、2 台の同期、再インストール）
+- 2 台の Emacs と iPhone 役がランダムに編集・同期した後、全端末が同じ状態にそろうこと、誰も編集していない見出しへの操作が記録されないことを確かめるランダムテスト（`emacs/test/org-tasksync-fuzz.el`）を実行する
 - macOS で、Emacs と `TaskSyncCore` が同じログを交互に読み書きする相互運用テスト（`scripts/interop.sh`、暗号化あり）を実行する
 - XcodeGen でプロジェクトを作り、iOS シミュレーター向けにアプリをビルドする
 

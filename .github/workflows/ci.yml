@@ -26,6 +26,9 @@ jobs:
         run: emacs --batch -Q -L emacs --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile emacs/org-tasksync.el
       - name: Test
         run: emacs --batch -Q -L emacs -l emacs/test/org-tasksync-test.el -f ert-run-tests-batch-and-exit
+      - name: Randomized multi-device runs
+        run: emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-fuzz.el --eval '(org-tasksync-fuzz-run 40 40)' 2>&1 | grep -E '^(===|fuzz:)|recorded|want|got|error' ; test ${PIPESTATUS[0]} -eq 0
+        shell: bash
 
   swift-core:
     name: TaskSyncCore (swift test)
