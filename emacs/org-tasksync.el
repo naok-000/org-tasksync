@@ -1398,6 +1398,11 @@ Return nil (inserting nothing) when the parent is not in this buffer."
 ;; body of the pseudo heading "#file/FILE" (protocol §3.4).  A preamble that
 ;; lost a concurrent edit is kept below the preamble as comment lines, not
 ;; as a drawer: org would read the #+TODO lines of a drawer as settings.
+;;
+;;   #+TITLE: Mac
+;;   # :CONFLICT: 競合で退避した前文（linux@k3f9qa, 2026-12-04T05:00:00.000Z）[linux@k3f9qa:3]
+;;   # | #+TITLE: Linux
+;;   # | #+TODO: TODO WAIT | DONE
 
 (defconst org-tasksync--preamble-block-start "# :CONFLICT: "
   "Start of the first line of a kept preamble.  Its other lines start with \"# |\".")
