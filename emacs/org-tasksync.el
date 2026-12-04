@@ -1420,7 +1420,9 @@ belong to the current log directory, org directory and device name."
 
 (defun org-tasksync--record-base (state id &optional shown)
   "Record in the cache that the org files now show ID as in STATE.
-SHOWN is the entry read back from the org file after writing.  Org may
+SHOWN is the entry read back from the org file after writing, or
+`:hidden' when ID is not in the org files (it is recorded as archived,
+so that it does not look deleted later).  Org may
 read a heading differently from what was written (a title that starts
 with a TODO keyword, an unknown keyword, a body starting with a drawer);
 comparing later edits with SHOWN keeps that from looking like an edit."
@@ -1432,10 +1434,12 @@ comparing later edits with SHOWN keeps that from looking like an edit."
               :id id
               :parent (org-tasksync-effective-parent state id)
               :file (org-tasksync-effective-file state id)
-              :values (if shown
-                          (cl-loop for f in org-tasksync-fields
-                                   collect (cons f (org-tasksync-entry-get shown f)))
-                        written)
+              :values (cond ((org-tasksync-entry-p shown)
+                             (cl-loop for f in org-tasksync-fields
+                                      collect (cons f (org-tasksync-entry-get shown f))))
+                            ((eq shown :hidden)
+                             (cons (cons "archived" t) (assoc-delete-all "archived" (copy-alist written))))
+                            (t written))
               :written written
               :body-key (org-tasksync--body-key node)
               :rendered (mapcar (lambda (c) (plist-get c :key))
@@ -1478,9 +1482,20 @@ comparing later edits with SHOWN keeps that from looking like an edit."
 
 ;;;;; Step 2: reading the org files
 
+(defun org-tasksync--org-buffer-files ()
+  "Files of the org buffers in the org directory, saved or not.
+A buffer for a file not saved yet may hold a heading cut from another
+file: leaving it out would make that heading look deleted."
+  (cl-loop for buf in (buffer-list)
+           for file = (buffer-file-name buf)
+           when (and file (with-current-buffer buf (derived-mode-p 'org-mode))
+                     (file-in-directory-p file (org-tasksync--org-dir)))
+           collect (expand-file-name file)))
+
 (defun org-tasksync--candidate-files (state)
   (delete-dups
    (append (org-tasksync--configured-files)
+           (org-tasksync--org-buffer-files)
            (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
                     when (and (org-tasksync--created-p state id)
                               (not (org-tasksync--internal-id-p id))
@@ -1655,8 +1670,11 @@ the merged state of the id (or nil)."
               (org-tasksync--resolve-ops id entry base node)
               (org-tasksync--move-ops (org-tasksync--run-state run) id entry base))))))
 
-(defun org-tasksync--archived-above-in-cache-p (id)
-  "Non-nil if an ancestor of ID was archived when the org files were last written."
+(defun org-tasksync--moved-away-with-ancestor-p (id entries)
+  "Non-nil if ID left the org files inside an archived ancestor's subtree.
+That ancestor was archived when last written and is not in ENTRIES
+either, as after `org-archive-subtree'.  An ancestor archived with the
+ARCHIVE tag stays in place, so a child missing below it was deleted."
   (let ((seen nil)
         (p (let ((b (gethash id org-tasksync--bases))) (and b (org-tasksync-base-parent b)))))
     (catch 'done
@@ -1664,7 +1682,8 @@ the merged state of the id (or nil)."
         (push p seen)
         (let ((b (gethash p org-tasksync--bases)))
           (unless b (throw 'done nil))
-          (when (org-tasksync-base-get b "archived") (throw 'done t))
+          (when (and (org-tasksync-base-get b "archived") (not (gethash p entries)))
+            (throw 'done t))
           (setq p (org-tasksync-base-parent b))))
       nil)))
 
@@ -1684,9 +1703,10 @@ waiting there to be saved."
                             (member (org-tasksync-base-file base) gone)
                             (not (org-tasksync-base-get base "archived"))
                             (org-tasksync--created-p state id)
-                            (not (org-tasksync-effectively-archived-p state id))
+                            (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
                             ;; Moved away inside an archived subtree, not deleted.
-                            (not (org-tasksync--archived-above-in-cache-p id)))
+                            (not (org-tasksync--moved-away-with-ancestor-p
+                                  id (org-tasksync--run-entries run))))
                    (push id vanished)))
                org-tasksync--bases)
       ;; Archiving the topmost heading is enough: it covers its subtree.
@@ -1789,9 +1809,9 @@ the merged values were written last time and ENTRY is what org read back."
                        org-tasksync-fields)))))
 
 (defun org-tasksync--read-back (buf id file)
-  "The entry of ID as org reads it in BUF now, or `:as-written'."
+  "The entry of ID as org reads it in BUF now, or `:written' if not found."
   (with-current-buffer buf
-    (if (org-tasksync--goto-id id) (org-tasksync--read-entry file) :as-written)))
+    (if (org-tasksync--goto-id id) (org-tasksync--read-entry file) :written)))
 
 (defun org-tasksync--move-into-place (run id entry target parent)
   "Make the heading of ID a child of PARENT (nil: top level) in buffer TARGET.
@@ -1822,7 +1842,7 @@ leaving it where it was, when it is not found or PARENT is not in TARGET
       (org-archive-subtree)
       (when archive (org-tasksync--touch run (org-tasksync--file-buffer archive))))
     (org-tasksync--touch run buf))
-  :as-written)
+  :hidden)
 
 (defun org-tasksync--update-present (run id entry)
   "Move the heading of ID, read as ENTRY, where it belongs and update it.
@@ -1883,7 +1903,6 @@ Return what `org-tasksync--apply-node' returns."
          (file (org-tasksync-effective-file state id))
          (deferred (org-tasksync--run-deferred run)))
     (unless (or (member file deferred)
-                (and base (member (org-tasksync-base-file base) deferred))
                 ;; Gone from the org files, maybe cut to be pasted into a
                 ;; buffer not saved yet: wait for that buffer.
                 (and deferred base (not (org-tasksync-base-get base "archived"))))
@@ -1910,12 +1929,17 @@ Return what `org-tasksync--apply-node' returns."
           (org-tasksync--touch run target)
           (org-tasksync--read-back target id file))))))
 
+(defun org-tasksync--in-deferred-file-p (run id)
+  "Non-nil if the heading of ID was last written to a file skipped by RUN."
+  (let ((base (gethash id org-tasksync--bases)))
+    (and base (member (org-tasksync-base-file base) (org-tasksync--run-deferred run)))))
+
 (defun org-tasksync--apply-node (run id)
   "Write the merged state of ID into the org files.  Return one of:
   `:unchanged'   neither the org files nor the cache need a change,
   an entry       what org reads after writing (for the cache),
-  `:as-written'  ID is not shown in the org files, so the cache takes the
-                 merged values as they are,
+  `:written'     the merged values were written but cannot be read back,
+  `:hidden'      ID is archived and no longer in the org files,
   nil            it cannot be written yet (a buffer with unsaved changes,
                  or a parent not placed yet)."
   (let* ((state (org-tasksync--run-state run))
@@ -1926,7 +1950,14 @@ Return what `org-tasksync--apply-node' returns."
      ((and entry (org-tasksync--shown-as-merged-p run id entry cached))
       (if cached :unchanged entry))
      (entry (org-tasksync--update-present run id entry))
-     ((org-tasksync-effectively-archived-p state id) :as-written)
+     ;; Its file has unsaved changes: the heading there was not read, and
+     ;; its base must stay as it is until it can be compared again.
+     ((org-tasksync--in-deferred-file-p run id) nil)
+     ;; Not shown and not in the org files.  A heading written before (it
+     ;; was deleted or moved to an archive file) is recorded as archived; one
+     ;; never written gets no base, or it would look deleted once unarchived.
+     ((org-tasksync-effectively-archived-p state id)
+      (if (gethash id org-tasksync--bases) :hidden :unchanged))
      (t (org-tasksync--place-absent run id)))))
 
 (defun org-tasksync--write-adopted (run id)
@@ -1941,7 +1972,8 @@ Return what `org-tasksync--apply-node' returns."
     (dolist (id (org-tasksync--ids-to-write state))
       (pcase (org-tasksync--apply-node run id)
         (:unchanged)
-        (:as-written (org-tasksync--record-base state id))
+        (:written (org-tasksync--record-base state id))
+        (:hidden (org-tasksync--record-base state id :hidden))
         ('nil (cl-incf (org-tasksync--run-waiting run)))
         (shown (org-tasksync--record-base state id shown))))))
 
@@ -1968,14 +2000,19 @@ Return the number of local changes recorded."
          (all-ops (cl-loop for log in logs append (org-tasksync--log-ops log)))
          (run (org-tasksync--run-make :state (org-tasksync-reduce all-ops)))
          local-ops)
-    (org-tasksync--collect run)
+    ;; Org checks the structure around folded text after each change and
+    ;; can fail on the edits made here (a folded heading at the start of a
+    ;; buffer signals beginning-of-buffer); those checks are for typing.
+    (org-fold-core-ignore-fragility-checks
+      (org-tasksync--collect run))
     (setq local-ops (org-tasksync--local-ops run))
     (when local-ops
       (org-tasksync--stamp-ops local-ops all-ops
                                (org-tasksync-state-max-ts (org-tasksync--run-state run)))
       (org-tasksync--append-ops local-ops)
       (setf (org-tasksync--run-state run) (org-tasksync-reduce (append all-ops local-ops))))
-    (org-tasksync--apply run)
+    (org-fold-core-ignore-fragility-checks
+      (org-tasksync--apply run))
     (org-tasksync--save-touched run)
     (org-tasksync--save-bases)
     (setq org-tasksync--last-sync (current-time)
@@ -2009,7 +2046,7 @@ Return the number of local changes recorded."
                  (and (> (plist-get r :duplicates) 0)
                       (format "重複した ID を %d 件振り直し" (plist-get r :duplicates)))
                  (and (> (plist-get r :waiting) 0)
-                      (format "親が見つからず保留 %d 件" (plist-get r :waiting)))
+                      (format "まだ書き込めない見出し %d 件" (plist-get r :waiting)))
                  (and (> (plist-get r :undecryptable) 0)
                       (format "復号できない行 %d 件（鍵を確認）" (plist-get r :undecryptable)))
                  (and (> (plist-get r :unsupported) 0)

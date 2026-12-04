@@ -443,6 +443,44 @@
         (should (equal "b.org" (org-tasksync-node-file (car nodes))))
         (should-not (org-tasksync-node-get (car nodes) "archived"))))))
 
+(ert-deftest org-tasksync-test-folded-heading-at-buffer-start ()
+  "Rewriting a folded heading at the start of a buffer does not fail."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 畳まれた見出し\n本文\n** 子\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "畳まれた"))
+        ;; Tagging ARCHIVE folds the subtree.
+        (org-tasksync-test--edit "inbox.org" (org-toggle-archive-tag)))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "title") (value . "変えた見出し")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 変えた見出し +:ARCHIVE:"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-archive-while-file-unsaved ()
+  "An iPhone archive in a file with unsaved changes is not undone after saving."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO しまうもの\n* メモ\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "しまうもの"))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (goto-char (point-max))
+          (insert "関係のない編集\n")))
+      (org-tasksync-test--iphone
+       `((op . "set") (id . ,id) (field . "title") (value . "新しい名前"))
+       `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-sync-local)
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org")) (save-buffer))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get id "archived"))
+        (should (equal "新しい名前" (org-tasksync-test--get id "title")))
+        (should (string-match-p "^\\* TODO 新しい名前 +:ARCHIVE:" (org-tasksync-test--read-org "inbox.org")))))))
+
 ;;;; Body conflicts
 
 (ert-deftest org-tasksync-test-concurrent-body-and-state ()
@@ -736,6 +774,29 @@
         (should (equal "WAIT" (org-tasksync-test--get id "todo")))
         (should (equal "待ち" (org-tasksync-test--get id "title")))))))
 
+(ert-deftest org-tasksync-test-child-created-under-archived-parent ()
+  "Children made under an archived heading appear when it is unarchived."
+  (org-tasksync-test--with-sandbox
+    (let (pid)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 親\n")
+        (org-tasksync-test--sync)
+        (setq pid (org-tasksync-test--id-of "inbox.org" "親")))
+      (org-tasksync-test--iphone
+       `((op . "set") (id . ,pid) (field . "archived") (value . t))
+       `((op . "create") (id . "c1") (parent . ,pid) (file . "inbox.org")
+         (fields . ((title . "子") (todo . "TODO")))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        ;; Never written, so not recorded: it cannot look deleted later.
+        (should-not (gethash "c1" org-tasksync--bases)))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should-not (org-tasksync-test--get "c1" "archived"))
+        (should (string-match-p "^\\* TODO 親\n\\(?:.*\n\\)*\\*\\* TODO 子"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
 ;;;; Duplicate IDs
 
 (ert-deftest org-tasksync-test-duplicate-id-gets-a-new-id ()
@@ -832,7 +893,10 @@
         (setq pid (org-tasksync-test--id-of "inbox.org" "親")
               cid (org-tasksync-test--id-of "inbox.org" "子")))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
-      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        ;; Never written, so not recorded: it cannot look deleted later.
+        (should-not (gethash "c1" org-tasksync--bases)))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
