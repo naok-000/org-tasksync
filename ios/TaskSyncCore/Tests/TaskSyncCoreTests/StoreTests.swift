@@ -84,6 +84,30 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(after, foreign)
     }
 
+    func testRecordFailsWhenItCannotBeSaved() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let phone = TaskStore(directory: dir, device: "iphone")
+        // A directory where the store file should be makes writing fail.
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("store.json"),
+                                                withIntermediateDirectories: true)
+        XCTAssertThrowsError(try phone.record([TaskActions.create(title: "x", todo: "TODO", id: "a")]))
+        XCTAssertNil(phone.state.nodes["a"])
+        XCTAssertTrue(phone.pendingOps.isEmpty)
+    }
+
+    func testDestinationChangedDuringSync() async throws {
+        let old = SlowPutTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        let running = Task { try await phone.sync(using: old) }
+        try await Task.sleep(nanoseconds: 100_000_000)  // inside put() to the old destination
+        phone.resetRemote()
+        try await running.value
+        // What went to the old destination is not counted as sent to the new one.
+        XCTAssertEqual(phone.pendingOps.count, 1)
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

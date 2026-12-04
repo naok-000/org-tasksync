@@ -125,8 +125,10 @@ public struct Keywords: Hashable, Sendable {
     public func isActive(_ kw: String?) -> Bool { kw.map { !doneSet.contains($0) } ?? false }
 
     public var doneKeyword: String { done.first ?? "DONE" }
-    public var cancelKeyword: String {
-        done.first { $0 == "CANCELLED" || $0 == "CANCELED" } ?? done.last ?? "CANCELLED"
+    /// The done keyword that means cancelled, if Emacs has one: writing a plain done
+    /// keyword instead would make cancelling look like completing.
+    public var cancelKeyword: String? {
+        done.first { $0 == "CANCELLED" || $0 == "CANCELED" }
     }
     public var todoKeyword: String { active.first ?? "TODO" }
 }

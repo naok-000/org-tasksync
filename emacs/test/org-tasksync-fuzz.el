@@ -336,7 +336,15 @@
                   (org-tasksync-fuzz--iphone-step)
                 (org-tasksync-test--as (nth who devices)
                   (org-tasksync-fuzz--note "[%s]" (nth who devices))
-                  (org-tasksync-fuzz--emacs-step)))))
+                  ;; Org itself can fail on an editing command (folded text at
+                  ;; the start of a buffer); a user would see that and go on.
+                  ;; Errors inside a sync still fail the run.
+                  (condition-case err
+                      (org-tasksync-fuzz--emacs-step)
+                    (error
+                     (if (string-prefix-p "sync " (car org-tasksync-fuzz--log))
+                         (signal (car err) (cdr err))
+                       (org-tasksync-fuzz--note "  (org failed: %S)" err))))))))
           (append (org-tasksync-fuzz--check devices) (reverse org-tasksync-fuzz--spontaneous)))
       (error (list (format "error: %S" err))))))
 

@@ -59,6 +59,11 @@ public final class TaskStore {
     public private(set) var state = TaskState()
     public private(set) var isSyncing = false
     private var syncRequested = false
+    /// Changes when the destination is reset, so that a sync still talking to the
+    /// old destination does not record what it got from there.
+    private var generation = 0
+
+    struct DestinationChanged: Error {}
 
     public var cipher: LineCipher? {
         didSet {
@@ -144,6 +149,7 @@ public final class TaskStore {
 
     /// Forget what is known about the remote side (e.g. after changing the repository).
     public func resetRemote() {
+        generation += 1
         data.remote = [:]
         data.pushed = [:]
         save()
@@ -164,8 +170,11 @@ public final class TaskStore {
             lines.append(OwnLine(op: op, line: try LineCodec.encode(op, cipher: cipher),
                                  file: Writer.fileName(writer: data.writer, ts: ts)))
         }
-        data.own += lines
-        save()
+        // Saved before it is shown: an edit the user sees must survive a restart.
+        var next = data
+        next.own += lines
+        try write(next)
+        data = next
         rebuild()
     }
 
@@ -189,28 +198,39 @@ public final class TaskStore {
         }
         isSyncing = true
         defer { isSyncing = false }
+        let gen = generation
         var rounds = 0
-        repeat {
-            syncRequested = false
-            rounds += 1
-            try await fetch(transport)
-            try await push(transport)
-            data.lastSync = Date()
-            save()
-        } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
+        do {
+            repeat {
+                syncRequested = false
+                rounds += 1
+                try await fetch(transport, generation: gen)
+                try await push(transport, generation: gen)
+                data.lastSync = Date()
+                save()
+            } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
+        } catch is DestinationChanged {
+            // The next sync talks to the new destination.
+        }
     }
 
-    private func fetch(_ transport: LogTransport) async throws {
-        for f in try await transport.list() {
+    private func checkDestination(_ gen: Int) throws {
+        if gen != generation { throw DestinationChanged() }
+    }
+
+    private func fetch(_ transport: LogTransport, generation gen: Int) async throws {
+        let files = try await transport.list()
+        for f in files {
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
+            try checkDestination(gen)
             data.remote[f.name] = RemoteLog(sha: f.sha, parsed: LineCodec.parse(text, writer: w, cipher: cipher))
         }
         save()
         rebuild()
     }
 
-    private func push(_ transport: LogTransport) async throws {
+    private func push(_ transport: LogTransport, generation gen: Int) async throws {
         let files = Dictionary(grouping: data.own, by: \.file)
         for name in files.keys.sorted() {
             let lines = files[name]!
@@ -230,6 +250,7 @@ public final class TaskStore {
                 guard content.starts(with: remote) else { throw TransportError.writerInUse }
                 sha = try await transport.put(name: name, content: content, sha: current.sha)
             }
+            try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)
             save()
         }
@@ -241,16 +262,19 @@ public final class TaskStore {
         state = Reducer.reduce(allOps)
     }
 
+    /// Save what was fetched or sent; losing it only means fetching or sending again.
     private func save() {
+        try? write(data)
+    }
+
+    private func write(_ d: Persisted) throws {
         guard let fileURL else { return }
-        if let raw = try? JSONEncoder().encode(data) {
-            try? raw.write(to: fileURL, options: .atomic)
-            // A restored backup would write as this install again and reuse sequence
-            // numbers; a restored device starts as a new install instead.
-            var url = fileURL
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? url.setResourceValues(values)
-        }
+        try JSONEncoder().encode(d).write(to: fileURL, options: .atomic)
+        // A restored backup would write as this install again and reuse sequence
+        // numbers; a restored device starts as a new install instead.
+        var url = fileURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 }

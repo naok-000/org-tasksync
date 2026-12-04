@@ -124,6 +124,22 @@ base: what it last wrote into the org files and what org read back."
   "Non-nil means report every sync in the echo area."
   :type 'boolean)
 
+(defcustom org-tasksync-save-buffers t
+  "Non-nil means save synced org buffers with unsaved changes before syncing.
+A buffer with unsaved changes is skipped by the sync, which leaves
+changes made from org-agenda unsent and changes from other devices
+unapplied until it is saved.  The buffer of the selected window is not
+saved by the timers, since its user may be typing."
+  :type 'boolean)
+
+(defcustom org-tasksync-bulk-limit 30
+  "Most headings one sync records changes for without asking.
+More usually means the org files were replaced (a checkout, a restored
+backup), which would revert newer changes on every device.  Such a sync
+records nothing and asks; see `org-tasksync-accept-bulk-changes' and
+`org-tasksync-discard-local-changes'.  nil means no limit."
+  :type '(choice (const nil) integer))
+
 ;;;; Constants and global state
 
 (defconst org-tasksync-format-version 2)
@@ -157,6 +173,12 @@ sequence number is never used twice (protocol §1).")
 (defvar org-tasksync--last-seq 0
   "Largest sequence number this writer used, kept in the state file.
 Own lines that cannot be read any more (another key) still count.")
+
+(defvar org-tasksync--bulk-decision nil
+  "`accept' or `discard' for the next sync after a bulk change was held.")
+
+(defvar org-tasksync--warned nil
+  "Warnings already shown in this session, so each is shown once.")
 
 (defvar org-tasksync--key-cache nil
   "(SOURCE . KEY) for the encryption key last read.")
@@ -1171,6 +1193,10 @@ Return non-nil on success."
     (org-back-to-heading t)
     (let* ((level (org-current-level))
            (todo (gethash "todo" values))
+           (_ (when (and todo (not (member todo org-todo-keywords-1)))
+                (org-tasksync--warn-once
+                 (cons 'keyword todo)
+                 (format "TODO キーワード %s は、この Emacs の org-todo-keywords にありません。見出しはタイトルの一部として表示されます。すべての Emacs で同じ org-todo-keywords を使ってください。" todo))))
            (prio (gethash "priority" values))
            (tags (append (gethash "tags" values)
                          (and archived-tag (list org-archive-tag))))
@@ -1473,6 +1499,7 @@ comparing later edits with SHOWN keeps that from looking like an edit."
   keywords              ; this device's TODO keywords
   (adopted (make-hash-table :test 'equal)) ; id -> local body replaced by the merged state
   touched               ; buffers to save
+  held                  ; non-nil when local changes were held back (bulk)
   (duplicates 0)        ; headings that got a new ID
   (waiting 0))          ; headings that could not be placed yet
 
@@ -1547,8 +1574,10 @@ left out (protocol §3.1)."
                      (= (car org-tasksync--parsed) (buffer-chars-modified-tick)))
           (let ((tick (buffer-modified-tick)))
             (org-tasksync--ensure-ids)
+            ;; Save now: the creates written next carry these IDs, and a
+            ;; crash before saving would give the headings other IDs later.
             (unless (= tick (buffer-modified-tick))
-              (org-tasksync--touch run (current-buffer)))))
+              (let ((before-save-hook nil)) (save-buffer)))))
         (push (cons (current-buffer) rel) (org-tasksync--run-buffers run))
         (setf (org-tasksync--run-keywords run)
               (org-tasksync--merge-keywords (org-tasksync--run-keywords run)
@@ -1659,7 +1688,7 @@ the merged state of the id (or nil)."
                               collect (cons f (org-tasksync-entry-get entry f))))))
      ;; Nothing to compare with (a new device, a deleted cache): the merged
      ;; state wins, and a different local body is kept in a local drawer.
-     ((null base)
+     ((or (null base) (eq org-tasksync--bulk-decision 'discard))
       (let ((local (org-tasksync-entry-get entry "body")))
         (unless (or (string-empty-p local)
                     (org-tasksync--same-in-org-p "body" local (org-tasksync-node-get node "body")))
@@ -2006,21 +2035,74 @@ Return the number of local changes recorded."
     (org-fold-core-ignore-fragility-checks
       (org-tasksync--collect run))
     (setq local-ops (org-tasksync--local-ops run))
+    (when (org-tasksync--hold-bulk-p local-ops)
+      (setq local-ops nil)
+      (setf (org-tasksync--run-held run) t))
     (when local-ops
       (org-tasksync--stamp-ops local-ops all-ops
                                (org-tasksync-state-max-ts (org-tasksync--run-state run)))
       (org-tasksync--append-ops local-ops)
       (setf (org-tasksync--run-state run) (org-tasksync-reduce (append all-ops local-ops))))
-    (org-fold-core-ignore-fragility-checks
-      (org-tasksync--apply run))
-    (org-tasksync--save-touched run)
-    (org-tasksync--save-bases)
+    ;; Held changes stay in the org files until the user decides.
+    (unless (org-tasksync--run-held run)
+      (org-fold-core-ignore-fragility-checks
+        (org-tasksync--apply run))
+      (org-tasksync--save-touched run)
+      (org-tasksync--save-bases)
+      (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas)))
+    (setq org-tasksync--bulk-decision nil)
     (setq org-tasksync--last-sync (current-time)
           org-tasksync--last-error nil
           org-tasksync--last-report (org-tasksync--report run logs (length local-ops)))
+    (when (> (plist-get org-tasksync--last-report :unsupported) 0)
+      (org-tasksync--warn-once
+       'unsupported
+       "このパッケージより新しい形式で書かれたログの行があり、それらを読み飛ばしています。org-tasksync を更新してください。"))
     (when (or org-tasksync-verbose (called-interactively-p 'interactive))
       (message "org-tasksync: %s" (org-tasksync--report-summary)))
     (length local-ops)))
+
+(defun org-tasksync--hold-bulk-p (ops)
+  "Non-nil if OPS change too many headings to record without asking."
+  (and org-tasksync-bulk-limit
+       (not (eq org-tasksync--bulk-decision 'accept))
+       (let ((ids (delete-dups (cl-loop for op in ops
+                                        unless (or (equal (org-tasksync-op-op op) "create")
+                                                   (org-tasksync--internal-id-p (org-tasksync-op-id op)))
+                                        collect (org-tasksync-op-id op)))))
+         (when (> (length ids) org-tasksync-bulk-limit)
+           (display-warning
+            'org-tasksync
+            (format "%d 件の見出しの変更を記録せずに止めました。org ファイルを古い版に戻した場合などは、送ると他の端末の新しい変更を巻き戻します。送るなら M-x org-tasksync-accept-bulk-changes、ログの内容で org ファイルを書き直すなら M-x org-tasksync-discard-local-changes を実行してください。"
+                    (length ids)))
+           t))))
+
+(defun org-tasksync-accept-bulk-changes ()
+  "Record the local changes the last sync held back, and sync."
+  (interactive)
+  (setq org-tasksync--bulk-decision 'accept)
+  (org-tasksync-sync))
+
+(defun org-tasksync-discard-local-changes ()
+  "Write the merged state over the local changes held back, and sync.
+Bodies that differ are kept in CONFLICT drawers."
+  (interactive)
+  (setq org-tasksync--bulk-decision 'discard)
+  (org-tasksync-sync))
+
+(defun org-tasksync--warn-once (key message)
+  (unless (member key org-tasksync--warned)
+    (push key org-tasksync--warned)
+    (display-warning 'org-tasksync message)))
+
+(declare-function org-agenda-redo "org-agenda" (&optional all))
+
+(defun org-tasksync--redo-agendas ()
+  "Rebuild the open agenda views, which do not see changed files by themselves."
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (derived-mode-p 'org-agenda-mode)
+        (ignore-errors (org-agenda-redo t))))))
 
 (defun org-tasksync--report (run logs recorded)
   "Plist describing a sync, for `org-tasksync-status'."
@@ -2033,6 +2115,7 @@ Return the number of local changes recorded."
           :unsupported (apply #'+ (mapcar #'org-tasksync--log-unsupported logs))
           :invalid (+ (apply #'+ (mapcar #'org-tasksync--log-invalid logs))
                       (org-tasksync-state-conflicting state))
+          :held (org-tasksync--run-held run)
           :future (> (org-tasksync--ts-to-ms (org-tasksync-state-max-ts state))
                      (+ (org-tasksync--now-ms) (* 24 3600 1000))))))
 
@@ -2040,7 +2123,9 @@ Return the number of local changes recorded."
   (let ((r org-tasksync--last-report))
     (string-join
      (delq nil
-           (list (format "手元の変更 %d 件を記録" (plist-get r :recorded))
+           (list (if (plist-get r :held)
+                     "多数の変更があったため記録せずに止めました"
+                   (format "手元の変更 %d 件を記録" (plist-get r :recorded)))
                  (and (plist-get r :deferred)
                       (format "未保存のため保留: %s" (string-join (plist-get r :deferred) " ")))
                  (and (> (plist-get r :duplicates) 0)
@@ -2121,9 +2206,20 @@ exit 1
      nil)))
 
 ;;;###autoload
+(defun org-tasksync--save-synced-buffers ()
+  "Save synced org buffers with unsaved changes (`org-tasksync-save-buffers')."
+  (let ((typing (and (null this-command) (window-buffer (selected-window))))
+        (org-tasksync--applying t))     ; the sync follows; no extra one from the save
+    (dolist (buf (buffer-list))
+      (with-current-buffer buf
+        (when (and (buffer-modified-p) (not (eq buf typing)) (org-tasksync--synced-buffer-p))
+          (save-buffer))))))
+
 (defun org-tasksync-sync ()
   "Synchronize now: record local changes, exchange logs, apply remote changes."
   (interactive)
+  (when org-tasksync-save-buffers
+    (org-tasksync--safe #'org-tasksync--save-synced-buffers))
   (org-tasksync--safe #'org-tasksync-sync-local)
   (when (eq org-tasksync-transport 'git)
     (org-tasksync--git

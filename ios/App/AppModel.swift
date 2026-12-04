@@ -103,6 +103,11 @@ final class AppModel {
 
     func perform(_ drafts: [OpDraft]) {
         guard !drafts.isEmpty else { return }
+        // Recorded lines are never rewritten: one recorded now would stay unencrypted.
+        if settings.encryption && store.cipher == nil {
+            phase = .error("暗号化の鍵が正しくないため、変更を記録できません。同期の画面で鍵を設定してください")
+            return
+        }
         do {
             try store.record(drafts)
         } catch {

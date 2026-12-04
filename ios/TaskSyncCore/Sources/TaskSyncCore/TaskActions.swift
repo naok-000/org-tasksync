@@ -78,13 +78,19 @@ public enum TaskActions {
             if let d = node.deadlineTimestamp, d.repeater != nil {
                 drafts.append(.set(node.id, "deadline", .string(d.repeated(now: now).string)))
             }
+            // org drops a scheduled date that does not repeat (a non-repeating
+            // deadline stays); see the Emacs test org-drops-one-off-schedule.
+            if let s = node.scheduledTimestamp, s.repeater == nil {
+                drafts.append(.set(node.id, "scheduled", .null))
+            }
             return drafts
         }
         return [.set(node.id, "todo", .string(keywords.doneKeyword))]
     }
 
     public static func cancel(_ node: TaskNode, keywords: Keywords) -> [OpDraft] {
-        [.set(node.id, "todo", .string(keywords.cancelKeyword))]
+        guard let kw = keywords.cancelKeyword else { return [] }
+        return [.set(node.id, "todo", .string(kw))]
     }
 
     public static func archive(_ node: TaskNode) -> [OpDraft] {

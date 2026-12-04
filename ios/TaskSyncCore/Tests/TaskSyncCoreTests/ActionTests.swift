@@ -21,6 +21,16 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-04 +1w"))])
     }
 
+    func testCompleteRepeatingDeadlineDropsOneOffSchedule() {
+        let n = node(scheduled: "2026-11-28", deadline: "2026-11-30 +1w")
+        XCTAssertEqual(TaskActions.complete(n, keywords: keywords, now: now),
+                       [.set("t", "deadline", .string("2026-12-07 +1w")), .set("t", "scheduled", .null)])
+    }
+
+    func testCancelNeedsACancelKeyword() {
+        XCTAssertEqual(TaskActions.cancel(node(), keywords: .default), [])
+    }
+
     func testCompletePlain() {
         let drafts = TaskActions.complete(node(deadline: "2026-11-28"), keywords: keywords, now: now)
         XCTAssertEqual(drafts, [.set("t", "todo", .string("DONE"))])

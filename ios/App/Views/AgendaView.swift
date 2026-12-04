@@ -28,12 +28,14 @@ struct AgendaView: View {
                                 .tint(.green)
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button {
-                                    withAnimation { model.cancel(item.node) }
-                                } label: {
-                                    Label("キャンセル", systemImage: "xmark")
+                                if model.keywords.cancelKeyword != nil {
+                                    Button {
+                                        withAnimation { model.cancel(item.node) }
+                                    } label: {
+                                        Label("キャンセル", systemImage: "xmark")
+                                    }
+                                    .tint(.gray)
                                 }
-                                .tint(.gray)
                                 Button {
                                     withAnimation { model.postpone(item.node) }
                                 } label: {

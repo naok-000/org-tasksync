@@ -274,6 +274,21 @@
         (ert-info ((cdr (assq 'line c)))
           (should (equal result (cdr (assq 'result c)))))))))
 
+(ert-deftest org-tasksync-test-org-drops-one-off-schedule-of-repeating-task ()
+  "The iPhone app copies this org behaviour (TaskActions.complete)."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* TODO t\nSCHEDULED: <2026-11-28 Sat> DEADLINE: <2026-11-30 Mon +1w>\n")
+    (goto-char (point-min))
+    (let ((org-log-repeat nil) (org-log-done nil)) (org-todo "DONE"))
+    (should-not (org-entry-get nil "SCHEDULED"))
+    (should (equal "2026-12-07 +1w" (org-tasksync-ts-normalize (org-entry-get nil "DEADLINE"))))
+    (erase-buffer)
+    (insert "* TODO t\nSCHEDULED: <2026-11-28 Sat +1d> DEADLINE: <2026-11-30 Mon>\n")
+    (goto-char (point-min))
+    (let ((org-log-repeat nil) (org-log-done nil)) (org-todo "DONE"))
+    (should (equal "2026-11-30" (org-tasksync-ts-normalize (org-entry-get nil "DEADLINE"))))))
+
 (ert-deftest org-tasksync-test-repeat-vectors-match-org ()
   "testdata/repeat.json describes what org-mode itself does."
   (dolist (c (cdr (assq 'cases (org-tasksync-test--testdata "repeat.json"))))
@@ -481,6 +496,20 @@
         (should (equal "新しい名前" (org-tasksync-test--get id "title")))
         (should (string-match-p "^\\* TODO 新しい名前 +:ARCHIVE:" (org-tasksync-test--read-org "inbox.org")))))))
 
+(ert-deftest org-tasksync-test-unsaved-buffers-are-saved-before-syncing ()
+  "With `org-tasksync-save-buffers', a change made from org-agenda is sent."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 予定\n")
+      (org-tasksync-test--sync)
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+        (goto-char (point-min))
+        (org-todo "DONE"))
+      (let ((this-command 'org-tasksync-sync)) (org-tasksync--save-synced-buffers))
+      (org-tasksync-sync-local)
+      (should (equal "DONE" (org-tasksync-test--get (org-tasksync-test--id-of "inbox.org" "予定")
+                                                   "todo"))))))
+
 ;;;; Body conflicts
 
 (ert-deftest org-tasksync-test-concurrent-body-and-state ()
@@ -561,6 +590,53 @@
           (should (string-match-p "^iPhone 版" text)))))))
 
 ;;;; Starting without a cache
+
+(ert-deftest org-tasksync-test-crash-during-first-import ()
+  "IDs reach the disk before the creates that carry them."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
+      (cl-letf (((symbol-function 'org-tasksync--append-ops)
+                 (lambda (&rest _) (error "Simulated crash"))))
+        (should-error (org-tasksync-sync-local)))
+      ;; Emacs restarts: the buffer is gone, the cache was not saved.
+      (kill-buffer (find-buffer-visiting (org-tasksync-test--file "inbox.org")))
+      (setq org-tasksync--bases nil)
+      (should (= 2 (with-temp-buffer
+                     (insert-file-contents (org-tasksync-test--file "inbox.org"))
+                     (count-matches "^:ID:" (point-min) (point-max)))))
+      (org-tasksync-test--sync)
+      (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
+                             :key #'org-tasksync-op-op :test #'equal))))))
+
+(ert-deftest org-tasksync-test-bulk-change-is-held ()
+  "Replacing an org file with an old version does not revert everyone."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 5) old)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org
+         "inbox.org" (mapconcat (lambda (i) (format "* TODO 古い %d\n" i)) (number-sequence 1 8) ""))
+        (org-tasksync-test--sync)
+        (setq old (org-tasksync-test--read-org "inbox.org"))
+        (org-tasksync-test--edit "inbox.org"
+          (while (re-search-forward "古い" nil t) (replace-match "新しい")))
+        (let ((org-tasksync-bulk-limit nil)) (org-tasksync-test--sync)))
+      (org-tasksync-test--as "mac"
+        ;; Like a checkout of an old version.
+        (org-tasksync-test--write-org "inbox.org" old)
+        (should (= 0 (org-tasksync-sync-local)))
+        (should (plist-get org-tasksync--last-report :held))
+        (should (string-match-p "古い 1" (org-tasksync-test--read-org "inbox.org")))
+        (org-tasksync-discard-local-changes)
+        (should (string-match-p "^\\* TODO 新しい 1" (org-tasksync-test--read-org "inbox.org")))
+        (should (= 0 (org-tasksync-sync-local)))
+        ;; Accepting sends them.
+        (org-tasksync-test--write-org "inbox.org" old)
+        (org-tasksync-sync-local)
+        (org-tasksync-accept-bulk-changes)
+        (should (cl-every (lambda (n) (or (org-tasksync--internal-id-p (org-tasksync-node-id n))
+                                          (string-prefix-p "古い" (org-tasksync-node-get n "title"))))
+                          (hash-table-values (org-tasksync-state-nodes (org-tasksync-test--state)))))))))
 
 (ert-deftest org-tasksync-test-same-files-on-both-devices ()
   "Starting a second device from a copy of the same org files creates no duplicates."
