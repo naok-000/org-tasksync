@@ -51,6 +51,16 @@
 
 保存時に`:ID:`を付けるフックと、同期の前に未保存のバッファを保存する処理も、行のあるバッファだけを対象にした。これまでは、orgディレクトリの中のorgバッファなら、保存するだけで全見出しに`:ID:`が付いていた。
 
+### 見出しの木の読み方
+
+見出しの親と、部分木の終わりを、本文の`*`の数から求めるようにした。これまでは`org-up-heading-safe`と`org-end-of-subtree`を使っていた。
+
+Emacs 29.4に入っているOrg 9.6.15では、この2つの関数が要素のキャッシュから答える。見出しを切り取って貼った後に、このキャッシュが古い木の形を返すことがあった。その結果、同期が見出しの親を読み違えたり、見出しを違う親の下に書き込んだりして、誰も触っていない見出しの操作を書いた。ランダムな試験に`notes.org`への出し入れを足したところ、Emacs 29.4だけで2つのシードが失敗した。キャッシュを切るとどちらも成功した。
+
+同期の間だけキャッシュを切る案も試したが、Emacs 29.4と31の両方で、200シードのうち7つが失敗したのでやめた。理由は調べていない。
+
+この問題はこの変更の前からあり、選んだファイルだけを同期することとは関係しない。CIを通すために直した。
+
 ### プロトコル
 
 ログの形式は変えていない。`docs/protocol.md`の§3.1.1に、Emacsの決まりとして次を足した。
@@ -157,12 +167,12 @@ BENCH log total                                 3953.23 KiB
 exp/scope-files:
 
 ```
-BENCH first sync                                   1.76 s
+BENCH first sync                                   1.77 s
 BENCH ops after first sync                      1921.00 ops
 BENCH log after first sync                       727.31 KiB
 BENCH no-op sync                                   0.59 s
-BENCH sync after 20000 iPhone ops                  2.79 s
-BENCH sync at startup (log re-read)                2.37 s
+BENCH sync after 20000 iPhone ops                  2.82 s
+BENCH sync at startup (log re-read)                2.48 s
 BENCH log total                                 3953.23 KiB
 ```
 
@@ -190,12 +200,12 @@ BENCH 1 of 3 files: no-op sync (median of 5)       0.75 s
 exp/scope-files:
 
 ```
-BENCH all 3 files: first sync                      1.72 s
+BENCH all 3 files: first sync                      1.83 s
 BENCH all 3 files: ops after first sync         1921.00 ops
 BENCH all 3 files: IDs in notes0.org             640.00
 BENCH all 3 files: IDs in notes1.org             640.00
 BENCH all 3 files: IDs in notes2.org             640.00
-BENCH all 3 files: no-op sync (median of 5)        0.64 s
+BENCH all 3 files: no-op sync (median of 5)        0.63 s
 BENCH 1 of 3 files: first sync                     0.62 s
 BENCH 1 of 3 files: ops after first sync         641.00 ops
 BENCH 1 of 3 files: IDs in notes0.org            640.00
@@ -225,7 +235,7 @@ BENCH 1 of 3 files: no-op sync (median of 5)       0.22 s
   - あとから対象にすると送られ、他の端末に行の入ったファイルができる。外すとファイルを変えずにアーカイブし、書き戻すとアーカイブが解ける。
   - 2台目の同じ名前で行のないファイルには書き込まない。
 - もとからあるテストのうち3件は、ファイルの先頭が見出しであることを前提にしていたので、最初の見出しへ移ってから操作するように直した。そのうち`org-tasksync-test-folded-heading-at-buffer-start`は、同期するファイルの先頭が見出しになることはもうないので、最初の見出しを扱うテストにした。
-- ランダムな複数端末の試験：200シード、各40手順で失敗0。同期しない`notes.org`を両方のEmacsに置き、見出しの追加、`notes.org`へのrefile、`notes.org`からのrefileを手順に加えた。同期のたびに`notes.org`のディスクとバッファの内容が変わらないこと、`notes.org`を指す操作がログにないことを確かめる。行の判定を常に真にすると、10シードすべてでこの確認が失敗することも確かめた。
+- ランダムな複数端末の試験：Emacs 29.4と31で、それぞれ300シード、各40手順で失敗0。同期しない`notes.org`を両方のEmacsに置き、見出しの追加、`notes.org`へのrefile、`notes.org`からのrefileを手順に加えた。同期のたびに`notes.org`のディスクとバッファの内容が変わらないこと、`notes.org`を指す操作がログにないことを確かめる。行の判定を常に真にすると、10シードすべてでこの確認が失敗することも確かめた。
 - `scripts/interop.sh`：成功。Emacsが最初に書くファイルに行を足した。
 - Swift：34件成功、2件はLinuxでは飛ばす暗号のテスト。Swiftのコードは変えていない。
 - バイトコンパイル：警告なし。

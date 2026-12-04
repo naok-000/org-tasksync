@@ -1003,9 +1003,33 @@ opened in BODY, gets a leading space."
 (defun org-tasksync--split-tags (s)
   (and s (split-string s ":" t)))
 
+;; The structure of the outline is read from the text here, not with
+;; `org-up-heading-safe' and `org-end-of-subtree': in Org 9.6 these answer
+;; from the element cache, which was seen to describe the outline as it
+;; was before headings had been cut and pasted.
+
+(defun org-tasksync--level ()
+  "Level of the heading at point, after moving to its beginning."
+  (org-back-to-heading t)
+  (looking-at "\\*+")
+  (- (match-end 0) (match-beginning 0)))
+
 (defun org-tasksync--parent-id ()
   "ID of the parent of the heading at point, or nil."
-  (save-excursion (and (org-up-heading-safe) (org-entry-get nil "ID"))))
+  (save-excursion
+    (let ((level (org-tasksync--level)))
+      (and (> level 1)
+           (re-search-backward (format "^\\*\\{1,%d\\} " (1- level)) nil t)
+           (org-entry-get nil "ID")))))
+
+(defun org-tasksync--end-of-subtree ()
+  "Move to the beginning of the heading after the subtree at point, or to
+the end of the buffer."
+  (let ((level (org-tasksync--level)))
+    (end-of-line)
+    (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t)
+        (goto-char (match-beginning 0))
+      (goto-char (point-max)))))
 
 (defun org-tasksync--read-entry (relfile)
   "Read the heading at point."
@@ -1328,7 +1352,7 @@ RENDERED lists the keys of conflicts already written as drawers."
   (org-back-to-heading t)
   (let* ((level (org-current-level))
          (beg (point))
-         (end (save-excursion (org-end-of-subtree t t)
+         (end (save-excursion (org-tasksync--end-of-subtree)
                               (when (and (eobp) (not (bolp))) (insert "\n"))
                               (point)))
          (text (buffer-substring-no-properties beg end)))
@@ -1356,7 +1380,7 @@ Return the level for the new heading, or nil when PARENT-ID is not here."
     1)
    ((org-tasksync--goto-id parent-id)
     (let ((level (org-current-level)))
-      (org-end-of-subtree t t)
+      (org-tasksync--end-of-subtree)
       (unless (bolp) (insert "\n"))
       (org-get-valid-level level 1)))))
 
