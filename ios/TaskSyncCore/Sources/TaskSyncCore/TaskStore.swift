@@ -15,7 +15,10 @@ public final class TaskStore {
 
     struct Pushed: Codable {
         var sha: String
+        /// How many of our lines of the file, from the start, the remote copy has.
         var lines: Int
+        /// The remote copy has lines compaction removed or changed since.
+        var stale: Bool?
     }
 
     struct RemoteLog: Codable {
@@ -33,6 +36,8 @@ public final class TaskStore {
         /// Other writers' logs by file name.
         var remote: [String: RemoteLog] = [:]
         var lastSync: Date?
+        /// Own lines after the last compaction.
+        var compactMark: Int?
     }
 
     /// What is known about one writer (one install of a device).
@@ -56,6 +61,9 @@ public final class TaskStore {
 
     private var data: Persisted
     private let fileURL: URL?
+    /// Own lines are compacted during a sync once there are this many, and twice as
+    /// many as after the previous compaction (as in Emacs); nil turns it off.
+    public var compactMinLines: Int? = 1000
     public private(set) var state = TaskState()
     public private(set) var isSyncing = false
     private var syncRequested = false
@@ -187,6 +195,52 @@ public final class TaskStore {
         rebuild()
     }
 
+    // MARK: Compaction
+
+    /// Remove from this install's log the ops that no longer change the merged state,
+    /// and replace old body texts by stubs (§9). The next push replaces the files.
+    /// Returns the number of ops removed or stubbed.
+    @discardableResult
+    public func compact() throws -> Int {
+        let plan = Compaction.plan(allOps, writer: data.writer)
+        var next = data
+        var own: [OwnLine] = []
+        var seen: [String: Int] = [:]
+        var stillPushed: [String: Int] = [:]
+        var changed: Set<String> = []
+        for line in data.own {
+            let n = seen[line.file, default: 0]
+            seen[line.file] = n + 1
+            switch plan[line.op.key] {
+            case .drop?:
+                changed.insert(line.file)
+                continue
+            case .stub?:
+                changed.insert(line.file)
+                let stub = line.op.stub
+                own.append(OwnLine(op: stub, line: try LineCodec.encode(stub, cipher: cipher), file: line.file))
+            case nil:
+                own.append(line)
+            }
+            if n < (data.pushed[line.file]?.lines ?? 0) { stillPushed[line.file, default: 0] += 1 }
+        }
+        for file in changed where next.pushed[file] != nil {
+            next.pushed[file]?.lines = stillPushed[file] ?? 0
+            next.pushed[file]?.stale = true
+        }
+        next.own = own
+        next.compactMark = own.count
+        try write(next)
+        data = next
+        rebuild()
+        return plan.count
+    }
+
+    private var compactionDue: Bool {
+        guard let min = compactMinLines else { return false }
+        return data.own.count >= min && data.own.count >= 2 * (data.compactMark ?? 0)
+    }
+
     // MARK: Sync
 
     /// Fetch the logs that changed, then send this install's new lines. A call made
@@ -205,6 +259,7 @@ public final class TaskStore {
                 syncRequested = false
                 rounds += 1
                 try await fetch(transport, generation: gen)
+                if compactionDue { try compact() }
                 try await push(transport, generation: gen)
                 data.lastSync = Date()
                 save()
@@ -232,10 +287,12 @@ public final class TaskStore {
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
         let files = Dictionary(grouping: data.own, by: \.file)
-        for name in files.keys.sorted() {
-            let lines = files[name]!
-            guard lines.count > (data.pushed[name]?.lines ?? 0) else { continue }
-            let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
+        // A file compaction emptied has no lines left but must still be replaced.
+        for name in Set(files.keys).union(data.pushed.keys).sorted() {
+            let lines = files[name] ?? []
+            guard lines.count > (data.pushed[name]?.lines ?? 0) || data.pushed[name]?.stale == true
+            else { continue }
+            let content = Data(lines.map { $0.line + "\n" }.joined().utf8)
             let sha: String
             do {
                 sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
@@ -247,12 +304,29 @@ public final class TaskStore {
                     throw TransportError.conflict
                 }
                 let remote = try await transport.fetch(current)
-                guard content.starts(with: remote) else { throw TransportError.writerInUse }
+                guard content.starts(with: remote) || isEarlierVersion(remote) else {
+                    throw TransportError.writerInUse
+                }
                 sha = try await transport.put(name: name, content: content, sha: current.sha)
             }
             try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)
             save()
+        }
+    }
+
+    /// Whether `remote`, our file as stored remotely, holds only ops this install wrote:
+    /// each still in our log (perhaps as a stub now) or removed by compaction.
+    private func isEarlierVersion(_ remote: Data) -> Bool {
+        let parsed = LineCodec.parse(String(decoding: remote, as: UTF8.self), writer: data.writer,
+                                     cipher: cipher)
+        guard parsed.undecryptable + parsed.unsupported + parsed.invalid == 0 else { return false }
+        let ours = Dictionary(data.own.map { ($0.op.seq, $0.op) }, uniquingKeysWith: { a, _ in a })
+        let lastSeq = data.own.last?.op.seq ?? 0
+        return parsed.ops.allSatisfy { op in
+            guard op.seq <= lastSeq else { return false }
+            guard let mine = ours[op.seq] else { return true }
+            return mine == op || mine == op.stub
         }
     }
 

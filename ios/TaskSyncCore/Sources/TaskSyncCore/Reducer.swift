@@ -31,6 +31,8 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
     public var archived = false
     /// The op that set each field.
     public var stamps: [String: Stamp] = [:]
+    /// Whether the op in `stamps["body"]` is a stub (§9.2).
+    public var bodyStampIsStub = false
     public var conflicts: [Conflict] = []
     /// Fields without a property of their own: `keywords`, `conflict:<key>` and fields
     /// this version does not know (kept for forward compatibility).
@@ -74,10 +76,18 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
         }
     }
 
+    /// Whether a body edit with `base` and `value` (nil for a stub) moves the current
+    /// body to the conflicts (§5.3). The text of a stub is unknown: it is never moved,
+    /// and as a new value it counts as different.
+    func displaces(base: String?, value: String?) -> Bool {
+        guard let current = stamps["body"], !bodyStampIsStub, !body.isEmpty else { return false }
+        return (value.map { body != $0 } ?? true) && base != current.key
+    }
+
     /// Set a field as done by the op with `stamp`. With `fillOnly`, only a field that
-    /// no op has set yet is set (a second create, §5).
+    /// no op has set yet is set (a second create, §5). A `stub` sets the body without text.
     mutating func set(_ field: String, _ value: JSONValue, stamp: Stamp, base: String?,
-                      fillOnly: Bool = false) {
+                      fillOnly: Bool = false, stub: Bool = false) {
         if fillOnly && stamps[field] != nil { return }
         switch field {
         case "title": title = value.stringValue ?? ""
@@ -88,10 +98,12 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
         case "deadline": deadline = OrgTimestamp.normalize(value.stringValue)
         case "body":
             let new = value.stringValue ?? ""
-            if let current = stamps["body"], !body.isEmpty, body != new, base != current.key {
+            if displaces(base: base, value: stub ? nil : new), let current = stamps["body"] {
                 conflicts.append(Conflict(value: body, stamp: current))
             }
-            body = new
+            // A stub keeps the text it does not know; a later edit always follows it.
+            if !stub { body = new }
+            bodyStampIsStub = stub
         case "properties": properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
         case "archived": archived = value.boolValue ?? false
         default: extra[field] = value
@@ -250,8 +262,20 @@ public struct TaskState: Sendable {
 public enum Reducer {
     /// Merge operations from all devices (any order, duplicates allowed).
     public static func reduce<S: Sequence>(_ ops: S) -> TaskState where S.Element == Op {
-        // Identical copies count once; different ops under one key are a writer's
-        // bug, and both are dropped so that every device agrees (§3).
+        let (ordered, conflicting) = unique(ops)
+        var state = TaskState()
+        state.conflictingOps = conflicting
+        for op in ordered {
+            apply(op, to: &state)
+        }
+        state.resolveTree()
+        return state
+    }
+
+    /// The ops without repeated copies, in merge order, and the number of keys dropped.
+    /// Identical copies count once; different ops under one key are a writer's bug,
+    /// and both are dropped so that every device agrees (§3).
+    static func unique<S: Sequence>(_ ops: S) -> ([Op], Int) where S.Element == Op {
         var byKey: [String: Op?] = [:]
         for op in ops {
             switch byKey[op.key] {
@@ -260,13 +284,8 @@ public enum Reducer {
             default: break
             }
         }
-        var state = TaskState()
-        state.conflictingOps = byKey.values.filter { $0 == nil }.count
-        for op in byKey.values.compactMap({ $0 }).sorted(by: Op.ordered) {
-            apply(op, to: &state)
-        }
-        state.resolveTree()
-        return state
+        return (byKey.values.compactMap { $0 }.sorted(by: Op.ordered),
+                byKey.values.filter { $0 == nil }.count)
     }
 
     static func apply(_ op: Op, to state: inout TaskState) {
@@ -289,7 +308,7 @@ public enum Reducer {
             }
         case .set:
             if let f = op.field {
-                node.set(f, op.value ?? .null, stamp: stamp, base: op.base)
+                node.set(f, op.value ?? .null, stamp: stamp, base: op.base, stub: op.isStub)
             }
         case .move:
             node.parent = op.parent

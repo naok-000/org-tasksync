@@ -34,6 +34,14 @@ public struct Op: Hashable, Sendable, Codable {
     /// Identity of an operation, and the form of `base`: "dev:seq".
     public var key: String { "\(dev):\(seq)" }
 
+    /// A body edit whose text compaction removed (§9.2).
+    public var isStub: Bool { op == .set && field == "body" && value == nil }
+
+    /// This body edit without its text.
+    public var stub: Op {
+        Op(op: .set, id: id, field: "body", base: base, ts: ts, dev: dev, seq: seq)
+    }
+
     public var stamp: Stamp { Stamp(ts: ts, dev: dev, seq: seq) }
 
     /// Total order of operations (§5).
@@ -73,6 +81,8 @@ public struct Op: Hashable, Sendable, Codable {
         switch kind {
         case .set:
             guard let field = o["field"]?.stringValue else { return false }
+            // A body without value is a stub (§9.2).
+            if o["value"] == nil && field == "body" { return true }
             return isValidValue(field, o["value"] ?? .null)
         case .create:
             guard case .object(let fields)? = o["fields"] ?? .object([:]) else { return false }
@@ -140,7 +150,7 @@ public struct Op: Hashable, Sendable, Codable {
             try c.encode(fields ?? [:], forKey: .fields)
         case .set:
             try c.encode(field ?? "", forKey: .field)
-            try c.encode(value ?? .null, forKey: .value)
+            if !isStub { try c.encode(value ?? .null, forKey: .value) }
             if field == "body" {
                 try c.encode(JSONValue.optionalString(base), forKey: .base)
             }
