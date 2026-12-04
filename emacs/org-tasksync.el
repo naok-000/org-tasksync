@@ -21,6 +21,16 @@
 ;;         org-tasksync-device "mac")
 ;;   (org-tasksync-mode 1)
 ;;
+;; Only org files that opt in are synced.  A file opts in with this line
+;; above its first heading:
+;;
+;;   #+TASKSYNC: t
+;;
+;; Files that do not opt in are never changed and never reach the logs.
+;; The files looked at are those of `org-agenda-files', the org buffers,
+;; and the files other devices put headings in; a file another device put
+;; headings in is created here with the line.
+;;
 ;; Editing org files works as usual.  On save (and periodically) the
 ;; differences against the last synced state are appended to the log and
 ;; changes from other devices are written into the org files.  Buffers
@@ -68,12 +78,6 @@ different name."
   "Directory that file names in the log are relative to.
 nil means `org-directory'."
   :type '(choice (const nil) directory))
-
-(defcustom org-tasksync-files nil
-  "Org files to synchronize.
-nil means the files of `org-agenda-files'.  Files that other devices
-create tasks in (e.g. `org-tasksync-inbox-file') are added automatically."
-  :type '(repeat file))
 
 (defcustom org-tasksync-inbox-file "inbox.org"
   "File, relative to the org directory, for tasks created without a parent."
@@ -1474,9 +1478,41 @@ comparing later edits with SHOWN keeps that from looking like an edit."
 
 ;;;; Synchronization
 
-(defun org-tasksync--configured-files ()
-  (mapcar #'expand-file-name
-          (or org-tasksync-files (org-agenda-files t))))
+(defconst org-tasksync--opt-in-line "#+TASKSYNC: t"
+  "The line, above the first heading, that makes an org file synced.")
+
+(defun org-tasksync--opts-in-p ()
+  "Non-nil if the current buffer has the opt-in line above its first heading."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (let ((case-fold-search t)
+         (end (save-excursion
+                (if (re-search-forward "^\\*+[ \t]" nil t) (match-beginning 0) (point-max)))))
+     (re-search-forward "^#\\+tasksync:[ \t]+t[ \t]*$" end t))))
+
+(defun org-tasksync--opted-in-p (file)
+  "Non-nil if FILE has the opt-in line.
+A file with unsaved changes counts as saved, so that deleting the line
+takes effect on saving.  Files that do not opt in are read without a
+buffer, which leaves them as they are."
+  (let ((buf (find-buffer-visiting file)))
+    (if (and buf (or (not (buffer-modified-p buf)) (not (file-exists-p file))))
+        (with-current-buffer (org-tasksync--file-buffer file) (org-tasksync--opts-in-p))
+      (and (file-exists-p file)
+           (with-temp-buffer
+             (insert-file-contents file)
+             (org-tasksync--opts-in-p))))))
+
+(defun org-tasksync--present-p (file)
+  "Non-nil if FILE is on disk or being written in a buffer."
+  (or (file-exists-p file)
+      (let ((buf (find-buffer-visiting file))) (and buf (buffer-modified-p buf)))))
+
+(defun org-tasksync--create-file (file)
+  "Create FILE, which other devices put headings in, as a synced file."
+  (make-directory (file-name-directory file) t)
+  (let ((coding-system-for-write 'utf-8-unix))
+    (write-region (concat org-tasksync--opt-in-line "\n") nil file nil 'silent)))
 
 (defun org-tasksync--file-buffer (file)
   (let ((buf (find-buffer-visiting file)))
@@ -1495,6 +1531,8 @@ comparing later edits with SHOWN keeps that from looking like an edit."
   entry-list            ; the same entries, in document order
   deferred              ; relative files skipped because of unsaved changes
   missing               ; relative files known to the cache but deleted
+  dropped               ; relative files known to the cache that no longer opt in
+  excluded              ; relative files other devices put headings in, not opted in here
   buffers               ; (BUFFER . RELFILE) of the files that were read
   keywords              ; this device's TODO keywords
   (adopted (make-hash-table :test 'equal)) ; id -> local body replaced by the merged state
@@ -1519,33 +1557,35 @@ file: leaving it out would make that heading look deleted."
                      (file-in-directory-p file (org-tasksync--org-dir)))
            collect (expand-file-name file)))
 
-(defun org-tasksync--candidate-files (state)
+(defun org-tasksync--live-files (state)
+  "Relative files the merged state has headings to show in."
   (delete-dups
-   (append (org-tasksync--configured-files)
-           (org-tasksync--org-buffer-files)
-           (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
-                    when (and (org-tasksync--created-p state id)
-                              (not (org-tasksync--internal-id-p id))
-                              (not (org-tasksync-effectively-archived-p state id)))
-                    collect (org-tasksync--absolute (org-tasksync-effective-file state id)))
-           (cl-loop for base being the hash-values of org-tasksync--bases
-                    collect (org-tasksync--absolute (org-tasksync-base-file base)))
-           (list (org-tasksync--absolute org-tasksync-inbox-file)))))
+   (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
+            when (and (org-tasksync--created-p state id)
+                      (not (org-tasksync--internal-id-p id))
+                      (not (org-tasksync-effectively-archived-p state id)))
+            collect (org-tasksync-effective-file state id))))
 
-(defun org-tasksync--files-to-read (state)
-  "Absolute names of the org files this sync looks at.
-Files outside the org directory, and archive files of the others, are
-left out (protocol §3.1)."
-  (let* ((files (cl-remove-if-not
-                 (lambda (f) (org-tasksync-valid-file-p (org-tasksync--relative f)))
-                 (org-tasksync--candidate-files state)))
-         (archives (delq nil (mapcar (lambda (f)
-                                       (and (file-exists-p f)
-                                            (let ((a (with-current-buffer (org-tasksync--file-buffer f)
-                                                       (org-tasksync--archive-file))))
-                                              (and a (expand-file-name a)))))
-                                     files))))
-    (cl-remove-if (lambda (f) (member f archives)) files)))
+(defun org-tasksync--candidate-files (state)
+  "Absolute names of the files that may be synced, opted in or not.
+Files outside the org directory are left out (protocol §3.1)."
+  (cl-remove-if-not
+   (lambda (f) (org-tasksync-valid-file-p (org-tasksync--relative f)))
+   (delete-dups
+    (append (mapcar #'expand-file-name (org-agenda-files t))
+            (org-tasksync--org-buffer-files)
+            (mapcar #'org-tasksync--absolute (org-tasksync--live-files state))
+            (cl-loop for base being the hash-values of org-tasksync--bases
+                     collect (org-tasksync--absolute (org-tasksync-base-file base)))
+            (list (org-tasksync--absolute org-tasksync-inbox-file))))))
+
+(defun org-tasksync--archive-files (files)
+  "Absolute names of the archive files of FILES."
+  (delq nil (mapcar (lambda (f)
+                      (let ((a (with-current-buffer (org-tasksync--file-buffer f)
+                                 (org-tasksync--archive-file))))
+                        (and a (expand-file-name a))))
+                    files)))
 
 (defun org-tasksync--known-files ()
   "Relative names of the files the cache has headings in."
@@ -1611,15 +1651,36 @@ files are then written again from the logs."
         (org-tasksync--touch run (car b))))))
 
 (defun org-tasksync--collect (run)
-  "Read the org files into RUN.  Buffers with unsaved changes are skipped."
-  (let ((known (org-tasksync--known-files)))
-    (dolist (file (org-tasksync--files-to-read (org-tasksync--run-state run)))
-      (if (or (file-exists-p file) (find-buffer-visiting file))
-          (org-tasksync--read-file run file)
-        (let ((rel (org-tasksync--relative file)))
-          (when (member rel known)
-            (push rel (org-tasksync--run-missing run))))))
+  "Read the opted-in org files into RUN.  Buffers with unsaved changes are skipped.
+Files that do not opt in are only classified, never visited or changed."
+  (let* ((state (org-tasksync--run-state run))
+         (known (org-tasksync--known-files))
+         (live (org-tasksync--live-files state))
+         opted)
+    (dolist (file (org-tasksync--candidate-files state))
+      (let ((rel (org-tasksync--relative file)))
+        (cond ((not (org-tasksync--present-p file))
+               (when (member rel known)
+                 (push rel (org-tasksync--run-missing run))))
+              ((org-tasksync--opted-in-p file) (push file opted))
+              ((member rel known) (push rel (org-tasksync--run-dropped run)))
+              ((member rel live) (push rel (org-tasksync--run-excluded run))))))
     (org-tasksync--guard-missing run known)
+    ;; A file other devices put headings in, absent here, is created opted
+    ;; in, and so is a file the guard decided to write again.  Step 4 fills
+    ;; it; reading it now would make its headings look deleted.
+    (dolist (rel live)
+      (let ((file (org-tasksync--absolute rel)))
+        (unless (or (member file opted)
+                    (member rel (org-tasksync--run-missing run))
+                    (org-tasksync--present-p file)
+                    (not (org-tasksync-valid-file-p rel)))
+          (org-tasksync--create-file file))))
+    (setq opted (nreverse opted))
+    (let ((archives (org-tasksync--archive-files opted)))
+      (dolist (file opted)
+        (unless (member file archives)
+          (org-tasksync--read-file run file))))
     (setf (org-tasksync--run-buffers run) (nreverse (org-tasksync--run-buffers run)))
     (org-tasksync--resolve-duplicates run)
     (dolist (e (org-tasksync--entries-of run))
@@ -1719,13 +1780,15 @@ ARCHIVE tag stays in place, so a child missing below it was deleted."
 (defun org-tasksync--vanished-ops (run)
   "Archive operations for headings that disappeared from the org files.
 A heading disappears when it is deleted, moved out by
-`org-archive-subtree', or its file is deleted.  Nothing counts as gone
+`org-archive-subtree' or into a file that does not opt in, or its file
+is deleted or no longer opts in.  Nothing counts as gone
 while a buffer has unsaved changes: a heading cut from one file may be
 waiting there to be saved."
   (unless (org-tasksync--run-deferred run)
     (let ((state (org-tasksync--run-state run))
           (gone (append (mapcar #'cdr (org-tasksync--run-buffers run))
-                        (org-tasksync--run-missing run)))
+                        (org-tasksync--run-missing run)
+                        (org-tasksync--run-dropped run)))
           vanished)
       (maphash (lambda (id base)
                  (when (and (not (gethash id (org-tasksync--run-entries run)))
@@ -1873,15 +1936,20 @@ leaving it where it was, when it is not found or PARENT is not in TARGET
     (org-tasksync--touch run buf))
   :hidden)
 
+(defun org-tasksync--unwritable-p (run file)
+  "Non-nil if RUN must not change FILE: unsaved changes, or not opted in."
+  (or (member file (org-tasksync--run-deferred run))
+      (member file (org-tasksync--run-excluded run))
+      (member file (org-tasksync--run-dropped run))))
+
 (defun org-tasksync--update-present (run id entry)
   "Move the heading of ID, read as ENTRY, where it belongs and update it.
 Return what `org-tasksync--apply-node' returns."
   (let* ((state (org-tasksync--run-state run))
          (node (org-tasksync--node state id))
          (file (org-tasksync-effective-file state id))
-         (deferred (org-tasksync--run-deferred run))
-         (target (and (not (member (org-tasksync-entry-file entry) deferred))
-                      (not (member file deferred))
+         (target (and (not (org-tasksync--unwritable-p run (org-tasksync-entry-file entry)))
+                      (not (org-tasksync--unwritable-p run file))
                       (org-tasksync--file-buffer (org-tasksync--absolute file)))))
     (when (and target (org-tasksync--move-into-place
                        run id entry target (org-tasksync-effective-parent state id)))
@@ -1931,7 +1999,7 @@ Return what `org-tasksync--apply-node' returns."
          (base (gethash id org-tasksync--bases))
          (file (org-tasksync-effective-file state id))
          (deferred (org-tasksync--run-deferred run)))
-    (unless (or (member file deferred)
+    (unless (or (org-tasksync--unwritable-p run file)
                 ;; Gone from the org files, maybe cut to be pasted into a
                 ;; buffer not saved yet: wait for that buffer.
                 (and deferred base (not (org-tasksync-base-get base "archived"))))
@@ -2054,6 +2122,11 @@ Return the number of local changes recorded."
     (setq org-tasksync--last-sync (current-time)
           org-tasksync--last-error nil
           org-tasksync--last-report (org-tasksync--report run logs (length local-ops)))
+    (dolist (rel (org-tasksync--run-excluded run))
+      (org-tasksync--warn-once
+       (cons 'excluded rel)
+       (format "他の端末が %s に置いたタスクを書き込めません。この端末の %s には %s の行がなく、同期の対象ではないからです。タスクはログに残っています。%s の最初の見出しより前に %s と書くと、そこに書き込みます。"
+               rel rel org-tasksync--opt-in-line rel org-tasksync--opt-in-line)))
     (when (> (plist-get org-tasksync--last-report :unsupported) 0)
       (org-tasksync--warn-once
        'unsupported
@@ -2109,6 +2182,9 @@ Bodies that differ are kept in CONFLICT drawers."
   (let ((state (org-tasksync--run-state run)))
     (list :recorded recorded
           :deferred (org-tasksync--run-deferred run)
+          :excluded (org-tasksync--run-excluded run)
+          :no-files (and (null (org-tasksync--run-buffers run))
+                         (null (org-tasksync--run-deferred run)))
           :duplicates (org-tasksync--run-duplicates run)
           :waiting (org-tasksync--run-waiting run)
           :undecryptable (apply #'+ (mapcar #'org-tasksync--log-undecryptable logs))
@@ -2128,6 +2204,11 @@ Bodies that differ are kept in CONFLICT drawers."
                    (format "手元の変更 %d 件を記録" (plist-get r :recorded)))
                  (and (plist-get r :deferred)
                       (format "未保存のため保留: %s" (string-join (plist-get r :deferred) " ")))
+                 (and (plist-get r :excluded)
+                      (format "同期対象でないため書き込めない: %s" (string-join (plist-get r :excluded) " ")))
+                 (and (plist-get r :no-files)
+                      (format "同期するファイルがありません（org ファイルの最初の見出しより前に %s と書くと同期します）"
+                              org-tasksync--opt-in-line))
                  (and (> (plist-get r :duplicates) 0)
                       (format "重複した ID を %d 件振り直し" (plist-get r :duplicates)))
                  (and (> (plist-get r :waiting) 0)
@@ -2232,8 +2313,8 @@ exit 1
   (and buffer-file-name
        (derived-mode-p 'org-mode)
        org-tasksync-directory
-       (or (member (expand-file-name buffer-file-name) (org-tasksync--configured-files))
-           (file-in-directory-p buffer-file-name (org-tasksync--org-dir)))))
+       (file-in-directory-p buffer-file-name (org-tasksync--org-dir))
+       (org-tasksync--opts-in-p)))
 
 (defun org-tasksync--before-save ()
   (when (and (not org-tasksync--applying) (org-tasksync--synced-buffer-p))

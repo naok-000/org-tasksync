@@ -43,13 +43,22 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 (setq org-tasksync-directory "~/org-tasksync-data"  ; 2.1 の clone
       org-tasksync-device "mac")                     ; Linux では "linux" など。英数字と - _ だけ
 
-;; 同期する org ファイル。既定は org-agenda-files。
-;; iPhone から親なしで追加したタスクは org-directory/inbox.org に入るので、
-;; org-agenda-files にディレクトリを指定しておくと確実です。
+;; org-tasksync が同期するファイルを探す範囲。
+;; 他の端末から届いたファイルも org-agenda に出るよう、ディレクトリを指定しておくと確実です。
 (setq org-agenda-files (list org-directory))
 
 (org-tasksync-mode 1)
 ```
+
+同期するのは、最初の見出しより前に次の行を書いた org ファイルだけです。
+
+```org
+#+TASKSYNC: t
+```
+
+- この行のないファイルは、`org-agenda-files` に入っていても同期しません。`:ID:` も付けず、ログにも何も書きません。
+- org-tasksync がこの行を探すのは、`org-agenda-files` のファイル、開いている org バッファ、他の端末がタスクを置いたファイルです。org ディレクトリの外のファイルは同期できません。
+- iPhone から親なしで追加したタスクは `inbox.org` に入ります。`inbox.org` にもこの行を書いておいてください（§2.4）。
 
 主な設定：
 
@@ -57,9 +66,8 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | --- | --- | --- |
 | `org-tasksync-directory` | なし | ログのリポジトリ（`log/` を含むディレクトリ） |
 | `org-tasksync-device` | ホスト名 | この端末の名前。英数字と `-` `_` だけ。ログのファイル名になる |
-| `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期する org ファイル |
 | `org-tasksync-org-directory` | `org-directory` | ログ中のファイル名の基準ディレクトリ |
-| `org-tasksync-inbox-file` | `"inbox.org"` | 親のないタスクを追加するファイル |
+| `org-tasksync-inbox-file` | `"inbox.org"` | ログの操作にファイルの指定がないときに使うファイル。iPhone は常に `inbox.org` を指定する |
 | `org-tasksync-archive-method` | `tag` | アーカイブの表し方。`tag` は `:ARCHIVE:` タグ、`move` は `org-archive-subtree` でアーカイブファイルへ移す |
 | `org-tasksync-transport` | `git` | `nil` にすると Git を使わない（Syncthing などでログを運ぶ場合） |
 | `org-tasksync-encryption-key-file` | `nil` | 暗号化の鍵（Base64）を書いたファイル。init ファイルを公開の dotfiles で管理しているなら、こちらを使い、鍵のファイルはリポジトリの外に置く |
@@ -78,9 +86,10 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 
 ### 2.3 最初の同期で起きること
 
-- 対象ファイルのすべての見出しに `:ID:` が付きます（保存時にも自動で付きます）。
-- 全見出しぶんの `create` がログに書かれます。
-- 2 台目の Emacs（Linux など）では、ログから org ファイルが作られます。
+- `#+TASKSYNC: t` を書いたファイルのすべての見出しに `:ID:` が付きます（保存時にも自動で付きます）。
+- それらの全見出しぶんの `create` がログに書かれます。
+- 2 台目の Emacs（Linux など）では、ログから org ファイルが作られます。作られたファイルの先頭には `#+TASKSYNC: t` が入るので、2 台目で同期の対象を設定し直す必要はありません。
+- 2 台目に同じ名前で `#+TASKSYNC: t` のないファイルが既にあれば、そのファイルには書き込まず、警告を出します。届いたタスクはログに残っていて、そのファイルに `#+TASKSYNC: t` を書くと書き込まれます。そのファイルにもともとあった見出しも、そのとき同期の対象になります。
 - 2 台目を古い org ファイルのコピーから始めても構いません。ID が同じ見出しは重複せず、ログにある新しい状態で上書きされます。コピー側の本文が違っていた見出しには、その本文が `:CONFLICT:` ドロワーとして残ります。
 
 ### 2.4 Emacs 側の挙動
@@ -92,6 +101,11 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 - 繰り返しタスクを Emacs で DONE にしたときは、org-mode が次回の日付を計算し、その結果が送られます。iPhone で DONE にしたときは iPhone が計算した結果が届き、Emacs はそれを書き込むだけです（二重には進みません）。
 - 本文を同時に編集して負けた方は、見出しの下の `:CONFLICT:` ドロワーに残ります。確認したらドロワーごと消してください。消したことは他の端末にも伝わり、そちらのドロワーや iPhone の表示も消えます。iPhone では、詳細画面の退避された本文を左にスワイプして片付けます。
 - 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。org ファイルを丸ごと消した場合も、中の見出しがアーカイブされます。ただし、一度に半分以上のファイルが見つからないときは、設定の誤りとみなしてアーカイブせず、ログから作り直します。
+- 同期するファイルから同期しないファイルへ見出しを refile すると、他の端末からはアーカイブしたように見えます。見出しは移した先のファイルに `:ID:` ごと残り、ログにも残るので、iPhone の「アーカイブ済み」から戻せます。ただし、戻すと移した先のファイルとは別に、元の場所にもう 1 つできます。同期しないファイルの中で加えた変更は送られません。
+- 同期しないファイルから同期するファイルへ refile すると、新しいタスクとして送られます。前に同期するファイルから出した見出しなら、アーカイブが解かれ、出ていた間の変更と新しい場所が送られます。
+- あとからファイルを同期の対象にするには、`#+TASKSYNC: t` を書いて保存します。最初の同期と同じく、`:ID:` が付き、`create` が送られます。
+- 同期の対象から外すには、`#+TASKSYNC: t` の行を消して保存します。そのファイルの見出しは、他の端末からはアーカイブしたように見えます。ファイル自体はそのまま残り、付いていた `:ID:` も残ります。行を書き戻すと、アーカイブが解かれます。最上位の見出しが `org-tasksync-bulk-limit` より多いファイルでは、外すときと書き戻すときに、多数の変更として止まります。
+- `inbox.org` に `#+TASKSYNC: t` がなければ、iPhone から追加したタスクは書き込まれず、警告が出ます。タスクはログに残っていて、行を書くと書き込まれます。`inbox.org` がなければ、行の入ったファイルが作られます。
 - 見出しをコピーして貼ると `:ID:` も複製されます。同期のときに、元の見出しを残して、コピーの側に新しい ID を振ります。
 - iPhone で、この Emacs が知らない TODO キーワードを付けることはありません。iPhone は、すべての Emacs が知っているキーワードだけを選択肢に出します。
 

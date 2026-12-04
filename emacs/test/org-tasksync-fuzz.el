@@ -3,6 +3,8 @@
 ;; Two Emacs devices and a simulated iPhone make random edits and sync in
 ;; random order.  After everyone has synced, the devices must agree with the
 ;; merged state and with each other, and syncing again must record nothing.
+;; Each Emacs also has a file that does not opt in, notes.org, which headings
+;; are refiled into and out of; no sync may change it.
 ;;
 ;;   emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-fuzz.el \
 ;;     --eval '(org-tasksync-fuzz-run 50 40)'      ; 50 seeds, 40 steps each
@@ -14,6 +16,7 @@
 (require 'org-tasksync-test)
 
 (defconst org-tasksync-fuzz--files '("inbox.org" "a.org" "b.org"))
+(defconst org-tasksync-fuzz--unsynced "notes.org")
 (defconst org-tasksync-fuzz--words '("買い物" "電話" "資料" "掃除" "予約" "返信" "整理" "準備"))
 (defvar org-tasksync-fuzz--log nil "Steps of the current run, newest first.")
 (defvar org-tasksync-fuzz--touched nil
@@ -57,7 +60,37 @@
   (format "%s%d" (org-tasksync-fuzz--pick org-tasksync-fuzz--words) (random 1000)))
 
 (defun org-tasksync-fuzz--buffer (file)
-  (find-file-noselect (org-tasksync-test--file file)))
+  "Buffer of FILE; a synced file not created yet starts with the opt-in line."
+  (let ((new (not (or (file-exists-p (org-tasksync-test--file file))
+                      (find-buffer-visiting (org-tasksync-test--file file))))))
+    (with-current-buffer (find-file-noselect (org-tasksync-test--file file))
+      (when (and new (member file org-tasksync-fuzz--files))
+        (insert org-tasksync--opt-in-line "\n"))
+      (current-buffer))))
+
+(defun org-tasksync-fuzz--unsynced-text ()
+  "Contents of notes.org on disk and in its buffer, to see that a sync left it alone."
+  (let ((file (org-tasksync-test--file org-tasksync-fuzz--unsynced)))
+    (list (and (file-exists-p file)
+               (with-temp-buffer (insert-file-contents file) (buffer-string)))
+          (let ((buf (find-buffer-visiting file)))
+            (and buf (with-current-buffer buf (cons (buffer-modified-p) (buffer-string))))))))
+
+(defun org-tasksync-fuzz--check-untouched (sync &rest args)
+  "Advice: a sync must not change the file that does not opt in."
+  (let ((before (org-tasksync-fuzz--unsynced-text)))
+    (prog1 (apply sync args)
+      (unless (equal before (org-tasksync-fuzz--unsynced-text))
+        (push (format "%s: a sync changed %s" org-tasksync-device org-tasksync-fuzz--unsynced)
+              org-tasksync-fuzz--spontaneous)))))
+
+(defun org-tasksync-fuzz--unsynced-headings ()
+  "Positions of the headings of notes.org of the current device."
+  (when (file-exists-p (org-tasksync-test--file org-tasksync-fuzz--unsynced))
+    (with-current-buffer (org-tasksync-fuzz--buffer org-tasksync-fuzz--unsynced)
+      (let (points)
+        (org-tasksync--do-headings (push (point) points))
+        points))))
 
 (defun org-tasksync-fuzz--heading-ids (file)
   "IDs of the headings of FILE of the current device."
@@ -90,7 +123,7 @@
 
 (defun org-tasksync-fuzz--emacs-step ()
   (let ((h (org-tasksync-fuzz--random-heading))
-        (action (random 11)))
+        (action (random 13)))
     (pcase (if h action 0)
       ((or 0 1)
        (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
@@ -141,7 +174,8 @@
            (setq text (current-kill 0)))
          (when text
            (let ((target (org-tasksync-fuzz--random-heading))
-                 (file (org-tasksync-fuzz--pick org-tasksync-fuzz--files)))
+                 (file (org-tasksync-fuzz--pick (cons org-tasksync-fuzz--unsynced
+                                                      org-tasksync-fuzz--files))))
              (org-tasksync-fuzz--note "refile %s under %s / %s" (cdr h) (cdr target) file)
              (if (and target (= action 6))
                  (org-tasksync-fuzz--at-heading target
@@ -167,7 +201,41 @@
          (org-tasksync-fuzz--at-heading h (org-toggle-archive-tag))
          (org-tasksync-fuzz--maybe-save (car h)))
       (10 (org-tasksync-fuzz--note "sync %s" org-tasksync-device)
-          (org-tasksync-sync-local)))))
+          (org-tasksync-sync-local))
+      (11 (let ((title (org-tasksync-fuzz--text)))
+            (org-tasksync-fuzz--note "note %s in %s" title org-tasksync-fuzz--unsynced)
+            (with-current-buffer (org-tasksync-fuzz--buffer org-tasksync-fuzz--unsynced)
+              (goto-char (point-max))
+              (unless (bolp) (insert "\n"))
+              (insert "* TODO " title "\n")
+              (org-tasksync-fuzz--maybe-save org-tasksync-fuzz--unsynced))))
+      (12
+       ;; Refile from the unsynced file into a synced one.
+       (let ((from (org-tasksync-fuzz--pick (org-tasksync-fuzz--unsynced-headings)))
+             (target (org-tasksync-fuzz--random-heading))
+             text)
+         (when from
+           (with-current-buffer (org-tasksync-fuzz--buffer org-tasksync-fuzz--unsynced)
+             (goto-char from)
+             (org-with-wide-buffer
+              (org-narrow-to-subtree)
+              (org-tasksync--do-headings
+                (when-let* ((id (org-entry-get nil "ID"))) (org-tasksync-fuzz--touch id))))
+             (org-cut-subtree)
+             (setq text (current-kill 0)))
+           (org-tasksync-fuzz--note "refile from %s under %s" org-tasksync-fuzz--unsynced (cdr target))
+           (if target
+               (org-tasksync-fuzz--at-heading target
+                 (let ((level (org-current-level)))
+                   (org-end-of-subtree t t)
+                   (unless (bolp) (insert "\n"))
+                   (org-paste-subtree (1+ level) text)))
+             (with-current-buffer (org-tasksync-fuzz--buffer "inbox.org")
+               (goto-char (point-max))
+               (unless (bolp) (insert "\n"))
+               (org-paste-subtree 1 text)))
+           (org-tasksync-fuzz--maybe-save org-tasksync-fuzz--unsynced)
+           (org-tasksync-fuzz--maybe-save (if target (car target) "inbox.org"))))))))
 
 ;;;; iPhone actions (written to its log as the app would, from the merged state)
 
@@ -301,6 +369,9 @@
                                    (org-tasksync-effectively-archived-p (org-tasksync-test--state) id))
                          (push (format "%s: unexpected heading %s %S" dev id got) problems)))
                      shown)))))
+    (when (cl-some (lambda (op) (equal (org-tasksync-op-file op) org-tasksync-fuzz--unsynced))
+                   (org-tasksync--read-all-ops))
+      (push (format "an operation names %s" org-tasksync-fuzz--unsynced) problems))
     (nreverse problems)))
 
 ;;;; Runner
@@ -319,6 +390,7 @@
               (lambda () (concat (org-tasksync--device-name) "@fuzz0001")))
   (advice-add 'org-tasksync--append-ops :before #'org-tasksync-fuzz--check-recorded)
   (advice-add 'org-tasksync-sync-local :after #'org-tasksync-fuzz--after-sync)
+  (advice-add 'org-tasksync-sync-local :around #'org-tasksync-fuzz--check-untouched)
   (let ((devices '("mac" "linux"))
         (inhibit-message t))
     (condition-case-unless-debug err
@@ -326,7 +398,10 @@
           (org-tasksync-test--as "mac"
             (org-tasksync-test--write-org "inbox.org" "* TODO 最初のタスク\n本文\n")
             (org-tasksync-test--write-org "a.org" "* プロジェクト\n** TODO 子タスク\n")
+            (org-tasksync-test--write-org org-tasksync-fuzz--unsynced "* メモ\n" t)
             (org-tasksync-sync-local))
+          (org-tasksync-test--as "linux"
+            (org-tasksync-test--write-org org-tasksync-fuzz--unsynced "* メモ\n" t))
           ;; Setting up may use `random' a varying number of times.
           (random (format "org-tasksync-fuzz-%d" seed))
           (dotimes (_ steps)

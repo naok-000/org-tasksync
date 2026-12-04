@@ -41,7 +41,9 @@
   (expand-file-name name org-directory))
 
 (defun org-tasksync-interop--write (name content)
-  (with-temp-file (org-tasksync-interop--file name) (insert content)))
+  "Write CONTENT to org file NAME as a synced file."
+  (with-temp-file (org-tasksync-interop--file name)
+    (insert org-tasksync--opt-in-line "\n" content)))
 
 (defun org-tasksync-interop--read (name)
   (with-current-buffer (find-file-noselect (org-tasksync-interop--file name))
