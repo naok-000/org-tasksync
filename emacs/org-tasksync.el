@@ -1058,6 +1058,21 @@ NODE is the merged state of the same id (or nil when unknown)."
           (push (org-tasksync--make-op "move" id :parent p :file file) ops)))
       (nreverse ops))))
 
+(defun org-tasksync--entry-up-to-date-p (node entry base file)
+  "Non-nil if writing NODE over ENTRY would change nothing.
+BASE is the cache entry of the same id and FILE the file NODE belongs in."
+  (and (equal (org-tasksync-entry-parent entry) (org-tasksync-node-parent node))
+       (equal (org-tasksync-entry-file entry) file)
+       (not (and (org-tasksync-node-get node "archived")
+                 (eq org-tasksync-archive-method 'move)))
+       (cl-every (lambda (f) (org-tasksync--same-in-org-p
+                              f (org-tasksync-node-get node f)
+                              (org-tasksync-entry-get entry f)))
+                 org-tasksync-fields)
+       (let ((rendered (and base (org-tasksync-entry-rendered-conflicts base))))
+         (cl-every (lambda (c) (member (plist-get c :stamp) rendered))
+                   (org-tasksync-node-conflicts node)))))
+
 (defun org-tasksync--find-in-archives (id files)
   "Find ID in the archive files of FILES.  Return its buffer or nil."
   (cl-loop for f in files
@@ -1175,6 +1190,9 @@ NODE is the merged state of the same id (or nil when unknown)."
                (self-archived (org-tasksync-node-get node "archived"))
                (done nil))
           (cond
+           ;; Present and already up to date: no need to look into the buffer.
+           ((and entry (org-tasksync--entry-up-to-date-p node entry base file))
+            (setq done t))
            ;; Present in the org files.
            (entry
             (unless (or (member (org-tasksync-entry-file entry) deferred)

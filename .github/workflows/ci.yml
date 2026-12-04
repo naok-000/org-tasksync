@@ -26,6 +26,8 @@ jobs:
         run: emacs --batch -Q -L emacs --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile emacs/org-tasksync.el
       - name: Test
         run: emacs --batch -Q -L emacs -l emacs/test/org-tasksync-test.el -f ert-run-tests-batch-and-exit
+      - name: Review reproductions (expected failures are marked)
+        run: emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-review-test.el -f ert-run-tests-batch-and-exit
 
   swift-core:
     name: TaskSyncCore (swift test)
@@ -37,7 +39,10 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           xcodebuild -version
       - name: Test
-        run: swift test --package-path ios/TaskSyncCore
+        run: swift test --package-path ios/TaskSyncCore 2>&1 | tee swift-test.log
+      - name: Review performance numbers
+        if: always()
+        run: grep REVIEW-PERF swift-test.log || true
 
   ios-app:
     name: iOS app (simulator build)
