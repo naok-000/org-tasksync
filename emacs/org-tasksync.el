@@ -999,9 +999,33 @@ opened in BODY, gets a leading space."
 (defun org-tasksync--split-tags (s)
   (and s (split-string s ":" t)))
 
+;; The structure of the outline is read from the text here, not with
+;; `org-up-heading-safe' and `org-end-of-subtree': in Org 9.6 these answer
+;; from the element cache, which was seen to describe the outline as it
+;; was before headings had been cut and pasted.
+
+(defun org-tasksync--level ()
+  "Level of the heading at point, after moving to its beginning."
+  (org-back-to-heading t)
+  (looking-at "\\*+")
+  (- (match-end 0) (match-beginning 0)))
+
 (defun org-tasksync--parent-id ()
   "ID of the parent of the heading at point, or nil."
-  (save-excursion (and (org-up-heading-safe) (org-entry-get nil "ID"))))
+  (save-excursion
+    (let ((level (org-tasksync--level)))
+      (and (> level 1)
+           (re-search-backward (format "^\\*\\{1,%d\\} " (1- level)) nil t)
+           (org-entry-get nil "ID")))))
+
+(defun org-tasksync--end-of-subtree ()
+  "Move to the beginning of the heading after the subtree at point, or to
+the end of the buffer."
+  (let ((level (org-tasksync--level)))
+    (end-of-line)
+    (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t)
+        (goto-char (match-beginning 0))
+      (goto-char (point-max)))))
 
 (defun org-tasksync--read-entry (relfile)
   "Read the heading at point."
@@ -1324,7 +1348,7 @@ RENDERED lists the keys of conflicts already written as drawers."
   (org-back-to-heading t)
   (let* ((level (org-current-level))
          (beg (point))
-         (end (save-excursion (org-end-of-subtree t t)
+         (end (save-excursion (org-tasksync--end-of-subtree)
                               (when (and (eobp) (not (bolp))) (insert "\n"))
                               (point)))
          (text (buffer-substring-no-properties beg end)))
@@ -1352,7 +1376,7 @@ Return the level for the new heading, or nil when PARENT-ID is not here."
     1)
    ((org-tasksync--goto-id parent-id)
     (let ((level (org-current-level)))
-      (org-end-of-subtree t t)
+      (org-tasksync--end-of-subtree)
       (unless (bolp) (insert "\n"))
       (org-get-valid-level level 1)))))
 
@@ -1883,8 +1907,9 @@ Return what `org-tasksync--apply-node' returns."
          (target (and (not (member (org-tasksync-entry-file entry) deferred))
                       (not (member file deferred))
                       (org-tasksync--file-buffer (org-tasksync--absolute file)))))
-    (when (and target (org-tasksync--move-into-place
-                       run id entry target (org-tasksync-effective-parent state id)))
+    (cond
+     ((not target) nil)
+     ((org-tasksync--move-into-place run id entry target (org-tasksync-effective-parent state id))
       (with-current-buffer target
         (org-tasksync--goto-id id)
         (let ((tick (buffer-modified-tick)))
@@ -1893,7 +1918,28 @@ Return what `org-tasksync--apply-node' returns."
           (unless (= tick (buffer-modified-tick)) (org-tasksync--touch run target))))
       (if (and (org-tasksync-node-get node "archived") (eq org-tasksync-archive-method 'move))
           (org-tasksync--archive-by-moving run id target)
-        (org-tasksync--read-back target id file)))))
+        (org-tasksync--read-back target id file)))
+     (t (org-tasksync--update-in-place
+         run id (list target (org-tasksync--file-buffer
+                              (org-tasksync--absolute (org-tasksync-entry-file entry)))))))))
+
+(defun org-tasksync--update-in-place (run id buffers)
+  "Write the fields of ID into its heading in BUFFERS, where it is.
+Its parent is not there yet, so it cannot go where it belongs.  Return
+\(:waiting . ENTRY), ENTRY being what org reads after writing, or nil
+when the heading is not found."
+  (when-let* ((buf (cl-find-if (lambda (b) (with-current-buffer b (org-tasksync--goto-id id)))
+                               (delete-dups buffers))))
+    (with-current-buffer buf
+      (let ((tick (buffer-modified-tick))
+            (rel (org-tasksync--relative buffer-file-name)))
+        (org-tasksync--goto-id id)
+        (org-tasksync--write-entry (org-tasksync--node (org-tasksync--run-state run) id)
+                                   (org-tasksync--read-entry rel) (org-tasksync--rendered id))
+        (org-tasksync--write-adopted run id)
+        (unless (= tick (buffer-modified-tick)) (org-tasksync--touch run buf))
+        (org-tasksync--goto-id id)
+        (cons :waiting (org-tasksync--read-entry rel))))))
 
 (defun org-tasksync--bring-back (run id target)
   "Move the subtree of ID from an archive file into buffer TARGET.
@@ -1969,6 +2015,8 @@ Return what `org-tasksync--apply-node' returns."
   an entry       what org reads after writing (for the cache),
   `:written'     the merged values were written but cannot be read back,
   `:hidden'      ID is archived and no longer in the org files,
+  (:waiting . E) its parent is not placed yet; its fields were written
+                 where it is, and E is what org reads there,
   nil            it cannot be written yet (a buffer with unsaved changes,
                  or a parent not placed yet)."
   (let* ((state (org-tasksync--run-state run))
@@ -2004,6 +2052,13 @@ Return what `org-tasksync--apply-node' returns."
         (:written (org-tasksync--record-base state id))
         (:hidden (org-tasksync--record-base state id :hidden))
         ('nil (cl-incf (org-tasksync--run-waiting run)))
+        (`(:waiting . ,shown)
+         ;; Recorded where it is, so that its place does not look like a
+         ;; local move, nor its values like local edits.
+         (let ((base (org-tasksync--record-base state id shown)))
+           (setf (org-tasksync-base-parent base) (org-tasksync-entry-parent shown)
+                 (org-tasksync-base-file base) (org-tasksync-entry-file shown)))
+         (cl-incf (org-tasksync--run-waiting run)))
         (shown (org-tasksync--record-base state id shown))))))
 
 (defun org-tasksync--save-touched (run)
