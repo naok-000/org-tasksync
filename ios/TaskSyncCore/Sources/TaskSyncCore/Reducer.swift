@@ -268,7 +268,8 @@ public enum Reducer {
         if state.maxTs.map({ $0 < op.ts }) ?? true { state.maxTs = op.ts }
         switch op.op {
         case .create:
-            // A later create of the same id only fills fields still unset.
+            // A later create only fills fields still unset (§5): a device that started
+            // from an old copy of the org files must not override newer values with it.
             let again = node.created
             if !again {
                 node.created = true

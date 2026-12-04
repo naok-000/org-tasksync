@@ -35,7 +35,7 @@ public enum TransportError: LocalizedError {
     }
 }
 
-/// Moves log files. Each device only writes its own file.
+/// Moves log files. Each writer only writes its own files.
 public protocol LogTransport: Sendable {
     func list() async throws -> [RemoteFile]
     func fetch(_ file: RemoteFile) async throws -> Data
