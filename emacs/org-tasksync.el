@@ -1593,6 +1593,7 @@ comparing later edits with SHOWN keeps that from looking like an edit."
   buffers               ; (BUFFER . RELFILE) of the files that were read
   keywords              ; this device's TODO keywords
   (adopted (make-hash-table :test 'equal)) ; id -> local body replaced by the merged state
+  (compared (make-hash-table :test 'equal)) ; ids whose local edits were looked for
   touched               ; buffers to save
   held                  ; non-nil when local changes were held back (bulk)
   (duplicates 0)        ; headings that got a new ID
@@ -1874,8 +1875,9 @@ configuration does not expire on the other devices (protocol §3.3)."
             (cl-loop for e in (org-tasksync--run-entry-list run)
                      for id = (org-tasksync-entry-id e)
                      when (org-tasksync--entry-in-scope-p state e)
-                     append (org-tasksync--diff-entry run e (gethash id org-tasksync--bases)
-                                                      (org-tasksync--node state id)))
+                     do (puthash id t (org-tasksync--run-compared run))
+                     and append (org-tasksync--diff-entry run e (gethash id org-tasksync--bases)
+                                                          (org-tasksync--node state id)))
             (org-tasksync--vanished-ops run))))
 
 (defun org-tasksync--stamp-ops (ops all-ops max-ts)
@@ -1899,16 +1901,16 @@ configuration does not expire on the other devices (protocol §3.3)."
 
 (defun org-tasksync--ids-to-write (run)
   "Created headings in scope, parents before children, siblings in creation order.
-A heading in scope only here, by its TODO keyword, is written too: the
-merged state may have removed that keyword."
+Headings in scope when RUN looked for local edits are written too, even
+when they have left the scope since: the merged state may have removed
+a keyword they still show, and the cache must record that they lost it,
+or adding it back later would look like no edit."
   (let* ((state (org-tasksync--run-state run))
-         (entries (org-tasksync--run-entries run))
          (ids (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
                        when (and (org-tasksync--created-p state id)
                                  (not (org-tasksync--internal-id-p id))
                                  (or (org-tasksync--in-state-scope-p state id)
-                                     (let ((e (gethash id entries)))
-                                       (and e (org-tasksync-entry-local-scope e)))))
+                                     (gethash id (org-tasksync--run-compared run))))
                        collect (list id (length (org-tasksync--ancestors state id))
                                      (org-tasksync-node-created-op (org-tasksync--node state id))))))
     (mapcar #'car

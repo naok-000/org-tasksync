@@ -268,8 +268,11 @@ sent once it gets one, so they are kept."
 
 (defun org-tasksync-fuzz--snapshot (state)
   "Headings of the current device in scope: id -> (parent file fields...).
-Return (TABLE DUPLICATES NOTES-WITH-IDS)."
+Return (TABLE DUPLICATES PROBLEMS).  A note with an ID is a problem, and
+so is a heading out of scope that the cache still records with a TODO
+keyword: adding the keyword back would not look like an edit."
   (let ((table (make-hash-table :test 'equal)) dups notes)
+    (unless org-tasksync--bases (org-tasksync--load-bases))
     (dolist (f org-tasksync-fuzz--files)
       (when (file-exists-p (org-tasksync-test--file f))
         (with-current-buffer (org-tasksync-fuzz--buffer f)
@@ -287,7 +290,10 @@ Return (TABLE DUPLICATES NOTES-WITH-IDS)."
                          table))
                ;; A heading that left the scope keeps its ID; a note never gets one.
                ((not (and node (org-tasksync-node-created node)))
-                (push id notes))))))))
+                (push (format "note got id %s" id) notes))
+               ((let ((base (gethash id org-tasksync--bases)))
+                  (and base (org-tasksync-base-get base "todo")))
+                (push (format "cache keeps a keyword for %s, out of scope" id) notes))))))))
     (list table dups notes)))
 
 (defun org-tasksync-fuzz--expected (state)
@@ -322,7 +328,7 @@ Return (TABLE DUPLICATES NOTES-WITH-IDS)."
         (org-tasksync-test--as dev
           (pcase-let ((`(,shown ,dups ,notes) (org-tasksync-fuzz--snapshot state)))
             (when dups (push (format "%s: duplicate ids %S" dev dups) problems))
-            (when notes (push (format "%s: notes got ids %S" dev notes) problems))
+            (dolist (n notes) (push (format "%s: %s" dev n) problems))
             (maphash (lambda (id want)
                        (let ((got (gethash id shown)))
                          (unless (equal got want)

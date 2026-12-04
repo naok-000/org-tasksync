@@ -1334,6 +1334,31 @@ it a keyword, they are sent rather than replaced by empty values."
         (should (= 2 (length (org-tasksync-test--heading-ids))))
         (should (= n (hash-table-count (org-tasksync-state-nodes (org-tasksync-test--state)))))))))
 
+(ert-deftest org-tasksync-test-late-change-to-heading-out-of-scope ()
+  "Known limit: a change that arrives after a heading left the scope is not
+written where the heading is out of scope already."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 元\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "元")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "元") (org-todo 'none))
+        (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "title") (value . "新")))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-prefix-p "* 新\n" (org-tasksync-test--read-org "inbox.org"))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-prefix-p "* 元\n" (org-tasksync-test--read-org "inbox.org")))
+        ;; Back in scope, it catches up.
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "元") (org-todo "TODO"))
+        (org-tasksync-test--sync)
+        (should (string-prefix-p "* TODO 新\n" (org-tasksync-test--read-org "inbox.org")))))))
+
 ;;;; Git transport
 
 (defun org-tasksync-test--git-wait ()
