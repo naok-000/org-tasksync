@@ -27,6 +27,10 @@
 ;; with unsaved changes are never touched; they are synced after the next
 ;; save.
 ;;
+;; Only headings with a TODO keyword and their ancestors are synced; an
+;; ancestor without a keyword carries its title only.  Other headings get
+;; no ID and never reach the logs (protocol §3.4).
+;;
 ;; A sync runs in four steps (see `org-tasksync-sync-local'):
 ;;   1. read the logs and merge them into a state (`org-tasksync-reduce'),
 ;;   2. read the org files (`org-tasksync--collect'),
