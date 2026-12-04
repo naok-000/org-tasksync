@@ -47,6 +47,14 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
         scheduledTimestamp?.repeater != nil || deadlineTimestamp?.repeater != nil
     }
 
+    /// Conflicts no device has dealt with yet (§5.3).
+    public var openConflicts: [Conflict] {
+        conflicts.filter { extra[TaskNode.conflictField($0.stamp.key)] != .string("resolved") }
+    }
+
+    /// Field recording that the conflict with `key` was dealt with.
+    public static func conflictField(_ key: String) -> String { "conflict:" + key }
+
     /// Key of the op that set the body: what an edit of the body uses as `base`.
     public var bodyKey: String? { stamps["body"]?.key }
 

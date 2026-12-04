@@ -22,6 +22,22 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(node.conflicts.first?.device, "mac")
     }
 
+    /// A conflict dealt with on one device is no longer open anywhere.
+    func testConflictCanBeResolved() throws {
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "メモ", body: "元の本文", todo: "TODO", id: "t1")])
+        let seen = phone.state.nodes["t1"]!.bodyKey
+        phone.addRemote([Op(op: .set, id: "t1", field: "body", value: .string("Mac 版"),
+                            base: seen, ts: "2099-01-01T00:00:00.000Z",
+                            dev: "mac@aaaaaa", seq: 1)], name: "mac@aaaaaa.2099-01.jsonl")
+        try phone.record(TaskActions.editBody(phone.state.nodes["t1"]!, "iPhone 版", seen: seen))
+        let node = phone.state.nodes["t1"]!
+        XCTAssertEqual(node.openConflicts.count, 1)
+        try phone.record(TaskActions.resolve(node.openConflicts[0], of: node))
+        XCTAssertTrue(phone.state.nodes["t1"]!.openConflicts.isEmpty)
+        XCTAssertEqual(phone.state.nodes["t1"]!.conflicts.count, 1)
+    }
+
     /// Descendants follow a heading moved to another file, and a child created under
     /// one of them is created in that file.
     func testMoveToAnotherFileTakesDescendantsAlong() throws {

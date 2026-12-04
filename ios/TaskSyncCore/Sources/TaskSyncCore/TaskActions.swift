@@ -81,6 +81,11 @@ public enum TaskActions {
         [.set(node.id, "archived", .bool(true))]
     }
 
+    /// Dismiss a body that lost a concurrent edit (§5.3).
+    public static func resolve(_ conflict: Conflict, of node: TaskNode) -> [OpDraft] {
+        [.set(node.id, TaskNode.conflictField(conflict.stamp.key), .string("resolved"))]
+    }
+
     public static func unarchive(_ node: TaskNode) -> [OpDraft] {
         [.set(node.id, "archived", .bool(false))]
     }

@@ -55,9 +55,15 @@
     (should (> (org-tasksync-sync-local) 0))))
 
 (ert-deftest org-tasksync-interop-step-2 ()
-  "The Mac applies what the iPhone did, then edits a title and adds a task."
+  "The Mac applies what the iPhone did, then edits a title and adds a task.
+Before syncing it edits the memo the iPhone also edited: a conflict."
   (skip-unless (equal (getenv "INTEROP_STEP") "2"))
   (org-tasksync-interop--as-mac
+    (with-current-buffer (find-file-noselect (org-tasksync-interop--file "inbox.org"))
+      (goto-char (point-min))
+      (re-search-forward "元のメモ")
+      (replace-match "Mac で直したメモ")
+      (save-buffer))
     (org-tasksync-sync-local)
     (should (null (plist-get org-tasksync--last-report :deferred)))
     ;; With a key, every line both sides wrote is encrypted.
@@ -74,8 +80,10 @@
           (work (org-tasksync-interop--read "work.org"))
           (home (org-tasksync-interop--read "home.org")))
       (should (string-match-p "^\\* DONE 牛乳を買う\nDEADLINE: <2026-12-05 Sat>" inbox))
-      (should (string-match-p "^iPhone で書いたメモ$" inbox))
-      (should-not (string-match-p ":CONFLICT:" inbox))
+      ;; The Mac's edit came later and wins; the iPhone's is kept.
+      (should (string-match-p "^Mac で直したメモ$" inbox))
+      (should (string-match-p ":CONFLICT:\n- .*\\[iphone@[a-z0-9]+:[0-9]+\\]\niPhone で書いたメモ\n:END:"
+                              inbox))
       (should (string-match-p "^\\* TODO 古いタスク :ARCHIVE:" inbox))
       (should (string-match-p
                (concat "^\\* 仕事\n\\(?:.*\n\\)*"
@@ -85,7 +93,12 @@
                        " \\* 見出しに見える行\n普通の行")
                work))
       (should-not (string-match-p "家事" home)))
-    ;; Edit on the Mac.
+    ;; Deal with the conflict, edit a title and add a task.
+    (with-current-buffer (find-file-noselect (org-tasksync-interop--file "inbox.org"))
+      (goto-char (point-min))
+      (re-search-forward "^:CONFLICT:")
+      (delete-region (line-beginning-position) (progn (re-search-forward "^:END:\n") (point)))
+      (save-buffer))
     (with-current-buffer (find-file-noselect (org-tasksync-interop--file "work.org"))
       (goto-char (point-min))
       (re-search-forward "電球を替える")
@@ -95,7 +108,7 @@
       (org-end-of-subtree t t)
       (insert "** TODO Mac で足したタスク\n")
       (save-buffer))
-    (should (= 2 (org-tasksync-sync-local)))
+    (should (= 3 (org-tasksync-sync-local)))
     (should (= 0 (org-tasksync-sync-local)))))
 
 (provide 'org-tasksync-interop)

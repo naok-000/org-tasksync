@@ -365,6 +365,41 @@
           (should (string-match-p ":CONFLICT:\n- .*\nMac 版\n:END:" text))
           (should (string-match-p "^iPhone 版" text)))))))
 
+(ert-deftest org-tasksync-test-conflict-drawer-can-be-dealt-with ()
+  "Deleting a CONFLICT drawer is recorded and removes it on other devices too."
+  (org-tasksync-test--with-sandbox
+    (let (id base)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO メモ\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "メモ")
+              base (org-tasksync-base-body-key (gethash id org-tasksync--cache)))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "元の本文") (replace-match "Mac 版"))
+        (org-tasksync-test--sync))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body")
+                                   (value . "iPhone 版") (base . ,base)))
+      (dolist (dev '("mac" "linux"))
+        (org-tasksync-test--as dev
+          (org-tasksync-test--sync)
+          (should (string-match-p ":CONFLICT:\n- .*\\[mac@[a-z0-9]+:[0-9]+\\]\nMac 版\n:END:"
+                                  (org-tasksync-test--read-org "inbox.org")))))
+      ;; The Mac deletes the drawer.
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^:CONFLICT:")
+          (delete-region (line-beginning-position)
+                         (progn (re-search-forward "^:END:\n") (point))))
+        (should (= 1 (org-tasksync-test--sync)))
+        (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--read-org "inbox.org"))))
+      ;; Linux removes its copy of the drawer.
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (let ((text (org-tasksync-test--read-org "inbox.org")))
+          (should-not (string-match-p ":CONFLICT:" text))
+          (should (string-match-p "^iPhone 版" text)))))))
+
 (ert-deftest org-tasksync-test-iphone-capture-with-parent-and-repeat ()
   (org-tasksync-test--with-sandbox
     (let (pid)

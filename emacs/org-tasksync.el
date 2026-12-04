@@ -870,7 +870,8 @@ node with the smallest id of a cycle left by concurrent moves."
                                   (:copier nil))
   "A heading as read from an org file."
   id parent file
-  (values (make-hash-table :test 'equal)))
+  (values (make-hash-table :test 'equal))
+  (conflict-keys nil :documentation "keys of the CONFLICT drawers it shows"))
 
 (defun org-tasksync-entry-get (entry field)
   (gethash field (org-tasksync-entry-values entry)
@@ -924,7 +925,32 @@ node with the smallest id of a cycle left by concurrent moves."
     (puthash "body" body values)
     (puthash "properties" (org-tasksync--read-properties) values)
     (puthash "archived" (and (member org-archive-tag tags) t) values)
+    (setf (org-tasksync-entry-conflict-keys entry) (org-tasksync--drawer-conflict-keys))
     entry))
+
+(defconst org-tasksync--conflict-re
+  "^:CONFLICT:\n- .*\\[\\([^]\n]+:[0-9]+\\)\\][ \t]*$"
+  "A CONFLICT drawer written for a merged conflict; group 1 is its key.")
+
+(defun org-tasksync--drawer-conflict-keys ()
+  "Keys of the CONFLICT drawers of the heading at point (not of its children)."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (outline-next-heading) (point))) keys)
+      (while (re-search-forward org-tasksync--conflict-re end t)
+        (push (match-string-no-properties 1) keys))
+      (nreverse keys))))
+
+(defun org-tasksync--conflict-field (key)
+  "Field that records that the conflict KEY was dealt with (protocol §5.3)."
+  (concat "conflict:" key))
+
+(defun org-tasksync--resolved-p (node key)
+  (equal (org-tasksync-node-get node (org-tasksync--conflict-field key)) "resolved"))
+
+(defun org-tasksync--open-conflicts (node)
+  (cl-remove-if (lambda (c) (org-tasksync--resolved-p node (plist-get c :key)))
+                (org-tasksync-node-conflicts node)))
 
 (defmacro org-tasksync--do-headings (&rest body)
   "Run BODY at the beginning of every heading of the current buffer."
@@ -1133,11 +1159,30 @@ RENDERED lists the keys of conflicts already written as drawers."
       (org-tasksync--write-properties (funcall get-new "properties") (funcall get-old "properties")))
     (when (funcall changed "body")
       (org-tasksync--write-body (funcall get-new "body")))
-    (dolist (c (org-tasksync-node-conflicts node))
+    (dolist (c (org-tasksync--open-conflicts node))
       (unless (member (plist-get c :key) rendered)
         (org-tasksync--write-conflict
          (plist-get c :value)
-         (format "競合で退避した本文（%s, %s）" (plist-get c :dev) (plist-get c :ts)))))))
+         (format "競合で退避した本文（%s, %s）[%s]"
+                 (plist-get c :dev) (plist-get c :ts) (plist-get c :key)))))
+    ;; Drawers of conflicts another device dealt with.
+    (when entry
+      (dolist (key (org-tasksync-entry-conflict-keys entry))
+        (when (org-tasksync--resolved-p node key)
+          (org-tasksync--delete-conflict-drawer key))))))
+
+(defun org-tasksync--delete-conflict-drawer (key)
+  "Delete the CONFLICT drawer of KEY from the heading at point."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (outline-next-heading) (point))))
+      (while (re-search-forward org-tasksync--conflict-re end t)
+        (when (equal (match-string 1) key)
+          (let ((beg (match-beginning 0)))
+            (when (re-search-forward "^:END:[ \t]*\n?" end t)
+              (delete-region beg (point))
+              (setq end (save-excursion (outline-next-heading) (point))))
+            (goto-char beg)))))))
 
 (defun org-tasksync--cut-subtree ()
   "Delete the subtree at point and return (TEXT . LEVEL)."
@@ -1420,6 +1465,15 @@ the merged state of the id (or nil)."
                      "set" id :field f :value v
                      :base (and (equal f "body") (org-tasksync-base-body-key base)))
                     ops))))
+        ;; A CONFLICT drawer written last time and deleted since: dealt with.
+        (dolist (key (org-tasksync-base-rendered base))
+          (unless (or (member key (org-tasksync-entry-conflict-keys entry))
+                      (org-tasksync--resolved-p node key)
+                      (not (cl-find key (org-tasksync-node-conflicts node)
+                                    :key (lambda (c) (plist-get c :key)) :test #'equal)))
+            (push (org-tasksync--make-op "set" id :field (org-tasksync--conflict-field key)
+                                         :value "resolved")
+                  ops)))
         ;; The file only matters for headings without a parent (§3.1).
         (let* ((p (org-tasksync-entry-parent entry))
                (file (org-tasksync-entry-file entry))
@@ -1446,6 +1500,7 @@ not a local edit."
                                               :file (org-tasksync-entry-file entry)
                                               :values (copy-hash-table
                                                        (org-tasksync-entry-values entry)))))
+          (setf (org-tasksync-entry-conflict-keys copy) (org-tasksync-entry-conflict-keys entry))
           (puthash "todo" kw (org-tasksync-entry-values copy))
           (puthash "title" title (org-tasksync-entry-values copy))
           copy)
@@ -1543,7 +1598,9 @@ A heading disappears when it is deleted, moved out by
                                 (org-tasksync-entry-get entry f)))
                    org-tasksync-fields)
          (cl-every (lambda (c) (member (plist-get c :key) rendered))
-                   (org-tasksync-node-conflicts node)))))
+                   (org-tasksync--open-conflicts node))
+         (not (cl-some (lambda (key) (org-tasksync--resolved-p node key))
+                       (org-tasksync-entry-conflict-keys entry))))))
 
 (defun org-tasksync--touch (run buf)
   (push buf (org-tasksync--run-touched run)))

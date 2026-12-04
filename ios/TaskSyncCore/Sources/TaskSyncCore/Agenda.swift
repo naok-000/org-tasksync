@@ -204,6 +204,7 @@ public enum OpDescriber {
                 return v.boolValue == true ? "\(q)をアーカイブ" : "\(q)のアーカイブを解除"
             case "properties": return "\(q)のプロパティを変更"
             case "keywords": return "TODO キーワードの設定を更新"
+            case let f where f.hasPrefix("conflict:"): return "\(q)の競合で退避された本文を片付け"
             default: return "\(q)の \(op.field ?? "?") を変更"
             }
         }

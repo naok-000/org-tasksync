@@ -85,9 +85,9 @@ struct TaskDetailView: View {
                 LabeledContent("ファイル", value: model.state.effectiveFile(of: node.id))
             }
 
-            if !node.conflicts.isEmpty {
+            if !node.openConflicts.isEmpty {
                 Section {
-                    ForEach(Array(node.conflicts.enumerated()), id: \.offset) { _, c in
+                    ForEach(node.openConflicts, id: \.stamp) { c in
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(c.device) の版")
                                 .font(.caption)
@@ -95,11 +95,15 @@ struct TaskDetailView: View {
                             Text(c.value)
                                 .textSelection(.enabled)
                         }
+                        .swipeActions(edge: .trailing) {
+                            Button("片付ける") { model.resolve(c, of: node) }
+                                .tint(.blue)
+                        }
                     }
                 } header: {
                     Text("競合で退避された本文")
                 } footer: {
-                    Text("同時に編集され、採用されなかった本文です。")
+                    Text("同時に編集され、採用されなかった本文です。必要な部分をメモに移したら、左にスワイプして片付けてください。すべての端末から消えます。")
                 }
             }
 

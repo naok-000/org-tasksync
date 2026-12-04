@@ -120,6 +120,7 @@ final class AppModel {
     func cancel(_ node: TaskNode) { perform(TaskActions.cancel(node, keywords: keywords)) }
     func archive(_ node: TaskNode) { perform(TaskActions.archive(node)) }
     func unarchive(_ node: TaskNode) { perform(TaskActions.unarchive(node)) }
+    func resolve(_ conflict: Conflict, of node: TaskNode) { perform(TaskActions.resolve(conflict, of: node)) }
 
     func set(_ node: TaskNode, _ field: String, _ value: JSONValue) {
         perform(TaskActions.set(node, field, value))
