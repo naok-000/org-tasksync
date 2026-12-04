@@ -60,43 +60,56 @@ public enum LineCodec {
         return encryptedPrefix + (try cipher.seal(json)).base64EncodedString()
     }
 
-    public static func decode(_ line: Substring, cipher: LineCipher?) -> Op? {
+    /// How a line was read (§2).
+    public enum Line: Equatable, Sendable {
+        case op(Op)
+        /// Encrypted, and no key or the wrong key.
+        case undecryptable
+        /// Not a v2 operation this build understands.
+        case unsupported
+        /// Not JSON, or written under another writer's name.
+        case invalid
+    }
+
+    /// Read one line of `writer`'s log.
+    public static func decode(_ line: Substring, writer: String, cipher: LineCipher?) -> Line {
         let data: Data
-        if line.hasPrefix("{") {
-            data = Data(line.utf8)
-        } else if line.hasPrefix(encryptedPrefix) {
+        if line.hasPrefix(encryptedPrefix) {
             guard let cipher,
                   let sealed = Data(base64Encoded: String(line.dropFirst(encryptedPrefix.count))),
-                  let plain = try? cipher.open(sealed) else { return nil }
+                  let plain = try? cipher.open(sealed) else { return .undecryptable }
             data = plain
         } else {
-            return nil
+            data = Data(line.utf8)
         }
-        return try? JSONDecoder().decode(Op.self, from: data)
+        guard case .object? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .invalid }
+        guard let op = try? JSONDecoder().decode(Op.self, from: data) else { return .unsupported }
+        return op.dev == writer ? .op(op) : .invalid
     }
 
-    public struct Parsed: Sendable {
-        public var ops: [Op]
-        /// Complete lines in their original form (to keep a device's own log intact).
-        public var lines: [String]
-        /// Lines that could not be read (broken, unknown format or wrong key).
-        public var unreadable: Int
+    public struct Parsed: Sendable, Codable, Equatable {
+        public var ops: [Op] = []
+        public var undecryptable = 0
+        public var unsupported = 0
+        public var invalid = 0
+        public var skipped: Int { undecryptable + unsupported + invalid }
     }
 
-    /// Parse a whole log file. A last line without "\n" is still being written and is ignored.
-    public static func parse(_ text: String, cipher: LineCipher?) -> Parsed {
+    /// Parse a whole log file of `writer`. A last line without "\n" is still being written
+    /// and is ignored.
+    public static func parse(_ text: String, writer: String, cipher: LineCipher?) -> Parsed {
         var parts = text.split(separator: "\n", omittingEmptySubsequences: false)
         _ = parts.popLast()
-        var result = Parsed(ops: [], lines: [], unreadable: 0)
+        var result = Parsed()
         for raw in parts {
             var line = raw
             if line.hasSuffix("\r") { line = line.dropLast() }
             if line.isEmpty { continue }
-            if let op = decode(line, cipher: cipher) {
-                result.ops.append(op)
-                result.lines.append(String(line))
-            } else {
-                result.unreadable += 1
+            switch decode(line, writer: writer, cipher: cipher) {
+            case .op(let op): result.ops.append(op)
+            case .undecryptable: result.undecryptable += 1
+            case .unsupported: result.unsupported += 1
+            case .invalid: result.invalid += 1
             }
         }
         return result

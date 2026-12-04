@@ -9,9 +9,8 @@ public struct RemoteFile: Hashable, Sendable {
 
     public init(name: String, sha: String) { self.name = name; self.sha = sha }
 
-    public var device: String? {
-        name.hasSuffix(".jsonl") ? String(name.dropLast(6)) : nil
-    }
+    /// The writer, or nil if this is not a log file (§1).
+    public var writer: String? { Writer.writer(ofFile: name) }
 }
 
 public enum TransportError: LocalizedError {
@@ -102,7 +101,7 @@ public struct GitHubTransport: LogTransport {
         guard let items = try? JSONDecoder().decode([Item].self, from: data) else {
             throw TransportError.invalidResponse
         }
-        return items.filter { $0.type == "file" && $0.name.hasSuffix(".jsonl") }
+        return items.filter { $0.type == "file" && Writer.writer(ofFile: $0.name) != nil }
             .map { RemoteFile(name: $0.name, sha: $0.sha) }
     }
 
@@ -117,7 +116,7 @@ public struct GitHubTransport: LogTransport {
     public func put(name: String, content: Data, sha: String?) async throws -> String {
         var r = request(url("\(directory)/\(name)"), method: "PUT")
         var body: [String: JSONValue] = [
-            "message": .string("org-tasksync: \(name.replacingOccurrences(of: ".jsonl", with: ""))"),
+            "message": .string("org-tasksync: \(Writer.writer(ofFile: name) ?? name)"),
             "content": .string(content.base64EncodedString()),
             "branch": .string(branch),
         ]

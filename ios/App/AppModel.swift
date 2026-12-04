@@ -119,20 +119,26 @@ final class AppModel {
     func postpone(_ node: TaskNode) { perform(TaskActions.postpone(node, days: 1)) }
     func cancel(_ node: TaskNode) { perform(TaskActions.cancel(node, keywords: keywords)) }
     func archive(_ node: TaskNode) { perform(TaskActions.archive(node)) }
+    func unarchive(_ node: TaskNode) { perform(TaskActions.unarchive(node)) }
 
     func set(_ node: TaskNode, _ field: String, _ value: JSONValue) {
         perform(TaskActions.set(node, field, value))
     }
 
+    /// `seen` is the node's `bodyKey` when the user started editing.
+    func editBody(_ node: TaskNode, _ text: String, seen: String?) {
+        perform(TaskActions.editBody(node, text, seen: seen))
+    }
+
     func move(_ node: TaskNode, under parentID: String?) {
-        perform(TaskActions.move(node, under: self.node(parentID)))
+        perform(TaskActions.move(node, under: self.node(parentID), in: state))
     }
 
     func create(title: String, body: String, scheduled: OrgTimestamp?, deadline: OrgTimestamp?,
                 tags: [String], parentID: String?) {
         perform([TaskActions.create(title: title, body: body, todo: keywords.todoKeyword,
                                     scheduled: scheduled?.string, deadline: deadline?.string,
-                                    tags: tags, parent: node(parentID))])
+                                    tags: tags, parent: node(parentID), in: state)])
     }
 
     // MARK: Settings
@@ -143,9 +149,9 @@ final class AppModel {
     func update(settings new: SyncSettings, token: String, encryptionKey: String) {
         var new = new
         if new.deviceName != settings.deviceName {
-            let name = new.deviceName.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-            if !name.isEmpty && store.rename(device: name) {
-                new.deviceName = name
+            let name = new.deviceName.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+            if store.rename(device: String(name.prefix(64))) {
+                new.deviceName = store.device
             } else {
                 new.deviceName = store.device
             }
@@ -211,8 +217,7 @@ final class AppModel {
         do {
             try await store.sync(using: transport)
             refresh()
-            let unreadable = store.unreadableLines
-            phase = unreadable > 0 ? .error("読めない行が \(unreadable) 行あります（暗号化の鍵を確認してください）") : .synced
+            phase = Self.phase(for: store.skipped)
         } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut,
                                               .cannotFindHost, .cannotConnectToHost].contains(error.code) {
             refresh()
@@ -221,6 +226,21 @@ final class AppModel {
             refresh()
             phase = .error(error.localizedDescription)
         }
+    }
+
+    /// Lines that could not be used are reported by reason (protocol §2).
+    static func phase(for skipped: TaskStore.Skipped) -> SyncPhase {
+        var problems: [String] = []
+        if skipped.undecryptable > 0 {
+            problems.append("復号できない行が \(skipped.undecryptable) 行あります（暗号化の鍵を確認してください）")
+        }
+        if skipped.unsupported > 0 {
+            problems.append("対応していない形式の行が \(skipped.unsupported) 行あります（アプリを更新してください）")
+        }
+        if skipped.invalid > 0 {
+            problems.append("不正な行が \(skipped.invalid) 行あります")
+        }
+        return problems.isEmpty ? .synced : .error(problems.joined(separator: "\n"))
     }
 
     private func refresh() {

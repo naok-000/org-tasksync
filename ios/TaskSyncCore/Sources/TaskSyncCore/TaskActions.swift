@@ -33,13 +33,16 @@ public enum TaskActions {
 
     // MARK: Operations
 
+    /// A new heading, under `parent` (in `state`) or at the top of the inbox file.
     public static func create(title: String, body: String = "", todo: String,
                               scheduled: String? = nil, deadline: String? = nil,
                               tags: [String] = [], priority: String? = nil,
-                              parent: TaskNode? = nil, id: String = UUID().uuidString.lowercased()) -> OpDraft {
+                              parent: TaskNode? = nil, in state: TaskState = TaskState(),
+                              id: String = UUID().uuidString.lowercased()) -> OpDraft {
         var d = OpDraft(op: .create, id: id)
         d.parent = parent?.id
-        d.file = parent?.file ?? TaskNode.defaultFile
+        // Only used until the parent is known on the reading side (§3.1).
+        d.file = parent.map { state.effectiveFile(of: $0.id) } ?? TaskNode.defaultFile
         d.fields = [
             "title": .string(sanitizeTitle(title)),
             "todo": .string(todo),
@@ -78,6 +81,10 @@ public enum TaskActions {
         [.set(node.id, "archived", .bool(true))]
     }
 
+    public static func unarchive(_ node: TaskNode) -> [OpDraft] {
+        [.set(node.id, "archived", .bool(false))]
+    }
+
     /// Move the date the task is shown on (scheduled, or else the deadline) by `days`.
     public static func postpone(_ node: TaskNode, days: Int = 1) -> [OpDraft] {
         if var s = node.scheduledTimestamp {
@@ -91,24 +98,34 @@ public enum TaskActions {
         return []
     }
 
-    /// Set a field, only when it changes.
+    /// Set a field other than the body, only when it changes.
     public static func set(_ node: TaskNode, _ field: String, _ value: JSONValue) -> [OpDraft] {
+        precondition(field != "body", "use editBody, which needs the body seen when editing started")
         var value = value
         switch field {
         case "title": value = .string(sanitizeTitle(value.stringValue ?? ""))
-        case "body": value = .string(sanitizeBody(value.stringValue ?? ""))
         case "scheduled", "deadline": value = .optionalString(OrgTimestamp.normalize(value.stringValue))
         default: break
         }
         guard node.json(field) != value else { return [] }
-        return [.set(node.id, field, value, base: field == "body" ? node.stamps["body"] : nil)]
+        return [.set(node.id, field, value)]
     }
 
-    public static func move(_ node: TaskNode, under parent: TaskNode?) -> [OpDraft] {
-        guard node.parent != parent?.id else { return [] }
+    /// Replace the body. `seen` is `bodyKey` of the node when the user started
+    /// editing: if another device changed the body since, the reducer keeps that
+    /// version as a conflict instead of losing it (§5.3).
+    public static func editBody(_ node: TaskNode, _ text: String, seen: String?) -> [OpDraft] {
+        let value = JSONValue.string(sanitizeBody(text))
+        guard node.json("body") != value else { return [] }
+        return [.set(node.id, "body", value, base: seen)]
+    }
+
+    /// Move under `parent` (nil: to the top level of the node's file).
+    public static func move(_ node: TaskNode, under parent: TaskNode?, in state: TaskState) -> [OpDraft] {
+        guard state.effectiveParent(of: node.id) != parent?.id else { return [] }
         var d = OpDraft(op: .move, id: node.id)
         d.parent = parent?.id
-        d.file = parent?.file ?? node.file ?? TaskNode.defaultFile
+        d.file = state.effectiveFile(of: parent?.id ?? node.id)
         return [d]
     }
 }

@@ -39,9 +39,21 @@ jobs:
       - name: Test
         shell: bash  # -o pipefail, so a failure is not hidden by tee
         run: swift test --package-path ios/TaskSyncCore 2>&1 | tee swift-test.log
-      - name: Review performance numbers
+      - name: Performance numbers
         if: always()
-        run: grep REVIEW-PERF swift-test.log || true
+        run: grep PERF swift-test.log || true
+
+  interop:
+    name: Emacs <-> TaskSyncCore end to end (encrypted)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+      - name: Install Emacs
+        run: brew install emacs && emacs --version | head -1
+      - name: Run
+        run: INTEROP_KEY="AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" scripts/interop.sh
 
   ios-app:
     name: iOS app (simulator build)

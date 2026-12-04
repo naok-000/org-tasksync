@@ -1,44 +1,67 @@
 import Foundation
 
-/// Local copy of all logs plus this device's own log. Persists to a JSON file.
+/// Local copy of all logs plus this install's own log. Persists to a JSON file.
+///
+/// This install writes as `writer` ("<device name>@<install id>", protocol §1). A new
+/// install (or a lost store) gets a new install id, so its files are only ever written
+/// by itself and are never read back from the remote side.
 @MainActor
 public final class TaskStore {
+    struct OwnLine: Codable {
+        var op: Op
+        var line: String
+        var file: String
+    }
+
+    struct Pushed: Codable {
+        var sha: String
+        var lines: Int
+    }
+
     struct RemoteLog: Codable {
         var sha: String
-        var ops: [Op]
-        var unreadable: Int
+        var parsed: LineCodec.Parsed
     }
 
     struct Persisted: Codable {
-        var version = 1
-        var device: String
-        var ownLines: [String] = []
-        var ownOps: [Op] = []
-        /// Number of own lines known to be stored remotely.
-        var pushedCount = 0
-        var ownRemoteSHA: String?
-        /// Other devices' logs by file name.
+        var version = 2
+        var writer: String
+        var own: [OwnLine] = []
+        /// Own log files as last stored remotely.
+        var pushed: [String: Pushed] = [:]
+        /// Other writers' logs by file name.
         var remote: [String: RemoteLog] = [:]
         var lastSync: Date?
     }
 
     public struct DeviceInfo: Identifiable, Hashable, Sendable {
-        public var id: String { name }
-        public var name: String
+        public var id: String { writer }
+        public var writer: String
+        public var name: String { Writer.deviceName(of: writer) }
         public var lastSeq: Int
         public var lastTs: String
         public var isThisDevice: Bool
         public var lastDate: Date? { OpTime.date(lastTs) }
     }
 
+    /// Lines that could not be used, by reason (§2).
+    public struct Skipped: Hashable, Sendable {
+        public var undecryptable = 0
+        public var unsupported = 0
+        public var invalid = 0
+        public var total: Int { undecryptable + unsupported + invalid }
+    }
+
     private var data: Persisted
     private let fileURL: URL?
     public private(set) var state = TaskState()
     public private(set) var isSyncing = false
+    private var syncRequested = false
+
     public var cipher: LineCipher? {
         didSet {
             // Lines we could not read before may be readable with the new key.
-            for (name, log) in data.remote where log.unreadable > 0 {
+            for (name, log) in data.remote where log.parsed.undecryptable > 0 {
                 data.remote[name]?.sha = ""
             }
         }
@@ -53,24 +76,44 @@ public final class TaskStore {
             fileURL = nil
         }
         if let url = fileURL, let raw = try? Data(contentsOf: url),
-           let loaded = try? JSONDecoder().decode(Persisted.self, from: raw) {
+           let loaded = try? JSONDecoder().decode(Persisted.self, from: raw), loaded.version == 2 {
             data = loaded
         } else {
-            data = Persisted(device: device)
+            data = Persisted(writer: Writer.make(device: device))
         }
         rebuild()
     }
 
     // MARK: Reading
 
-    public var device: String { data.device }
+    public var writer: String { data.writer }
+    public var device: String { Writer.deviceName(of: data.writer) }
     public var lastSync: Date? { data.lastSync }
-    public var pendingOps: [Op] { Array(data.ownOps.dropFirst(data.pushedCount)) }
-    public var hasOwnOps: Bool { !data.ownOps.isEmpty }
-    public var unreadableLines: Int { data.remote.values.reduce(0) { $0 + $1.unreadable } }
+    public var hasOwnOps: Bool { !data.own.isEmpty }
+
+    /// Own operations not yet stored remotely, oldest first.
+    public var pendingOps: [Op] {
+        var seen: [String: Int] = [:]
+        return data.own.filter { line in
+            let n = seen[line.file, default: 0]
+            seen[line.file] = n + 1
+            return n >= (data.pushed[line.file]?.lines ?? 0)
+        }.map(\.op)
+    }
+
+    public var skipped: Skipped {
+        var s = Skipped()
+        for log in data.remote.values {
+            s.undecryptable += log.parsed.undecryptable
+            s.unsupported += log.parsed.unsupported
+            s.invalid += log.parsed.invalid
+        }
+        s.invalid += state.conflictingOps
+        return s
+    }
 
     public var allOps: [Op] {
-        data.remote.values.flatMap { $0.ops } + data.ownOps
+        data.remote.values.flatMap { $0.parsed.ops } + data.own.map(\.op)
     }
 
     public var devices: [DeviceInfo] {
@@ -79,9 +122,9 @@ public final class TaskStore {
             let cur = latest[op.dev]
             if cur == nil || op.seq > cur!.0 { latest[op.dev] = (op.seq, op.ts) }
         }
-        return latest.map { DeviceInfo(name: $0.key, lastSeq: $0.value.0, lastTs: $0.value.1,
-                                       isThisDevice: $0.key == data.device) }
-            .sorted { $0.name < $1.name }
+        return latest.map { DeviceInfo(writer: $0.key, lastSeq: $0.value.0, lastTs: $0.value.1,
+                                       isThisDevice: $0.key == data.writer) }
+            .sorted { $0.writer < $1.writer }
     }
 
     // MARK: Writing
@@ -89,8 +132,8 @@ public final class TaskStore {
     /// Rename this device. Only possible before it has written anything.
     @discardableResult
     public func rename(device: String) -> Bool {
-        guard data.ownOps.isEmpty, !device.isEmpty else { return false }
-        data.device = device
+        guard data.own.isEmpty, Writer.isValidDeviceName(device) else { return false }
+        data.writer = Writer.make(device: device)
         save()
         return true
     }
@@ -98,36 +141,34 @@ public final class TaskStore {
     /// Forget what is known about the remote side (e.g. after changing the repository).
     public func resetRemote() {
         data.remote = [:]
-        data.ownRemoteSHA = nil
-        data.pushedCount = 0
+        data.pushed = [:]
         save()
         rebuild()
     }
 
-    /// Append operations to this device's log.
+    /// Append operations to this install's log.
     public func record(_ drafts: [OpDraft], now: Int64 = OpTime.nowMilliseconds()) throws {
         guard !drafts.isEmpty else { return }
-        var seq = data.ownOps.map(\.seq).max() ?? 0
+        var seq = data.own.last?.op.seq ?? 0
         var ms = OpTime.next(after: state.maxTs, now: now)
-        var lines: [String] = []
-        var ops: [Op] = []
+        var lines: [OwnLine] = []
         for d in drafts {
             seq += 1
-            let op = d.stamped(ts: OpTime.string(milliseconds: ms), dev: data.device, seq: seq)
+            let ts = OpTime.string(milliseconds: ms)
+            let op = d.stamped(ts: ts, dev: data.writer, seq: seq)
             ms += 1
-            lines.append(try LineCodec.encode(op, cipher: cipher))
-            ops.append(op)
+            lines.append(OwnLine(op: op, line: try LineCodec.encode(op, cipher: cipher),
+                                 file: Writer.fileName(writer: data.writer, ts: ts)))
         }
-        data.ownLines += lines
-        data.ownOps += ops
+        data.own += lines
         save()
         rebuild()
     }
 
     /// Add operations as if they had been received from another device (previews, demos, tests).
     public func addRemote(_ ops: [Op], name: String) {
-        var log = data.remote[name] ?? RemoteLog(sha: "", ops: [], unreadable: 0)
-        log.ops += ops
+        var log = data.remote[name] ?? RemoteLog(sha: "", parsed: LineCodec.Parsed())
+        log.parsed.ops += ops
         data.remote[name] = log
         save()
         rebuild()
@@ -135,85 +176,54 @@ public final class TaskStore {
 
     // MARK: Sync
 
+    /// Fetch the logs that changed, then send this install's new lines. A call made
+    /// while a sync is running makes that sync go round once more instead.
     public func sync(using transport: LogTransport) async throws {
-        guard !isSyncing else { return }
+        guard !isSyncing else {
+            syncRequested = true
+            return
+        }
         isSyncing = true
         defer { isSyncing = false }
+        var rounds = 0
+        repeat {
+            syncRequested = false
+            rounds += 1
+            try await fetch(transport)
+            try await push(transport)
+            data.lastSync = Date()
+            save()
+        } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
+    }
 
-        let ownName = data.device + ".jsonl"
-        let files = try await transport.list()
-        for f in files where f.device != nil {
-            if f.name == ownName {
-                if f.sha != data.ownRemoteSHA {
-                    let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
-                    adoptOwnRemote(LineCodec.parse(text, cipher: cipher), sha: f.sha)
-                }
-            } else if data.remote[f.name]?.sha != f.sha {
-                let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
-                let parsed = LineCodec.parse(text, cipher: cipher)
-                data.remote[f.name] = RemoteLog(sha: f.sha, ops: parsed.ops, unreadable: parsed.unreadable)
-            }
+    private func fetch(_ transport: LogTransport) async throws {
+        for f in try await transport.list() {
+            guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
+            let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
+            data.remote[f.name] = RemoteLog(sha: f.sha, parsed: LineCodec.parse(text, writer: w, cipher: cipher))
         }
-        if !files.contains(where: { $0.name == ownName }) {
-            data.ownRemoteSHA = nil
-            data.pushedCount = 0
-        }
-        rebuild()
         save()
+        rebuild()
+    }
 
-        if data.pushedCount < data.ownLines.count {
+    private func push(_ transport: LogTransport) async throws {
+        let files = Dictionary(grouping: data.own, by: \.file)
+        for name in files.keys.sorted() {
+            let lines = files[name]!
+            guard lines.count > (data.pushed[name]?.lines ?? 0) else { continue }
+            let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
+            let sha: String
             do {
-                try await push(transport, name: ownName)
+                sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
             } catch TransportError.conflict {
-                // Someone (another install with the same device name?) wrote our file. Merge and retry.
-                if let f = try await transport.list().first(where: { $0.name == ownName }) {
-                    let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
-                    adoptOwnRemote(LineCodec.parse(text, cipher: cipher), sha: f.sha)
-                }
-                try await push(transport, name: ownName)
+                // Only this install writes the file, so the remote copy is an earlier
+                // version of ours (e.g. a reply that never arrived): replace it.
+                let current = try await transport.list().first { $0.name == name }?.sha
+                sha = try await transport.put(name: name, content: content, sha: current)
             }
+            data.pushed[name] = Pushed(sha: sha, lines: lines.count)
+            save()
         }
-        data.lastSync = Date()
-        save()
-        rebuild()
-    }
-
-    private func push(_ transport: LogTransport, name: String) async throws {
-        let count = data.ownLines.count
-        let content = Data((data.ownLines.prefix(count).joined(separator: "\n") + "\n").utf8)
-        let sha = try await transport.put(name: name, content: content, sha: data.ownRemoteSHA)
-        data.ownRemoteSHA = sha
-        data.pushedCount = count
-    }
-
-    /// Merge our own log as stored remotely (e.g. after reinstalling the app).
-    private func adoptOwnRemote(_ parsed: LineCodec.Parsed, sha: String) {
-        let remoteByKey = Dictionary(parsed.ops.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let remoteMax = parsed.ops.map(\.seq).max() ?? 0
-        var lines = parsed.lines
-        var ops = parsed.ops
-        var next = max(remoteMax, 0)
-        for (line, op) in zip(data.ownLines, data.ownOps) {
-            if let r = remoteByKey[op.key], r == op { continue }  // already stored remotely
-            if op.seq <= remoteMax {
-                // Not pushed yet, and its number is taken: renumber it.
-                next += 1
-                var renumbered = op
-                renumbered.seq = next
-                if let l = try? LineCodec.encode(renumbered, cipher: cipher) {
-                    lines.append(l)
-                    ops.append(renumbered)
-                }
-            } else {
-                next = max(next, op.seq)
-                lines.append(line)
-                ops.append(op)
-            }
-        }
-        data.ownLines = lines
-        data.ownOps = ops
-        data.pushedCount = parsed.lines.count
-        data.ownRemoteSHA = sha
     }
 
     // MARK: Internals

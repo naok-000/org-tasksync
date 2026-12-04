@@ -8,6 +8,8 @@ struct TaskDetailView: View {
 
     @State private var title = ""
     @State private var bodyText = ""
+    /// `bodyKey` of the body the editor started from: the base of the edit (protocol §5.3).
+    @State private var bodySeen: String?
     @State private var tagsText = ""
     @State private var loaded = false
     @State private var confirmArchive = false
@@ -73,15 +75,14 @@ struct TaskDetailView: View {
                     .onSubmit { commit(.tags) }
                 NavigationLink {
                     ParentPicker(selection: Binding(
-                        get: { node.parent },
+                        get: { model.state.effectiveParent(of: node.id) },
                         set: { model.move(node, under: $0) }
                     ), excluding: model.state.subtree(of: node.id))
                 } label: {
-                    LabeledContent("親タスク", value: model.node(node.parent)?.title ?? "なし")
+                    LabeledContent("親タスク",
+                                   value: model.node(model.state.effectiveParent(of: node.id))?.title ?? "なし")
                 }
-                if let file = node.file {
-                    LabeledContent("ファイル", value: file)
-                }
+                LabeledContent("ファイル", value: model.state.effectiveFile(of: node.id))
             }
 
             if !node.conflicts.isEmpty {
@@ -103,8 +104,14 @@ struct TaskDetailView: View {
             }
 
             Section {
-                Button("アーカイブ", role: .destructive) {
-                    confirmArchive = true
+                if node.archived {
+                    Button("アーカイブを解除") {
+                        model.unarchive(node)
+                    }
+                } else {
+                    Button("アーカイブ", role: .destructive) {
+                        confirmArchive = true
+                    }
                 }
             }
         }
@@ -115,7 +122,13 @@ struct TaskDetailView: View {
             if let old { commit(old) }
         }
         .onChange(of: node.title) { _, new in if focus != .title { title = new } }
-        .onChange(of: node.body) { _, new in if focus != .body { bodyText = new } }
+        .onChange(of: node.body) { _, new in
+            // While the memo is being edited, keep the base it started from.
+            if focus != .body {
+                bodyText = new
+                bodySeen = model.node(id)?.bodyKey
+            }
+        }
         .onChange(of: node.tags) { _, new in if focus != .tags { tagsText = new.joined(separator: " ") } }
         .onDisappear {
             commit(.title)
@@ -137,6 +150,7 @@ struct TaskDetailView: View {
         loaded = true
         title = node.title
         bodyText = node.body
+        bodySeen = node.bodyKey
         tagsText = node.tags.joined(separator: " ")
     }
 
@@ -147,7 +161,8 @@ struct TaskDetailView: View {
             let t = TaskActions.sanitizeTitle(title)
             if !t.isEmpty { model.set(node, "title", .string(t)) }
         case .body:
-            model.set(node, "body", .string(bodyText))
+            model.editBody(node, bodyText, seen: bodySeen)
+            bodySeen = model.node(id)?.bodyKey
         case .tags:
             model.set(node, "tags", .strings(TaskActions.parseTags(tagsText)))
         }

@@ -6,6 +6,7 @@ struct AgendaView: View {
     @AppStorage("agendaRange") private var range: AgendaRange = .week
     @State private var showCapture = false
     @State private var showSync = false
+    @State private var showArchived = false
     @State private var path: [String] = []
 
     var body: some View {
@@ -54,6 +55,9 @@ struct AgendaView: View {
             .navigationDestination(for: String.self) { id in
                 TaskDetailView(id: id)
             }
+            .navigationDestination(isPresented: $showArchived) {
+                ArchivedView()
+            }
             .refreshable {
                 await model.sync()
             }
@@ -67,6 +71,11 @@ struct AgendaView: View {
                             ForEach(AgendaRange.allCases) { r in
                                 Text(r.title).tag(r)
                             }
+                        }
+                        Button {
+                            showArchived = true
+                        } label: {
+                            Label("アーカイブ済み", systemImage: "archivebox")
                         }
                     } label: {
                         Label("表示範囲：\(range.title)", systemImage: "line.3.horizontal.decrease.circle")

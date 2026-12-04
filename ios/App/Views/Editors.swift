@@ -106,7 +106,8 @@ struct ParentPicker: View {
             .filter { !excluding.contains($0.id) }
             .filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
             .map { Candidate(node: $0, path: model.path(of: $0.id)) }
-            .sorted { ($0.node.file ?? "", $0.path) < ($1.node.file ?? "", $1.path) }
+            .sorted { (model.state.effectiveFile(of: $0.node.id), $0.path)
+                < (model.state.effectiveFile(of: $1.node.id), $1.path) }
         List {
             Button {
                 selection = nil
@@ -119,7 +120,7 @@ struct ParentPicker: View {
                     selection = c.node.id
                     dismiss()
                 } label: {
-                    row(title: c.node.title, subtitle: "\(c.node.file ?? "") — \(c.path)",
+                    row(title: c.node.title, subtitle: "\(model.state.effectiveFile(of: c.node.id)) — \(c.path)",
                         selected: selection == c.node.id)
                 }
             }

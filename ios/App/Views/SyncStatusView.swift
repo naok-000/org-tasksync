@@ -110,7 +110,12 @@ struct SyncStatusView: View {
                         }
                     }
                 } label: {
-                    Text(d.isThisDevice ? "\(d.name)（この端末）" : d.name)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(d.isThisDevice ? "\(d.name)（この端末）" : d.name)
+                        Text(d.writer)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         } header: {
@@ -154,7 +159,7 @@ struct SyncStatusView: View {
         } header: {
             Text("転送")
         } footer: {
-            Text("GitHub のプライベートリポジトリを置き場として使います。トークンは、そのリポジトリの Contents を読み書きできる fine-grained token を作ってください。端末の名前は最初の操作を記録するまでのみ変更できます。")
+            Text("GitHub のプライベートリポジトリを置き場として使います。トークンは、そのリポジトリの Contents を読み書きできる fine-grained token を作ってください。端末の名前は英数字と - _ で付け、最初の操作を記録するまでのみ変更できます。")
         }
     }
 

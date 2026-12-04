@@ -17,6 +17,7 @@ enum Demo {
         func day(_ n: Int, _ suffix: String = "") -> String {
             today.adding(days: n).string + suffix
         }
+        let mac = "mac@demo01", linux = "linux@demo02"
         let work = "a0000000-0000-0000-0000-000000000001"
         let home = "a0000000-0000-0000-0000-000000000002"
         var drafts: [OpDraft] = []
@@ -46,18 +47,18 @@ enum Demo {
         add("d7", "本を返す", priority: "C", scheduled: day(6), tags: ["図書館"], file: "inbox.org")
         add("d8", "旅行の計画", deadline: day(20), file: "inbox.org")
         add("d9", "読みたい本リストを整理", file: "inbox.org")
-        drafts.insert(.set(TaskState.configID, "keywords",
+        drafts.insert(.set(TaskState.configPrefix + mac, "keywords",
                            .object(["active": .strings(["TODO", "NEXT", "WAIT"]),
                                     "done": .strings(["DONE", "CANCELLED"])])), at: 0)
         // Pretend these came from Emacs on the Mac an hour ago, plus one change from Linux.
         let base = OpTime.nowMilliseconds() - 3_600_000
         let macOps = drafts.enumerated().map { i, d in
-            d.stamped(ts: OpTime.string(milliseconds: base + Int64(i)), dev: "mac", seq: i + 1)
+            d.stamped(ts: OpTime.string(milliseconds: base + Int64(i)), dev: mac, seq: i + 1)
         }
-        store.addRemote(macOps, name: "mac.jsonl")
+        store.addRemote(macOps, name: Writer.fileName(writer: mac, ts: macOps[0].ts))
         let linuxOp = OpDraft.set("d4", "body", .string("朝 8 時まで"))
-            .stamped(ts: OpTime.string(milliseconds: base + 600_000), dev: "linux", seq: 1)
-        store.addRemote([linuxOp], name: "linux.jsonl")
+            .stamped(ts: OpTime.string(milliseconds: base + 600_000), dev: linux, seq: 1)
+        store.addRemote([linuxOp], name: Writer.fileName(writer: linux, ts: linuxOp.ts))
         // One change that is waiting to be sent.
         if let n = store.state.nodes["d5"] {
             try? store.record(TaskActions.set(n, "priority", .string("B")))

@@ -31,8 +31,8 @@ final class TimestampTests: XCTestCase {
     }
 
     func testOpTime() {
-        XCTAssertEqual(OpTime.normalize("2026-11-28T10:00:00Z"), "2026-11-28T10:00:00.000Z")
-        XCTAssertEqual(OpTime.normalize("2026-11-28T10:00:00.5Z"), "2026-11-28T10:00:00.500Z")
+        XCTAssertNil(OpTime.milliseconds("2026-11-28T10:00:00Z"))
+        XCTAssertNil(OpTime.milliseconds("2026-11-28 10:00:00.000Z"))
         let ms = OpTime.milliseconds("2026-11-28T10:00:00.123Z")!
         XCTAssertEqual(OpTime.string(milliseconds: ms), "2026-11-28T10:00:00.123Z")
         XCTAssertEqual(OpTime.next(after: "2030-01-01T00:00:00.000Z", now: 0),
@@ -53,6 +53,7 @@ final class TimestampTests: XCTestCase {
 }
 
 final class ReducerTests: XCTestCase {
+    /// The same vectors are used by the Emacs tests.
     func testReduceVectors() throws {
         let cases = try testdata("reduce.json")["cases"]!.arrayValue!
         for c in cases {
@@ -69,13 +70,15 @@ final class ReducerTests: XCTestCase {
                     case "created": XCTAssertEqual(node.created, value.boolValue, msg)
                     case "parent": XCTAssertEqual(node.parent, value.stringValue, msg)
                     case "file": XCTAssertEqual(node.file, value.stringValue, msg)
+                    case "effective_parent": XCTAssertEqual(state.effectiveParent(of: id), value.stringValue, msg)
+                    case "effective_file": XCTAssertEqual(state.effectiveFile(of: id), value.stringValue, msg)
                     case "effective_archived": XCTAssertEqual(state.isEffectivelyArchived(id), value.boolValue, msg)
                     case "conflicts":
                         XCTAssertEqual(node.conflicts.map(\.value),
                                        value.arrayValue!.compactMap { $0.stringValue }, msg)
                     default:
                         var probe = TaskNode(id: id)
-                        probe.set(key, value, stamp: "", base: nil)
+                        probe.set(key, value, stamp: Stamp(ts: "", dev: "", seq: 0), base: nil)
                         XCTAssertEqual(node.json(key), probe.json(key), msg)
                     }
                 }
@@ -90,6 +93,57 @@ final class ReducerTests: XCTestCase {
             let a = Reducer.reduce(ops)
             let b = Reducer.reduce((ops + ops).shuffled())
             XCTAssertEqual(a.nodes, b.nodes)
+            XCTAssertEqual(a.effectiveParents, b.effectiveParents)
+        }
+    }
+
+    func testKeywordsAreMergedAndExpire() {
+        func config(_ writer: String, active: [String], done: [String], ts: String, seq: Int = 1) -> Op {
+            Op(op: .set, id: TaskState.configPrefix + writer, field: "keywords",
+               value: .object(["active": .strings(active), "done": .strings(done)]),
+               ts: ts, dev: writer, seq: seq)
+        }
+        let mac = config("mac@aaaaaa", active: ["TODO", "NEXT", "WAIT"], done: ["DONE", "CANCELLED"],
+                         ts: "2026-11-01T00:00:00.000Z")
+        let linux = config("linux@cccccc", active: ["TODO", "NEXT"], done: ["DONE", "WAIT"],
+                           ts: "2026-11-02T00:00:00.000Z")
+        var kw = Reducer.reduce([mac, linux]).keywords
+        // Order of the smallest writer (linux); only keywords both know; WAIT is done on one.
+        XCTAssertEqual(kw.active, ["TODO", "NEXT"])
+        XCTAssertEqual(kw.done, ["DONE", "WAIT"])
+        XCTAssertTrue(kw.isDone("CANCELLED"))
+        XCTAssertTrue(kw.isDone("WAIT"))
+        // Sixty days later the Linux configuration is no longer used.
+        let later = config("mac@aaaaaa", active: ["TODO", "NEXT", "WAIT"], done: ["DONE", "CANCELLED"],
+                           ts: "2027-01-05T00:00:00.000Z", seq: 2)
+        kw = Reducer.reduce([mac, linux, later]).keywords
+        XCTAssertEqual(kw.all, ["TODO", "NEXT", "WAIT", "DONE", "CANCELLED"])
+        XCTAssertEqual(Reducer.reduce([Op]()).keywords, .default)
+    }
+}
+
+final class FormatTests: XCTestCase {
+    /// testdata/format.json: text rules and line parsing, shared with the Emacs tests.
+    func testFormatVectors() throws {
+        let data = try testdata("format.json")
+        func pairs(_ key: String) -> [(String, JSONValue)] {
+            data[key]!.arrayValue!.map { p in (p.arrayValue![0].stringValue!, p.arrayValue![1]) }
+        }
+        for (input, out) in pairs("sanitize_title") { XCTAssertEqual(TaskActions.sanitizeTitle(input), out.stringValue) }
+        for (input, out) in pairs("sanitize_body") { XCTAssertEqual(TaskActions.sanitizeBody(input), out.stringValue) }
+        for (input, out) in pairs("timestamps") { XCTAssertEqual(OrgTimestamp.normalize(input), out.stringValue) }
+        for (input, out) in pairs("file_names") { XCTAssertEqual(Writer.writer(ofFile: input), out.stringValue, input) }
+        for c in data["lines"]!.arrayValue! {
+            let o = c.objectValue!
+            let line = o["line"]!.stringValue!
+            let result: String
+            switch LineCodec.decode(Substring(line), writer: o["writer"]!.stringValue!, cipher: nil) {
+            case .op: result = "op"
+            case .unsupported: result = "unsupported"
+            case .invalid: result = "invalid"
+            case .undecryptable: result = "undecryptable"
+            }
+            XCTAssertEqual(result, o["result"]!.stringValue!, line)
         }
     }
 }
@@ -97,21 +151,24 @@ final class ReducerTests: XCTestCase {
 final class CodecTests: XCTestCase {
     func testRoundTripAndPartialLine() throws {
         let op = Op(op: .set, id: "a", field: "body", value: .string("日本語\n二行目"),
-                    base: nil, ts: "2026-11-28T10:00:00.000Z", dev: "iphone", seq: 1)
+                    base: nil, ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)
         let line = try LineCodec.encode(op, cipher: nil)
         XCTAssertTrue(line.contains("\"base\":null"))
+        XCTAssertTrue(line.contains("\"v\":2"))
         XCTAssertFalse(line.contains("\n"))
-        let parsed = LineCodec.parse(line + "\n" + "{\"v\":1,\"op\":\"set\"", cipher: nil)
+        let parsed = LineCodec.parse(line + "\n" + "{\"v\":2,\"op\":\"set\"", writer: "iphone@bbbbbb", cipher: nil)
         XCTAssertEqual(parsed.ops, [op])
-        XCTAssertEqual(parsed.unreadable, 0)
-        let broken = LineCodec.parse("garbage\n" + line + "\n", cipher: nil)
+        XCTAssertEqual(parsed.skipped, 0)
+        let broken = LineCodec.parse("garbage\n" + line + "\n", writer: "iphone@bbbbbb", cipher: nil)
         XCTAssertEqual(broken.ops.count, 1)
-        XCTAssertEqual(broken.unreadable, 1)
+        XCTAssertEqual(broken.invalid, 1)
+        // A line under another writer's file name is not used.
+        XCTAssertEqual(LineCodec.parse(line + "\n", writer: "mac@aaaaaa", cipher: nil).invalid, 1)
     }
 
     func testCreateEncodesNullParent() throws {
         let d = TaskActions.create(title: "x", todo: "TODO", id: "id1")
-        let line = try LineCodec.encode(d.stamped(ts: "2026-11-28T10:00:00.000Z", dev: "iphone", seq: 1), cipher: nil)
+        let line = try LineCodec.encode(d.stamped(ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1), cipher: nil)
         XCTAssertTrue(line.contains("\"parent\":null"))
         XCTAssertTrue(line.contains("\"file\":\"inbox.org\""))
     }
@@ -128,12 +185,13 @@ final class CodecTests: XCTestCase {
             XCTAssertEqual(String(decoding: plain, as: UTF8.self), o["plaintext"]!.stringValue!)
         }
         let op = Op(op: .set, id: "a", field: "title", value: .string("秘密"),
-                    ts: "2026-11-28T10:00:00.000Z", dev: "iphone", seq: 1)
+                    ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)
         let line = try LineCodec.encode(op, cipher: cipher)
         XCTAssertTrue(line.hasPrefix("E1:"))
-        XCTAssertEqual(LineCodec.decode(Substring(line), cipher: cipher), op)
+        XCTAssertEqual(LineCodec.decode(Substring(line), writer: op.dev, cipher: cipher), .op(op))
         let other = try ChaChaPolyCipher(base64Key: ChaChaPolyCipher.generateKey())
-        XCTAssertNil(LineCodec.decode(Substring(line), cipher: other))
+        XCTAssertEqual(LineCodec.decode(Substring(line), writer: op.dev, cipher: other), .undecryptable)
+        XCTAssertEqual(LineCodec.decode(Substring(line), writer: op.dev, cipher: nil), .undecryptable)
     }
     #endif
 }
@@ -180,9 +238,11 @@ final class ActionTests: XCTestCase {
     func testSetOnlyWhenChanged() {
         var n = node()
         n.body = "abc"
-        n.stamps["body"] = "S"
-        XCTAssertEqual(TaskActions.set(n, "body", .string("abc")), [])
-        XCTAssertEqual(TaskActions.set(n, "body", .string("abd")), [.set("t", "body", .string("abd"), base: "S")])
+        n.stamps["body"] = Stamp(ts: "2026-11-28T10:00:00.000Z", dev: "mac@aaaaaa", seq: 3)
+        XCTAssertEqual(TaskActions.set(n, "title", .string("x")), [])
+        XCTAssertEqual(TaskActions.editBody(n, "abc", seen: n.bodyKey), [])
+        XCTAssertEqual(TaskActions.editBody(n, "abd", seen: "mac@aaaaaa:2"),
+                       [.set("t", "body", .string("abd"), base: "mac@aaaaaa:2")])
     }
 }
 
@@ -208,6 +268,7 @@ final class AgendaTests: XCTestCase {
         add("j", "アーカイブの子", deadline: "2026-11-29", parent: "k")
         add("k", "アーカイブ", todo: nil, archived: true)
         add("l", "見出し", todo: nil, deadline: "2026-11-29")
+        state.resolveTree()
         let today = CivilDate(year: 2026, month: 11, day: 29)
 
         let week = Agenda.sections(state, today: today, range: .week)
@@ -230,43 +291,64 @@ final class StoreTests: XCTestCase {
     func testTwoDevicesThroughTransport() async throws {
         let remote = MemoryTransport()
         let phone = TaskStore(directory: nil, device: "iphone")
+        XCTAssertTrue(phone.writer.hasPrefix("iphone@"))
         let draft = TaskActions.create(title: "歯医者の予約", todo: "TODO", deadline: "2026-12-05", id: "t1")
-        try phone.record([draft])
+        try phone.record([draft], now: OpTime.milliseconds("2026-11-30T23:59:59.000Z")!)
         XCTAssertEqual(phone.pendingOps.count, 1)
         try await phone.sync(using: remote)
         XCTAssertEqual(phone.pendingOps.count, 0)
+        let november = phone.writer + ".2026-11.jsonl"
+        let novemberText = await remote.content(of: november)
+        XCTAssertNotNil(novemberText)
 
         // Another device (e.g. Emacs on a Mac) appends to its own file.
-        await remote.write("mac.jsonl",
-            "{\"v\":1,\"op\":\"set\",\"id\":\"t1\",\"field\":\"todo\",\"value\":\"DONE\",\"ts\":\"2099-01-01T00:00:00.000Z\",\"dev\":\"mac\",\"seq\":1}\n")
+        await remote.write("mac@aaaaaa.2099-01.jsonl",
+            "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"todo\",\"value\":\"DONE\",\"ts\":\"2099-01-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}\n")
         try await phone.sync(using: remote)
         XCTAssertEqual(phone.state.nodes["t1"]?.todo, "DONE")
         XCTAssertEqual(phone.devices.map(\.name), ["iphone", "mac"])
 
-        // New ops come after everything seen (hybrid logical clock).
+        // New ops come after everything seen (hybrid logical clock), so in a new month file.
         try phone.record(TaskActions.set(phone.state.nodes["t1"]!, "todo", .string("TODO")))
         XCTAssertEqual(phone.state.nodes["t1"]?.todo, "TODO")
         try await phone.sync(using: remote)
-        let text = await remote.content(of: "iphone.jsonl")!
-        XCTAssertEqual(text.split(separator: "\n").count, 2)
+        let text = await remote.content(of: phone.writer + ".2099-01.jsonl")!
+        XCTAssertEqual(text.split(separator: "\n").count, 1)
         XCTAssertTrue(text.hasSuffix("\n"))
+        let novemberAfter = await remote.content(of: november)!
+        XCTAssertEqual(novemberAfter.split(separator: "\n").count, 1)
     }
 
-    func testReinstallAdoptsOwnRemoteLogAndRenumbers() async throws {
+    func testReinstallWritesAsANewWriter() async throws {
         let remote = MemoryTransport()
         let first = TaskStore(directory: nil, device: "iphone")
         try first.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
         try await first.sync(using: remote)
 
-        // Fresh install, offline capture before the first sync: seq 1 is reused locally.
+        // Fresh install with the same name, offline capture before the first sync.
         let second = TaskStore(directory: nil, device: "iphone")
+        XCTAssertNotEqual(first.writer, second.writer)
         try second.record([TaskActions.create(title: "二", todo: "TODO", id: "b")])
         try await second.sync(using: remote)
+        try await first.sync(using: remote)
         XCTAssertEqual(Set(second.state.nodes.keys), ["a", "b"])
-        let text = await remote.content(of: "iphone.jsonl")!
-        let ops = LineCodec.parse(text, cipher: nil).ops
-        XCTAssertEqual(ops.map(\.seq), [1, 2])
-        XCTAssertEqual(ops.map(\.id), ["a", "b"])
+        XCTAssertEqual(first.state.nodes.keys.sorted(), second.state.nodes.keys.sorted())
+        XCTAssertEqual(first.skipped.total, 0)
+    }
+
+    func testLostPutReplyIsRecovered() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        try await phone.sync(using: remote)
+        // The server stores a newer version of our file than we know about.
+        let name = try await remote.list().first!.name
+        await remote.write(name, await remote.content(of: name)!)
+        try phone.record([TaskActions.create(title: "二", todo: "TODO", id: "b")])
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.pendingOps.count, 0)
+        let stored = await remote.content(of: name)!
+        XCTAssertEqual(stored.split(separator: "\n").count, 2)
     }
 
     func testPersistence() async throws {
@@ -276,6 +358,7 @@ final class StoreTests: XCTestCase {
         try a.record([TaskActions.create(title: "保存される", todo: "TODO", id: "p")])
         let b = TaskStore(directory: dir, device: "ignored")
         XCTAssertEqual(b.device, "iphone")
+        XCTAssertEqual(b.writer, a.writer)
         XCTAssertEqual(b.state.nodes["p"]?.title, "保存される")
         XCTAssertEqual(b.pendingOps.count, 1)
     }

@@ -2,26 +2,14 @@ import Foundation
 
 /// Operation timestamps: fixed width UTC strings "YYYY-MM-DDTHH:MM:SS.mmmZ".
 public enum OpTime {
-    /// Normalize a timestamp from the log (adds milliseconds when missing).
-    public static func normalize(_ ts: String) -> String {
-        guard ts.hasSuffix("Z"), ts.count >= 20 else { return ts }
-        let body = ts.dropLast()
-        let main = body.prefix(19)
-        guard main.count == 19 else { return ts }
-        var frac = ""
-        if body.count > 19 {
-            let rest = body.dropFirst(19)
-            guard rest.first == "." else { return ts }
-            frac = String(rest.dropFirst())
-        }
-        frac = String((frac + "000").prefix(3))
-        return "\(main).\(frac)Z"
-    }
-
-    /// Milliseconds since 1970 for a normalized timestamp, or nil.
+    /// Milliseconds since 1970 for a timestamp "YYYY-MM-DDTHH:MM:SS.mmmZ", or nil.
     public static func milliseconds(_ ts: String) -> Int64? {
         let s = Array(ts.utf8)
         guard s.count == 24 else { return nil }
+        for (i, ch) in [(4, "-"), (7, "-"), (10, "T"), (13, ":"), (16, ":"), (19, "."), (23, "Z")]
+        where s[i] != UInt8(ascii: Unicode.Scalar(ch)!) {
+            return nil
+        }
         func num(_ from: Int, _ len: Int) -> Int? {
             var n = 0
             for i in from..<(from + len) {
@@ -54,7 +42,7 @@ public enum OpTime {
         Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
     }
 
-    /// Hybrid logical clock: never earlier than anything already seen.
+    /// Hybrid logical clock: never earlier than anything already seen (§5.1).
     public static func next(after maxSeen: String?, now: Int64 = nowMilliseconds()) -> Int64 {
         let seen = maxSeen.flatMap(milliseconds) ?? 0
         return max(now, seen + 1)
