@@ -152,6 +152,10 @@ records nothing and asks; see `org-tasksync-accept-bulk-changes' and
 (defconst org-tasksync-config-prefix "#config/"
   "Prefix of the pseudo headings that carry each device's settings.")
 
+(defconst org-tasksync-file-prefix "#file/"
+  "Prefix of the pseudo headings whose body is the preamble of an org file.
+The rest of the id is the file, relative to the org directory.")
+
 (defconst org-tasksync--log-file-re
   "\\`\\([A-Za-z0-9_-]\\{1,64\\}@[a-z0-9]\\{6,16\\}\\)\\.\\([0-9]\\{4\\}-[0-9]\\{2\\}\\)\\.jsonl\\'"
   "Log file names: WRITER.YYYY-MM.jsonl, where WRITER is DEVICE@INSTALL.")
@@ -193,6 +197,9 @@ Own lines that cannot be read any more (another key) still count.")
 
 (defvar-local org-tasksync--parsed nil
   "(TICK RELFILE . ENTRIES) for the last parse of this buffer.")
+
+(defvar-local org-tasksync--settings-preamble nil
+  "The preamble this buffer's in-buffer settings were last read from.")
 
 ;;;; Paths and device name
 
@@ -377,6 +384,8 @@ values of the right types (protocol §2)."
          (fields (funcall get 'fields)))
     (and (eql (org-tasksync--integral (funcall get 'v)) org-tasksync-format-version)
          (stringp (funcall get 'id))
+         (let ((path (org-tasksync--file-node-path (funcall get 'id))))
+           (or (not path) (org-tasksync-valid-file-p path)))
          (stringp (funcall get 'dev))
          seq (> seq 0)
          (stringp ts) (string-match-p org-tasksync--ts-re ts)
@@ -834,7 +843,8 @@ node with the smallest id of a cycle left by concurrent moves."
         (maphash
          (lambda (id node)
            (let ((p (org-tasksync-node-parent node)))
-             (when (and p (org-tasksync--created-p state p))
+             (when (and p (not (org-tasksync--internal-id-p id))
+                        (org-tasksync--created-p state p))
                (let ((seen (list id)) (cur p))
                  (while (and cur (not (member cur seen)))
                    (push cur seen)
@@ -869,11 +879,13 @@ node with the smallest id of a cycle left by concurrent moves."
          ,v))))
 
 (defun org-tasksync-effective-file (state id)
-  "Org file (relative) of ID: the file of its topmost ancestor."
+  "Org file (relative) of ID: the file of its topmost ancestor.
+The file of a preamble node is the one its id names."
   (org-tasksync--memo state 'file id
-    (let* ((root (or (car (last (org-tasksync--ancestors state id))) id))
+    (let* ((path (org-tasksync--file-node-path id))
+           (root (or (car (last (org-tasksync--ancestors state id))) id))
            (node (org-tasksync--node state root)))
-      (or (and node (org-tasksync-node-file node)) org-tasksync-inbox-file))))
+      (or path (and node (org-tasksync-node-file node)) org-tasksync-inbox-file))))
 
 (defun org-tasksync-effectively-archived-p (state id)
   (org-tasksync--memo state 'archived id
@@ -885,6 +897,14 @@ node with the smallest id of a cycle left by concurrent moves."
 (defun org-tasksync--internal-id-p (id)
   "Non-nil for ids of pseudo headings, which are never written to org."
   (string-prefix-p "#" id))
+
+(defun org-tasksync--file-node-path (id)
+  "The file whose preamble node ID is, or nil if ID is no preamble node."
+  (and (stringp id) (string-prefix-p org-tasksync-file-prefix id)
+       (substring id (length org-tasksync-file-prefix))))
+
+(defun org-tasksync--file-node-id (relfile)
+  (concat org-tasksync-file-prefix relfile))
 
 (defun org-tasksync--config-id ()
   (concat org-tasksync-config-prefix (org-tasksync--writer)))
@@ -1372,6 +1392,114 @@ Return nil (inserting nothing) when the parent is not in this buffer."
    (cons (concat "* x\n:PROPERTIES:\n:ID:       " (org-tasksync-node-id node) "\n:END:\n") 1)
    parent-id))
 
+;;;; Preambles
+;;
+;; The text before the first heading of a file (#+TITLE, #+TODO, ...) is the
+;; body of the pseudo heading "#file/FILE" (protocol §3.4).  A preamble that
+;; lost a concurrent edit is kept below the preamble as comment lines, not
+;; as a drawer: org would read the #+TODO lines of a drawer as settings.
+
+(defconst org-tasksync--preamble-block-start "# :CONFLICT: "
+  "Start of the first line of a kept preamble.  Its other lines start with \"# |\".")
+
+(defun org-tasksync--preamble-end ()
+  "Position of the first heading of the current buffer, or its end."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (unless (org-at-heading-p) (outline-next-heading))
+   (point)))
+
+(defun org-tasksync--preamble-text ()
+  (org-with-wide-buffer
+   (buffer-substring-no-properties (point-min) (org-tasksync--preamble-end))))
+
+(defun org-tasksync--parse-preamble (text)
+  "Split preamble TEXT into (BODY . BLOCKS).
+BLOCKS are the kept preambles in it, as (KEY . TEXT); KEY is nil for a
+preamble kept only locally, when the merged one replaced it."
+  (let ((lines (split-string text "\n")) body blocks)
+    (while lines
+      (let ((line (pop lines)))
+        (if (not (string-prefix-p org-tasksync--preamble-block-start line))
+            (push line body)
+          (let ((block (list line)))
+            (while (and lines (string-prefix-p "# |" (car lines)))
+              (push (pop lines) block))
+            (push (cons (and (string-match "\\[\\([^]\n]+:[0-9]+\\)\\][ \t]*\\'" line)
+                             (match-string 1 line))
+                        (concat (string-join (nreverse block) "\n") "\n"))
+                  blocks)))))
+    (cons (string-trim-right (string-join (nreverse body) "\n")) (nreverse blocks))))
+
+(defun org-tasksync--preamble-block (text label)
+  "TEXT as comment lines below a line with LABEL."
+  (concat org-tasksync--preamble-block-start label "\n"
+          (mapconcat (lambda (l) (if (string-empty-p l) "# |" (concat "# | " l)))
+                     (split-string (string-trim-right text) "\n") "\n")
+          "\n"))
+
+(defun org-tasksync--read-file-entry (relfile)
+  "The preamble of the current buffer, as the entry of its pseudo heading."
+  (let ((parsed (org-tasksync--parse-preamble (org-tasksync--preamble-text)))
+        (entry (org-tasksync-entry--make :id (org-tasksync--file-node-id relfile) :file relfile)))
+    (puthash "body" (car parsed) (org-tasksync-entry-values entry))
+    (setf (org-tasksync-entry-conflict-keys entry) (delq nil (mapcar #'car (cdr parsed))))
+    entry))
+
+(defun org-tasksync--write-preamble (node rendered local)
+  "Make the preamble of the current buffer show NODE.
+RENDERED lists the keys of conflicts written before.  LOCAL is a local
+preamble the merged one replaced, to keep, or nil."
+  (org-with-wide-buffer
+   (let* ((end (org-tasksync--preamble-end))
+          (old (buffer-substring-no-properties (point-min) end))
+          (parsed (org-tasksync--parse-preamble old))
+          (body (org-tasksync-sanitize-body (org-tasksync-node-get node "body")))
+          (text (apply #'concat
+                       (if (string-empty-p body) "" (concat body "\n"))
+                       (append
+                        (cl-loop for (key . block) in (cdr parsed)
+                                 unless (and key (org-tasksync--resolved-p node key))
+                                 collect block)
+                        (cl-loop for c in (org-tasksync--open-conflicts node)
+                                 for key = (plist-get c :key)
+                                 unless (or (member key rendered) (assoc key (cdr parsed)))
+                                 collect (org-tasksync--preamble-block
+                                          (plist-get c :value)
+                                          (format "競合で退避した前文（%s, %s）[%s]"
+                                                  (plist-get c :dev) (plist-get c :ts) key)))
+                        (and local
+                             (list (org-tasksync--preamble-block
+                                    local (format "同期の記録がない時の手元の前文（%s）"
+                                                  (format-time-string "%F %R")))))))))
+     ;; A blank line before the first heading, as org files usually have.
+     (when (and (not (string-empty-p text))
+                (or (string-empty-p old) (string-match-p "\n[ \t]*\n\\'" old)))
+       (setq text (concat text "\n")))
+     (delete-region (point-min) end)
+     (goto-char (point-min))
+     (insert text))))
+
+(defun org-tasksync--ensure-settings ()
+  "Read the in-buffer settings again if the preamble changed since.
+Org reads them when it visits a file; a #+TODO line added later would
+otherwise apply here only after a C-c C-c on it, while
+other devices write the file afresh and apply it."
+  (let ((text (org-tasksync--preamble-text)))
+    (unless (equal text org-tasksync--settings-preamble)
+      (org-set-regexps-and-options)
+      (when (fboundp 'org-element-cache-reset) (org-element-cache-reset))
+      (setq org-tasksync--parsed nil
+            org-tasksync--settings-preamble text))))
+
+(defun org-tasksync--refresh-settings (run relfile)
+  "Read the in-buffer settings again, and the headings with them.
+A #+TODO line changes what org reads as a keyword, so the entries RUN
+read before the preamble changed are out of date."
+  (org-tasksync--ensure-settings)
+  (dolist (e (org-tasksync--parse-buffer relfile))
+    (puthash (org-tasksync-entry-id e) e (org-tasksync--run-entries run))))
+
 ;;;; Archive files
 
 (defun org-tasksync--archive-file ()
@@ -1569,6 +1697,7 @@ left out (protocol §3.1)."
     (let ((rel (org-tasksync--relative file)))
       (if (buffer-modified-p)
           (push rel (org-tasksync--run-deferred run))
+        (org-tasksync--ensure-settings)
         ;; A buffer not modified since its last parse has all its IDs.
         (unless (and org-tasksync--parsed
                      (= (car org-tasksync--parsed) (buffer-chars-modified-tick)))
@@ -1622,7 +1751,10 @@ files are then written again from the logs."
     (org-tasksync--guard-missing run known)
     (setf (org-tasksync--run-buffers run) (nreverse (org-tasksync--run-buffers run)))
     (org-tasksync--resolve-duplicates run)
-    (dolist (e (org-tasksync--entries-of run))
+    (dolist (e (append (cl-loop for (buf . rel) in (org-tasksync--run-buffers run)
+                                collect (with-current-buffer buf
+                                          (org-tasksync--read-file-entry rel)))
+                       (org-tasksync--entries-of run)))
       (let ((id (org-tasksync-entry-id e)))
         (unless (gethash id (org-tasksync--run-entries run))
           (puthash id e (org-tasksync--run-entries run))
@@ -1677,8 +1809,14 @@ writing, and from the merged state (otherwise the edit is known already)."
   "Operations for the local edits of ENTRY.
 BASE is what this device last wrote for the same id (or nil) and NODE
 the merged state of the id (or nil)."
-  (let ((id (org-tasksync-entry-id entry)))
+  (let* ((id (org-tasksync-entry-id entry))
+         (preamble (org-tasksync--file-node-path id)))
     (cond
+     ((and preamble (not (and node (org-tasksync-node-created node))))
+      (let ((body (org-tasksync-entry-get entry "body")))
+        (unless (string-empty-p body)
+          (list (org-tasksync--make-op "create" id :file preamble
+                                       :fields (list (cons "body" body)))))))
      ((not (and node (org-tasksync-node-created node)))
       (list (org-tasksync--make-op
              "create" id
@@ -1695,9 +1833,31 @@ the merged state of the id (or nil)."
           (puthash id local (org-tasksync--run-adopted run))))
       nil)
      (t
-      (append (org-tasksync--field-ops id entry base node)
-              (org-tasksync--resolve-ops id entry base node)
-              (org-tasksync--move-ops (org-tasksync--run-state run) id entry base))))))
+      (let ((ops (append (org-tasksync--field-ops id entry base node)
+                         (org-tasksync--resolve-ops id entry base node)
+                         (org-tasksync--move-ops (org-tasksync--run-state run) id entry base))))
+        ;; A file deleted elsewhere is in use here again (protocol §3.4).
+        (if (and preamble
+                 (org-tasksync-node-get node "archived")
+                 (not (cl-find "archived" ops :key #'org-tasksync-op-field :test #'equal))
+                 (or (cl-find "body" ops :key #'org-tasksync-op-field :test #'equal)
+                     (org-tasksync--file-in-use-p run preamble)))
+            (append ops (list (org-tasksync--make-op "set" id :field "archived" :value nil)))
+          ops))))))
+
+(defun org-tasksync--file-in-use-p (run relfile)
+  "Non-nil if RELFILE, as RUN read it, holds a heading that is not
+archived and that the merged state does not place in another file."
+  (let ((state (org-tasksync--run-state run)))
+    (cl-some (lambda (e)
+               (let ((id (org-tasksync-entry-id e)))
+                 (and (equal (org-tasksync-entry-file e) relfile)
+                      (not (org-tasksync--file-node-path id))
+                      (not (org-tasksync-entry-get e "archived"))
+                      (or (not (org-tasksync--created-p state id))
+                          (and (equal (org-tasksync-effective-file state id) relfile)
+                               (not (org-tasksync-effectively-archived-p state id)))))))
+             (org-tasksync--run-entry-list run))))
 
 (defun org-tasksync--moved-away-with-ancestor-p (id entries)
   "Non-nil if ID left the org files inside an archived ancestor's subtree.
@@ -1995,11 +2155,79 @@ Return what `org-tasksync--apply-node' returns."
     (org-tasksync--write-conflict
      body (format "同期の記録がない時の手元の本文（%s）" (format-time-string "%F %R")))))
 
+(defun org-tasksync--preamble-ids (state)
+  (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
+           when (and (org-tasksync--file-node-path id) (org-tasksync--created-p state id))
+           collect id))
+
+(defun org-tasksync--files-in-use (state)
+  "Files that hold headings not archived, by the merged STATE."
+  (org-tasksync--memo state 'files-in-use nil
+    (delete-dups
+     (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
+              when (and (org-tasksync--created-p state id)
+                        (not (org-tasksync--internal-id-p id))
+                        (not (org-tasksync-effectively-archived-p state id)))
+              collect (org-tasksync-effective-file state id)))))
+
+(defun org-tasksync--delete-leftover (run node entry)
+  "Delete the file of ENTRY, whose preamble node NODE is archived, when
+it holds nothing the logs do not: no heading, no kept preamble, and the
+merged preamble.  Return non-nil if it was deleted."
+  (let* ((rel (org-tasksync-entry-file entry))
+         (file (org-tasksync--absolute rel))
+         (buf (find-buffer-visiting file)))
+    (when (and buf (not (buffer-modified-p buf))
+               (not (member rel (org-tasksync--files-in-use (org-tasksync--run-state run))))
+               (org-tasksync--same-in-org-p "body" (org-tasksync-entry-get entry "body")
+                                            (org-tasksync-node-get node "body"))
+               (with-current-buffer buf
+                 (and (= (org-tasksync--preamble-end) (org-with-wide-buffer (point-max)))
+                      (null (cdr (org-tasksync--parse-preamble (org-tasksync--preamble-text)))))))
+      (with-current-buffer buf (set-buffer-modified-p nil))
+      (kill-buffer buf)
+      (delete-file file t)
+      t)))
+
+(defun org-tasksync--apply-preamble (run id)
+  "Write the preamble of the pseudo heading ID into its file.
+Return what `org-tasksync--apply-node' returns.  A preamble alone does
+not create a file: it is written when the file exists or headings go
+into it."
+  (let* ((state (org-tasksync--run-state run))
+         (node (org-tasksync--node state id))
+         (rel (org-tasksync--file-node-path id))
+         (entry (gethash id (org-tasksync--run-entries run)))
+         (cached (and entry (org-tasksync--base-current-p id node entry))))
+    (cond
+     ((member rel (org-tasksync--run-deferred run)) nil)
+     ;; Deleted or renamed elsewhere, and no heading goes there: the file
+     ;; goes when nothing would be lost, and stays as it is otherwise.
+     ((and (org-tasksync-node-get node "archived")
+           (not (member rel (org-tasksync--files-in-use state))))
+      (cond ((null entry) (if (gethash id org-tasksync--bases) :hidden :unchanged))
+            ((org-tasksync--delete-leftover run node entry) :hidden)
+            (t :unchanged)))
+     ((and entry (org-tasksync--shown-as-merged-p run id entry cached))
+      (if cached :unchanged entry))
+     ((or entry (member rel (org-tasksync--files-in-use state)))
+      (let ((buf (org-tasksync--file-buffer (org-tasksync--absolute rel))))
+        (org-tasksync--touch run buf)
+        (with-current-buffer buf
+          (org-tasksync--write-preamble node (org-tasksync--rendered id)
+                                        (gethash id (org-tasksync--run-adopted run)))
+          (org-tasksync--refresh-settings run rel)
+          (org-tasksync--read-file-entry rel))))
+     (t :unchanged))))
+
 (defun org-tasksync--apply (run)
-  "Write the merged state into the org files and record it in the cache."
+  "Write the merged state into the org files and record it in the cache.
+Preambles go first: their #+TODO lines decide how org reads the headings."
   (let ((state (org-tasksync--run-state run)))
-    (dolist (id (org-tasksync--ids-to-write state))
-      (pcase (org-tasksync--apply-node run id)
+    (dolist (id (append (org-tasksync--preamble-ids state) (org-tasksync--ids-to-write state)))
+      (pcase (if (org-tasksync--file-node-path id)
+                 (org-tasksync--apply-preamble run id)
+               (org-tasksync--apply-node run id))
         (:unchanged)
         (:written (org-tasksync--record-base state id))
         (:hidden (org-tasksync--record-base state id :hidden))

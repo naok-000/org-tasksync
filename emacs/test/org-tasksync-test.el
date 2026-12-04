@@ -1049,6 +1049,172 @@
     (should (= 2 (cl-count-if (lambda (op) (string-prefix-p "#config/" (org-tasksync-op-id op)))
                               (org-tasksync--read-all-ops))))))
 
+;;;; Preambles
+
+(defconst org-tasksync-test--preamble
+  "#+TITLE: 仕事\n#+TODO: TODO WAIT | DONE\n#+FILETAGS: :work:\n#+CATEGORY: job")
+
+(defun org-tasksync-test--sync-content ()
+  "Sync; return the number of operations recorded, besides TODO keywords.
+A #+TODO line changes the keywords an Emacs knows (protocol §3.3)."
+  (let ((count (lambda () (cl-count-if-not
+                           (lambda (op) (string-prefix-p "#config/" (org-tasksync-op-id op)))
+                           (org-tasksync--read-all-ops)))))
+    (let ((before (funcall count)))
+      (org-tasksync-sync-local)
+      (- (funcall count) before))))
+
+(defun org-tasksync-test--preamble-of (name)
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file name))
+    (revert-buffer t t t)
+    (car (org-tasksync--parse-preamble (org-tasksync--preamble-text)))))
+
+(defun org-tasksync-test--heading-at (name title)
+  "(TODO TITLE ALL-TAGS CATEGORY) of the heading of NAME whose line contains TITLE."
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file name))
+    (revert-buffer t t t)
+    (goto-char (point-min))
+    (re-search-forward (concat "^\\*+ .*" (regexp-quote title)))
+    (list (org-get-todo-state) (org-get-heading t t t t) (org-get-tags) (org-get-category))))
+
+(ert-deftest org-tasksync-test-file-with-preamble-is-complete-on-other-device ()
+  "The scenario of the preamble experiment: a file with #+TODO and #+FILETAGS
+created on one Emacs appears complete on another."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org
+       "work.org" (concat org-tasksync-test--preamble "\n\n* WAIT 返事待ち\n** TODO 見積もり\n"))
+      (org-tasksync-test--sync)
+      (should (equal (org-tasksync-test--get "#file/work.org" "body") org-tasksync-test--preamble)))
+    (org-tasksync-test--as "linux"
+      (should (= 0 (org-tasksync-test--sync-content)))
+      (org-tasksync-test--sync)
+      (should (string-prefix-p (concat org-tasksync-test--preamble "\n\n* WAIT 返事待ち\n")
+                               (org-tasksync-test--read-org "work.org")))
+      ;; WAIT is a keyword only through the preamble; the tag and category too.
+      (should (equal (org-tasksync-test--heading-at "work.org" "返事待ち")
+                     '("WAIT" "返事待ち" ("work") "job")))
+      (should (equal (org-tasksync-test--heading-at "work.org" "見積もり")
+                     '("TODO" "見積もり" ("work") "job"))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync))))
+
+(ert-deftest org-tasksync-test-preamble-edit-and-keyword-change ()
+  "A preamble edit travels.  The device that receives a #+TODO change
+reads its headings again and records nothing for them."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org
+       "work.org" "#+TITLE: 仕事\n#+TODO: TODO WAIT | DONE\n\n* TODO 最初\n")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as "linux"
+      (org-tasksync-sync-local)
+      (org-tasksync-test--edit "work.org"
+        (goto-char (point-max))
+        (insert "* WAIT 保留中\n"))
+      (should (= 1 (org-tasksync-test--sync-content))))
+    (org-tasksync-test--as "mac"
+      ;; Before seeing the new heading, mac drops WAIT from the file.
+      (org-tasksync-test--edit "work.org"
+        (re-search-forward "^#\\+TITLE: 仕事")
+        (replace-match "#+TITLE: 仕事 2026")
+        (re-search-forward "^#\\+TODO: .*")
+        (replace-match "#+TODO: TODO | DONE"))
+      (should (= 1 (org-tasksync-test--sync-content))))
+    (org-tasksync-test--as "linux"
+      (should (= 0 (org-tasksync-test--sync-content)))
+      (should (equal (org-tasksync-test--preamble-of "work.org")
+                     "#+TITLE: 仕事 2026\n#+TODO: TODO | DONE"))
+      ;; Org reads the heading differently now; that is not a local edit.
+      (should (equal (car (org-tasksync-test--heading-at "work.org" "保留中")) nil))
+      (should (= 0 (org-tasksync-test--sync-content)))
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as "mac"
+      (should (= 0 (org-tasksync-test--sync-content)))
+      (org-tasksync-test--sync))))
+
+(ert-deftest org-tasksync-test-concurrent-preamble-edits ()
+  "The preamble that loses is kept as comment lines, whose #+TODO does not
+apply; deleting them resolves the conflict everywhere."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "#+TITLE: 元\n\n* TODO x\n")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as "linux"
+      (org-tasksync-sync-local)
+      (org-tasksync-test--edit "work.org"
+        (re-search-forward "元") (replace-match "Linux\n#+TODO: TODO WAIT | DONE"))
+      (should (= 1 (org-tasksync-test--sync-content))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--edit "work.org" (re-search-forward "元") (replace-match "Mac"))
+      (should (= 1 (org-tasksync-test--sync-content)))
+      (org-tasksync-test--sync)
+      (let ((text (org-tasksync-test--read-org "work.org")))
+        (should (string-prefix-p "#+TITLE: Mac\n# :CONFLICT: " text))
+        (should (string-match-p "^# | #\\+TITLE: Linux\n# | #\\+TODO: TODO WAIT | DONE\n" text)))
+      (should (equal (org-tasksync-test--preamble-of "work.org") "#+TITLE: Mac"))
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "work.org"))
+        (should-not (member "WAIT" org-todo-keywords-1))))
+    (org-tasksync-test--as "linux"
+      (should (= 0 (org-tasksync-test--sync-content)))
+      (org-tasksync-test--sync)
+      (should (string-match-p "^# | #\\+TITLE: Linux" (org-tasksync-test--read-org "work.org")))
+      ;; Dealt with on linux: the block goes on mac too.
+      (org-tasksync-test--edit "work.org"
+        (re-search-forward "^# :CONFLICT:.*\n\\(# |.*\n\\)*")
+        (replace-match ""))
+      (should (= 1 (org-tasksync-test--sync-content))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should (string-prefix-p "#+TITLE: Mac\n\n* TODO x" (org-tasksync-test--read-org "work.org"))))))
+
+(ert-deftest org-tasksync-test-stale-copy-keeps-its-preamble-locally ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "#+TITLE: 新しい\n\n* TODO x\n")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as "linux"
+      (org-tasksync-test--write-org "work.org" "#+TITLE: 古い\n\n* TODO x\n")
+      (org-tasksync-test--sync)
+      (let ((text (org-tasksync-test--read-org "work.org")))
+        (should (string-prefix-p "#+TITLE: 新しい\n# :CONFLICT: 同期の記録がない時の手元の前文" text))
+        (should (string-match-p "^# | #\\+TITLE: 古い$" text))))
+    (should (equal (org-tasksync-test--get "#file/work.org" "body") "#+TITLE: 新しい"))))
+
+(ert-deftest org-tasksync-test-renamed-file ()
+  "A renamed file arrives under its new name with its preamble, the old
+one goes, and the old name comes back with its preamble when used again."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "work.org" "#+TITLE: 仕事\n\n* TODO a\n** TODO b\n")
+        (org-tasksync-test--write-org "home.org" "* TODO 家\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "home.org" "家")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (kill-buffer (find-buffer-visiting (org-tasksync-test--file "work.org")))
+        (rename-file (org-tasksync-test--file "work.org") (org-tasksync-test--file "job.org"))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get "#file/work.org" "archived"))
+        (should (equal (org-tasksync-test--get "#file/job.org" "body") "#+TITLE: 仕事")))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should-not (file-exists-p (org-tasksync-test--file "work.org")))
+        (should (string-prefix-p "#+TITLE: 仕事\n\n* TODO a\n"
+                                 (org-tasksync-test--read-org "job.org"))))
+      ;; The iPhone moves a task to the old name.
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "work.org")))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-sync-local)
+        (should (= 1 (org-tasksync-sync-local)))
+        (should-not (org-tasksync-test--get "#file/work.org" "archived"))
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (string-prefix-p "#+TITLE: 仕事\n" (org-tasksync-test--read-org "work.org"))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-prefix-p "#+TITLE: 仕事\n\n* TODO 家" (org-tasksync-test--read-org "work.org")))))))
+
 ;;;; Logs
 
 (ert-deftest org-tasksync-test-encrypted-logs ()
