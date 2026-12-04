@@ -110,27 +110,22 @@ public struct Op: Hashable, Sendable, Codable {
             && !f.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == "." }
     }
 
-    /// Decodes a v2 operation; throws for anything else (unknown version or kind,
-    /// missing or mistyped keys). See §2.
+    /// Decodes an operation without checking it: check lines from a log with
+    /// `isValid` first.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard try c.decode(JSONValue.self, forKey: .v).integral == Op.version else { throw Unsupported() }
         op = try c.decode(Kind.self, forKey: .op)
         id = try c.decode(String.self, forKey: .id)
         ts = try c.decode(String.self, forKey: .ts)
         dev = try c.decode(String.self, forKey: .dev)
         guard let s = try c.decode(JSONValue.self, forKey: .seq).integral else { throw Unsupported() }
         seq = s
-        guard seq > 0, OpTime.milliseconds(ts) != nil else { throw Unsupported() }
-        field = try? c.decodeIfPresent(String.self, forKey: .field)
-        if op == .set && field == nil { throw Unsupported() }
-        if c.contains(.value) {
-            value = try c.decode(JSONValue.self, forKey: .value)
-        }
-        base = try? c.decodeIfPresent(String.self, forKey: .base)
-        parent = try? c.decodeIfPresent(String.self, forKey: .parent)
-        file = try? c.decodeIfPresent(String.self, forKey: .file)
-        fields = try? c.decodeIfPresent([String: JSONValue].self, forKey: .fields)
+        field = try c.decodeIfPresent(String.self, forKey: .field)
+        if c.contains(.value) { value = try c.decode(JSONValue.self, forKey: .value) }  // keeps null as .null
+        base = try c.decodeIfPresent(String.self, forKey: .base)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        fields = try c.decodeIfPresent([String: JSONValue].self, forKey: .fields)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -141,7 +136,7 @@ public struct Op: Hashable, Sendable, Codable {
         switch op {
         case .create:
             try c.encode(JSONValue.optionalString(parent), forKey: .parent)
-            try c.encode(file ?? TaskNode.defaultFile, forKey: .file)
+            try c.encode(file ?? TaskNode.inboxFile, forKey: .file)
             try c.encode(fields ?? [:], forKey: .fields)
         case .set:
             try c.encode(field ?? "", forKey: .field)
@@ -151,7 +146,7 @@ public struct Op: Hashable, Sendable, Codable {
             }
         case .move:
             try c.encode(JSONValue.optionalString(parent), forKey: .parent)
-            try c.encode(file ?? TaskNode.defaultFile, forKey: .file)
+            try c.encode(file ?? TaskNode.inboxFile, forKey: .file)
         }
         try c.encode(ts, forKey: .ts)
         try c.encode(dev, forKey: .dev)

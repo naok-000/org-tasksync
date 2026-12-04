@@ -52,7 +52,7 @@ public enum TaskActions {
         var d = OpDraft(op: .create, id: id)
         d.parent = parent?.id
         // Only used until the parent is known on the reading side (§3.1).
-        d.file = parent.map { state.effectiveFile(of: $0.id) } ?? TaskNode.defaultFile
+        d.file = parent.map { state.effectiveFile(of: $0.id) } ?? TaskNode.inboxFile
         d.fields = [
             "title": .string(sanitizeTitle(title)),
             "todo": .string(todo),

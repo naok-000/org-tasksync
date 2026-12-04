@@ -16,7 +16,7 @@ struct SyncStatusView: View {
             Form {
                 statusSection
                 pendingSection
-                devicesSection
+                writersSection
                 transportSection
                 encryptionSection
             }
@@ -93,13 +93,13 @@ struct SyncStatusView: View {
         }
     }
 
-    private var devicesSection: some View {
+    private var writersSection: some View {
         Section {
-            if model.devices.isEmpty {
+            if model.writers.isEmpty {
                 Text("まだ受信していません")
                     .foregroundStyle(.secondary)
             }
-            ForEach(model.devices) { d in
+            ForEach(model.writers) { d in
                 LabeledContent {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text("seq \(d.lastSeq)")

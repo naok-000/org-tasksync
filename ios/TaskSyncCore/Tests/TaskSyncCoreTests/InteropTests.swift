@@ -70,34 +70,3 @@ final class InteropTests: XCTestCase {
         XCTAssertNil(store.state.visibleNodes.first { $0.title == "古いタスク" })
     }
 }
-
-/// A transport over a local directory, standing in for the GitHub repository.
-struct DirectoryTransport: LogTransport {
-    var directory: URL
-
-    func sha(_ data: Data) -> String {
-        var h: UInt64 = 0xcbf29ce484222325
-        for b in data { h = (h ^ UInt64(b)) &* 0x100000001b3 }
-        return String(h, radix: 16)
-    }
-
-    func list() async throws -> [RemoteFile] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return try names.filter { Writer.writer(ofFile: $0) != nil }.sorted().map {
-            RemoteFile(name: $0, sha: sha(try Data(contentsOf: directory.appendingPathComponent($0))))
-        }
-    }
-
-    func fetch(_ file: RemoteFile) async throws -> Data {
-        try Data(contentsOf: directory.appendingPathComponent(file.name))
-    }
-
-    func put(name: String, content: Data, sha expected: String?) async throws -> String {
-        let url = directory.appendingPathComponent(name)
-        let current = try? Data(contentsOf: url)
-        guard current.map(sha) == expected else { throw TransportError.conflict }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try content.write(to: url, options: .atomic)
-        return sha(content)
-    }
-}

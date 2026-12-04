@@ -67,7 +67,7 @@ struct CaptureView: View {
                     }
                 } footer: {
                     Text(parentID == nil
-                         ? "\(TaskNode.defaultFile) に追加します。オフラインでも追加でき、つながったときに送られます。"
+                         ? "\(TaskNode.inboxFile) に追加します。オフラインでも追加でき、つながったときに送られます。"
                          : "選んだ見出しの子として追加します。")
                 }
             }

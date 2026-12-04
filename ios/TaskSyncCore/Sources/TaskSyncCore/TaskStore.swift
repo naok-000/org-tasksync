@@ -24,7 +24,8 @@ public final class TaskStore {
     }
 
     struct Persisted: Codable {
-        var version = 2
+        static let currentVersion = 2
+        var version = Persisted.currentVersion
         var writer: String
         var own: [OwnLine] = []
         /// Own log files as last stored remotely.
@@ -34,7 +35,8 @@ public final class TaskStore {
         var lastSync: Date?
     }
 
-    public struct DeviceInfo: Identifiable, Hashable, Sendable {
+    /// What is known about one writer (one install of a device).
+    public struct WriterInfo: Identifiable, Hashable, Sendable {
         public var id: String { writer }
         public var writer: String
         public var name: String { Writer.deviceName(of: writer) }
@@ -76,7 +78,8 @@ public final class TaskStore {
             fileURL = nil
         }
         if let url = fileURL, let raw = try? Data(contentsOf: url),
-           let loaded = try? JSONDecoder().decode(Persisted.self, from: raw), loaded.version == 2 {
+           let loaded = try? JSONDecoder().decode(Persisted.self, from: raw),
+           loaded.version == Persisted.currentVersion {
             data = loaded
         } else {
             data = Persisted(writer: Writer.make(device: device))
@@ -89,7 +92,8 @@ public final class TaskStore {
     public var writer: String { data.writer }
     public var device: String { Writer.deviceName(of: data.writer) }
     public var lastSync: Date? { data.lastSync }
-    public var hasOwnOps: Bool { !data.own.isEmpty }
+    /// The device name can change only while this install has written nothing.
+    public var canRename: Bool { data.own.isEmpty }
 
     /// Own operations not yet stored remotely, oldest first.
     public var pendingOps: [Op] {
@@ -116,13 +120,13 @@ public final class TaskStore {
         data.remote.values.flatMap { $0.parsed.ops } + data.own.map(\.op)
     }
 
-    public var devices: [DeviceInfo] {
+    public var writers: [WriterInfo] {
         var latest: [String: (Int, String)] = [:]
         for op in allOps {
             let cur = latest[op.dev]
             if cur == nil || op.seq > cur!.0 { latest[op.dev] = (op.seq, op.ts) }
         }
-        return latest.map { DeviceInfo(writer: $0.key, lastSeq: $0.value.0, lastTs: $0.value.1,
+        return latest.map { WriterInfo(writer: $0.key, lastSeq: $0.value.0, lastTs: $0.value.1,
                                        isThisDevice: $0.key == data.writer) }
             .sorted { $0.writer < $1.writer }
     }
@@ -132,7 +136,7 @@ public final class TaskStore {
     /// Rename this device. Only possible before it has written anything.
     @discardableResult
     public func rename(device: String) -> Bool {
-        guard data.own.isEmpty, Writer.isValidDeviceName(device) else { return false }
+        guard canRename, Writer.isValidDeviceName(device) else { return false }
         data.writer = Writer.make(device: device)
         save()
         return true

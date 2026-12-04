@@ -12,7 +12,7 @@ public struct Conflict: Hashable, Sendable {
 
 /// The merged state of one heading.
 public struct TaskNode: Hashable, Sendable, Identifiable {
-    public static let defaultFile = "inbox.org"
+    public static let inboxFile = "inbox.org"
 
     public let id: String
     public var created = false
@@ -32,7 +32,8 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
     /// The op that set each field.
     public var stamps: [String: Stamp] = [:]
     public var conflicts: [Conflict] = []
-    /// Values of fields this version does not know (kept for forward compatibility).
+    /// Fields without a property of their own: `keywords`, `conflict:<key>` and fields
+    /// this version does not know (kept for forward compatibility).
     public var extra: [String: JSONValue] = [:]
     /// The first create (orders siblings).
     public var createdStamp: Stamp?
@@ -52,6 +53,7 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
 
     /// Field recording that the conflict with `key` was dealt with.
     public static func conflictField(_ key: String) -> String { "conflict:" + key }
+    public static func isConflictField(_ field: String) -> Bool { field.hasPrefix("conflict:") }
 
     /// Key of the op that set the body: what an edit of the body uses as `base`.
     public var bodyKey: String? { stamps["body"]?.key }
@@ -167,6 +169,9 @@ public struct TaskState: Sendable {
 
     func isCreated(_ id: String?) -> Bool { id.flatMap { nodes[$0]?.created } ?? false }
 
+    /// Ids of pseudo headings (settings), which are never shown.
+    public static func isInternal(_ id: String) -> Bool { id.hasPrefix("#") }
+
     /// Compute the effective parents: a parent that is not created is ignored, and so
     /// is the parent of the smallest id of a cycle left by concurrent moves (§3.1).
     mutating func resolveTree() {
@@ -202,7 +207,7 @@ public struct TaskState: Sendable {
     /// The org file of `id`: the file of its topmost ancestor (§3.1).
     public func effectiveFile(of id: String) -> String {
         let root = ancestors(of: id).last ?? id
-        return nodes[root]?.file ?? TaskNode.defaultFile
+        return nodes[root]?.file ?? TaskNode.inboxFile
     }
 
     public func isEffectivelyArchived(_ id: String) -> Bool {
@@ -211,12 +216,12 @@ public struct TaskState: Sendable {
 
     /// Visible headings (created, not archived, not internal).
     public var visibleNodes: [TaskNode] {
-        nodes.values.filter { $0.created && !$0.id.hasPrefix("#") && !isEffectivelyArchived($0.id) }
+        nodes.values.filter { $0.created && !TaskState.isInternal($0.id) && !isEffectivelyArchived($0.id) }
     }
 
     /// Headings archived themselves (not just through an ancestor), newest first.
     public var archivedNodes: [TaskNode] {
-        nodes.values.filter { $0.created && !$0.id.hasPrefix("#") && $0.archived }
+        nodes.values.filter { $0.created && !TaskState.isInternal($0.id) && $0.archived }
             .sorted { ($0.stamps["archived"]?.ts ?? "") > ($1.stamps["archived"]?.ts ?? "") }
     }
 

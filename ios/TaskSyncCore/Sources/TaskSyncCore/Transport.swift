@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 public struct RemoteFile: Hashable, Sendable {
-    public var name: String   // e.g. "mac.jsonl"
+    public var name: String   // e.g. "mac@k3f9qa.2026-12.jsonl"
     public var sha: String
 
     public init(name: String, sha: String) { self.name = name; self.sha = sha }
@@ -57,8 +57,9 @@ public struct GitHubTransport: LogTransport {
                 token: String, session: URLSession = .shared) {
         self.owner = owner
         self.repo = repo
-        self.branch = branch
-        self.directory = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.branch = branch.isEmpty ? "main" : branch
+        let trimmed = directory.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.directory = trimmed.isEmpty ? "log" : trimmed
         self.token = token
         self.session = session
     }

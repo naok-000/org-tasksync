@@ -92,7 +92,6 @@ public enum LineCodec {
         public var undecryptable = 0
         public var unsupported = 0
         public var invalid = 0
-        public var skipped: Int { undecryptable + unsupported + invalid }
     }
 
     /// Parse a whole log file of `writer`. A last line without "\n" is still being written

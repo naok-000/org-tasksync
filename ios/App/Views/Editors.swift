@@ -113,7 +113,7 @@ struct ParentPicker: View {
                 selection = nil
                 dismiss()
             } label: {
-                row(title: "なし", subtitle: "\(TaskNode.defaultFile) に入ります", selected: selection == nil)
+                row(title: "なし", subtitle: "\(TaskNode.inboxFile) に入ります", selected: selection == nil)
             }
             ForEach(candidates) { c in
                 Button {

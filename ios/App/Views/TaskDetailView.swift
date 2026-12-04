@@ -12,6 +12,10 @@ struct TaskDetailView: View {
     @State private var bodySeen: String?
     @State private var tagsText = ""
     @State private var loaded = false
+    /// Text the editors started from: a field is recorded only when the user changed it.
+    @State private var loadedTitle = ""
+    @State private var loadedBody = ""
+    @State private var loadedTags = ""
     @State private var confirmArchive = false
     @FocusState private var focus: Field?
 
@@ -151,11 +155,6 @@ struct TaskDetailView: View {
             Text("子タスクもアーカイブされ、アジェンダに表示されなくなります。")
         }
     }
-
-    /// Text the editors started from: a field is recorded only when the user changed it.
-    @State private var loadedTitle = ""
-    @State private var loadedBody = ""
-    @State private var loadedTags = ""
 
     private func load(_ node: TaskNode) {
         guard !loaded else { return }

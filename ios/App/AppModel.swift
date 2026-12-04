@@ -36,7 +36,7 @@ enum SyncPhase: Equatable {
 final class AppModel {
     private(set) var state = TaskState()
     private(set) var pending: [Op] = []
-    private(set) var devices: [TaskStore.DeviceInfo] = []
+    private(set) var writers: [TaskStore.WriterInfo] = []
     private(set) var lastSync: Date?
     private(set) var phase: SyncPhase = .notConfigured
     private(set) var isOnline = true
@@ -150,12 +150,8 @@ final class AppModel {
     func update(settings new: SyncSettings, token: String, encryptionKey: String) {
         var new = new
         if new.deviceName != settings.deviceName {
-            let name = new.deviceName.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
-            if store.rename(device: String(name.prefix(64))) {
-                new.deviceName = store.device
-            } else {
-                new.deviceName = store.device
-            }
+            store.rename(device: new.deviceName)  // refused for an invalid name or after the first op
+            new.deviceName = store.device
         }
         let destinationChanged = !new.sameDestination(as: settings)
         settings = new
@@ -187,9 +183,7 @@ final class AppModel {
               !settings.owner.isEmpty, !settings.repo.isEmpty, !token.isEmpty else { return nil }
         return GitHubTransport(owner: settings.owner.trimmingCharacters(in: .whitespaces),
                                repo: settings.repo.trimmingCharacters(in: .whitespaces),
-                               branch: settings.branch.isEmpty ? "main" : settings.branch,
-                               directory: settings.directory.isEmpty ? "log" : settings.directory,
-                               token: token)
+                               branch: settings.branch, directory: settings.directory, token: token)
     }
 
     func scheduleSync(after delay: Duration = .seconds(2)) {
@@ -253,8 +247,8 @@ final class AppModel {
     private func refresh() {
         state = store.state
         pending = store.pendingOps
-        devices = store.devices
+        writers = store.writers
         lastSync = store.lastSync
-        canRenameDevice = !store.hasOwnOps
+        canRenameDevice = store.canRename
     }
 }
