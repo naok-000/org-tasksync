@@ -794,7 +794,7 @@ With FILL-ONLY, only set it when no operation has set it yet."
                                     :key (org-tasksync--op-key cur-op)
                                     :dev (org-tasksync-op-dev cur-op)
                                     :ts (org-tasksync-op-ts cur-op)))))))
-      ;; A stub keeps the text it does not know; a later edit always follows it.
+      ;; A stub does not know its text: the previous edit's text stays shown.
       (unless (eq value :stub) (puthash field value values))
       (puthash field op stamps))))
 
@@ -2242,9 +2242,13 @@ rewrites, given all known OPS.  Protocol §9 says why each case is safe."
             ("set"
              (if (not (equal field "body"))
                  (unless (eq op (gethash (cons id field) latest)) (puthash key 'drop plan))
-               (let ((node (org-tasksync--node state id)))
+               (let* ((node (org-tasksync--node state id))
+                      (current (gethash "body" (org-tasksync-node-stamps node))))
                  (unless (or (org-tasksync--stub-p op)
-                             (eq op (gethash "body" (org-tasksync-node-stamps node)))
+                             (eq op current)
+                             ;; The edit after the stub has not arrived: the text
+                             ;; shown now is that of an earlier edit, maybe OP.
+                             (org-tasksync--stub-p current)
                              (gethash key text-matters)
                              (cl-find key (org-tasksync-node-conflicts node)
                                       :key (lambda (c) (plist-get c :key)) :test #'equal))

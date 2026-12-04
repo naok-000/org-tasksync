@@ -48,6 +48,9 @@ public enum Compaction {
                     if lastSet[Field(id: op.id, field: op.field)] != op.key { plan[op.key] = .drop }
                 } else if let node = state.nodes[op.id], !op.isStub,
                           node.stamps["body"]?.key != op.key,
+                          // The edit after the stub has not arrived: the text shown
+                          // now is that of an earlier edit, maybe this one.
+                          !node.bodyStampIsStub,
                           !textMatters.contains(op.key),
                           !node.conflicts.contains(where: { $0.stamp.key == op.key }) {
                     plan[op.key] = .stub

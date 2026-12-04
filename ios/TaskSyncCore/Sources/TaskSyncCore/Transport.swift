@@ -64,11 +64,11 @@ public struct GitHubTransport: LogTransport {
         self.session = session
     }
 
-    func url(_ path: String, query: [URLQueryItem] = []) -> URL {
+    func url(_ path: String, query: [URLQueryItem] = [], api: String = "contents") -> URL {
         var c = URLComponents()
         c.scheme = "https"
         c.host = "api.github.com"
-        c.percentEncodedPath = "/repos/\(owner)/\(repo)/contents/" + path
+        c.percentEncodedPath = "/repos/\(owner)/\(repo)/\(api)/" + path
             .split(separator: "/")
             .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
             .joined(separator: "/")
@@ -109,9 +109,10 @@ public struct GitHubTransport: LogTransport {
             .map { RemoteFile(name: $0.name, sha: $0.sha) }
     }
 
+    /// The version of the file `list()` saw, so that all files come from one commit: a
+    /// compacted file never arrives without the newer files it relies on (§9.3).
     public func fetch(_ file: RemoteFile) async throws -> Data {
-        let (data, status) = try await send(request(url("\(directory)/\(file.name)",
-                                                        query: [URLQueryItem(name: "ref", value: branch)]),
+        let (data, status) = try await send(request(url(file.sha, api: "git/blobs"),
                                                     accept: "application/vnd.github.raw+json"))
         guard status == 200 else { throw TransportError.http(status, Self.message(data)) }
         return data

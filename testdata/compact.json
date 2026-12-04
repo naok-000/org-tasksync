@@ -83,6 +83,18 @@
       "stub": []
     },
     {
+      "name": "今の本文がスタブなら、その前の本文はスタブにしない",
+      "writer": "mac@aaaaaa",
+      "ops": [
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"T"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"body","value":"Mac","base":null,"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"body","base":"mac@aaaaaa:2","ts":"2026-11-28T10:02:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t2","field":"title","value":"x","ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":3}
+      ],
+      "drop": [],
+      "stub": []
+    },
+    {
       "name": "書き手の最後の操作と、内容の食い違う操作は残す",
       "writer": "mac@aaaaaa",
       "ops": [

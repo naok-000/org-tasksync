@@ -25,6 +25,12 @@ final class CompactionTests: XCTestCase {
         XCTAssertFalse(op.isStub)
     }
 
+    func testGitHubFetchesTheListedVersion() {
+        let t = GitHubTransport(owner: "o", repo: "r", token: "t")
+        XCTAssertEqual(t.url("3f2a", api: "git/blobs").absoluteString, "https://api.github.com/repos/o/r/git/blobs/3f2a")
+        XCTAssertEqual(t.url("log").absoluteString, "https://api.github.com/repos/o/r/contents/log")
+    }
+
     // MARK: Randomized: compaction must not change the merged state (§9.3)
 
     /// Deterministic random numbers, so that a failing seed can be replayed.
@@ -111,14 +117,22 @@ final class CompactionTests: XCTestCase {
         var clock: Int64 = 1_796_000_000_000
         var ids: [String] = []
         var stubbed: [String: Op] = [:]
+        // Views match at every step only when delivery is causal (§9.3).
+        let causal = seed % 2 == 0
 
         for step in 0..<steps {
             clock += Int64(rng.next() % 3000) + 1
             let w = pick(writers)
             let r = rng.next() % 20
             if r < 3 {
-                // Causal delivery: a pull fetches every log, as git does.
-                for o in writers where o !== w { w.pulled[o.name] = (o.log, o.full) }
+                if causal {
+                    // A pull fetches every log, as git does.
+                    for o in writers where o !== w { w.pulled[o.name] = (o.log, o.full) }
+                } else {
+                    // One file at a time, as Syncthing may deliver.
+                    let o = pick(writers.filter { $0 !== w })
+                    w.pulled[o.name] = (o.log, o.full)
+                }
             } else if r < 5 {
                 let before = Reducer.reduce(w.view())
                 let plan = Compaction.plan(w.view(), writer: w.name)
@@ -167,7 +181,7 @@ final class CompactionTests: XCTestCase {
                 w.full.append(op)
                 compacted.written += 1
             }
-            for v in writers where step % 3 == 0 {
+            for v in writers where causal && step % 3 == 0 {
                 let problems = differences(Reducer.reduce(v.view(full: true)), Reducer.reduce(v.view()),
                                            exact: false, stubbed: stubbed)
                 if !problems.isEmpty { return ["view of \(v.name)"] + problems }

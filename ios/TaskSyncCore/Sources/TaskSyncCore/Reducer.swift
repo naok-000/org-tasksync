@@ -101,7 +101,7 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
             if displaces(base: base, value: stub ? nil : new), let current = stamps["body"] {
                 conflicts.append(Conflict(value: body, stamp: current))
             }
-            // A stub keeps the text it does not know; a later edit always follows it.
+            // A stub does not know its text: the previous edit's text stays shown.
             if !stub { body = new }
             bodyStampIsStub = stub
         case "properties": properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
