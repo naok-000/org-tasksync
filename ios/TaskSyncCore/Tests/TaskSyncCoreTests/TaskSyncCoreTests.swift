@@ -284,6 +284,31 @@ final class AgendaTests: XCTestCase {
         XCTAssertEqual(all.map(\.kind), [.overdue, .today, .upcoming, .later, .undated])
         XCTAssertTrue(Agenda.sections(TaskState(), today: today, range: .all).isEmpty)
     }
+
+    func testDeadlinesShowUpWithinTheirWarningPeriod() {
+        var state = TaskState()
+        func add(_ id: String, deadline: String? = nil, scheduled: String? = nil) {
+            var n = TaskNode(id: id)
+            n.created = true; n.title = id; n.todo = "TODO"; n.deadline = deadline; n.scheduled = scheduled
+            state.nodes[id] = n
+        }
+        add("in3", deadline: "2026-12-02")
+        add("in10", deadline: "2026-12-09")
+        add("in20", deadline: "2026-12-19")
+        add("in5-warn2", deadline: "2026-12-04 -2d")
+        add("in10-warn2w", deadline: "2026-12-09 -2w")
+        add("sched3", scheduled: "2026-12-02")
+        state.resolveTree()
+        let today = CivilDate(year: 2026, month: 11, day: 29)
+        let todayView = Agenda.sections(state, today: today, range: .today)
+        XCTAssertEqual(todayView.map(\.kind), [.dueSoon])
+        XCTAssertEqual(Set(todayView[0].items.map(\.id)), ["in3", "in10", "in10-warn2w"])
+        XCTAssertEqual(todayView[0].items.first?.dateLabel, "期限 12/2（3日後）")
+        let week = Agenda.sections(state, today: today, range: .week)
+        XCTAssertEqual(week.map(\.kind), [.upcoming, .dueSoon])
+        XCTAssertEqual(Set(week[0].items.map(\.id)), ["in3", "in5-warn2", "sched3"])
+        XCTAssertEqual(Set(week[1].items.map(\.id)), ["in10", "in10-warn2w"])
+    }
 }
 
 @MainActor

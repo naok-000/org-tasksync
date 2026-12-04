@@ -48,7 +48,7 @@ public struct AgendaItem: Identifiable, Hashable, Sendable {
 
 public struct AgendaSection: Identifiable, Hashable, Sendable {
     public enum Kind: String, Sendable {
-        case overdue, today, upcoming, later, undated
+        case overdue, today, dueSoon, upcoming, later, undated
     }
     public var id: Kind { kind }
     public var kind: Kind
@@ -58,6 +58,7 @@ public struct AgendaSection: Identifiable, Hashable, Sendable {
         switch kind {
         case .overdue: return "期限切れ"
         case .today: return "今日"
+        case .dueSoon: return "期限が近い"
         case .upcoming: return "明日以降（7日以内）"
         case .later: return "それ以降"
         case .undated: return "日付なし"
@@ -66,6 +67,23 @@ public struct AgendaSection: Identifiable, Hashable, Sendable {
 }
 
 public enum Agenda {
+    /// org-deadline-warning-days: deadlines show up this many days ahead.
+    public static let deadlineWarningDays = 14
+
+    /// Days ahead a deadline shows up: its own warning ("-3d") or the default.
+    static func warningDays(_ ts: OrgTimestamp) -> Int {
+        guard var w = ts.warning?.dropFirst() else { return deadlineWarningDays }
+        if w.first == "-" { w = w.dropFirst() }
+        guard let unit = w.last, let n = Int(w.dropLast()) else { return deadlineWarningDays }
+        switch unit {
+        case "h": return 0
+        case "w": return n * 7
+        case "m": return n * 30
+        case "y": return n * 365
+        default: return n
+        }
+    }
+
     static func priorityRank(_ p: String?) -> Int {
         // org treats a missing priority as B.
         guard let p, let c = p.unicodeScalars.first else { return Int(("B" as Unicode.Scalar).value) }
@@ -109,9 +127,25 @@ public enum Agenda {
         }
         let wanted: [AgendaSection.Kind]
         switch range {
-        case .today: wanted = [.overdue, .today]
-        case .week: wanted = [.overdue, .today, .upcoming]
+        case .today: wanted = [.overdue, .today, .dueSoon]
+        case .week: wanted = [.overdue, .today, .upcoming, .dueSoon]
         case .all: wanted = [.overdue, .today, .upcoming, .later, .undated]
+        }
+        // Like org-agenda, a deadline within its warning period is shown before it
+        // falls in the range.
+        let shown = Set(wanted)
+        for kind in [AgendaSection.Kind.upcoming, .later] where !shown.contains(kind) {
+            var rest: [AgendaItem] = []
+            for item in buckets[kind] ?? [] {
+                if let d = item.node.deadlineTimestamp, case let offset = today.days(until: d.date),
+                   offset > 0, offset <= warningDays(d) {
+                    buckets[.dueSoon, default: []].append(
+                        AgendaItem(node: item.node, kind: .deadline, timestamp: d, offset: offset))
+                } else {
+                    rest.append(item)
+                }
+            }
+            buckets[kind] = rest
         }
         return wanted.compactMap { kind in
             guard let items = buckets[kind], !items.isEmpty else { return nil }
