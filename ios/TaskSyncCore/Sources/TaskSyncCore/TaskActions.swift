@@ -4,30 +4,40 @@ import Foundation
 public enum TaskActions {
     // MARK: Sanitizing (same rules as the Emacs side)
 
-    /// No line of a body may look like an org heading.
+    /// No line of a body may start a heading, and an `:END:` that closes no drawer
+    /// opened in the body gets a leading space too (protocol §3.2).
     public static func sanitizeBody(_ s: String) -> String {
-        s.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
-            let stars = line.prefix(while: { $0 == "*" })
-            if !stars.isEmpty, let next = line.dropFirst(stars.count).first, next == " " || next == "\t" {
-                return " " + String(line)
+        var inDrawer = false
+        return s.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+                let stars = line.prefix(while: { $0 == "*" })
+                if !stars.isEmpty, let next = line.dropFirst(stars.count).first, next == " " || next == "\t" {
+                    return " " + String(line)
+                }
+                if line.hasPrefix(":END:") {
+                    if inDrawer { inDrawer = false; return String(line) }
+                    return " " + String(line)
+                }
+                if line.range(of: "^:[A-Za-z0-9_-]+:[ \t]*$", options: .regularExpression) != nil {
+                    inDrawer = true
+                }
+                return String(line)
             }
-            if line.hasPrefix(":END:") { return " " + String(line) }
-            return String(line)
-        }
-        .joined(separator: "\n")
-        .replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            .joined(separator: "\n")
+            .replacingOccurrences(of: "[ \t\n\r]+$", with: "", options: .regularExpression)
     }
 
     public static func sanitizeTitle(_ s: String) -> String {
         s.replacingOccurrences(of: "[\r\n]+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r"))
     }
 
     /// Splits user input into valid org tags.
     public static func parseTags(_ s: String) -> [String] {
         var seen = Set<String>()
-        return s.split(whereSeparator: { $0 == " " || $0 == "," || $0 == ":" || $0 == "、" || $0 == "　" || $0 == "#" })
-            .map { String($0.filter { $0.isLetter || $0.isNumber || "_@#%".contains($0) }) }
+        // "#" is allowed inside an org tag; only a leading one ("#健康") is dropped.
+        return s.split(whereSeparator: { $0 == " " || $0 == "," || $0 == ":" || $0 == "、" || $0 == "　" })
+            .map { String($0.drop(while: { $0 == "#" }).filter { $0.isLetter || $0.isNumber || "_@#%".contains($0) }) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 

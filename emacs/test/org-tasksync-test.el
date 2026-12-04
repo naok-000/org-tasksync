@@ -115,9 +115,7 @@
       (let* ((name (cdr (assq 'name c)))
              (ops (mapcar (lambda (o)
                             (org-tasksync--json-to-op
-                             (json-parse-string (json-serialize o) :object-type 'alist
-                                                :array-type 'list :null-object nil
-                                                :false-object nil)))
+                             (org-tasksync--parse-json (json-serialize o))))
                           (cdr (assq 'ops c))))
              (state (org-tasksync-reduce ops)))
         (pcase-dolist (`(,id-sym . ,expect) (cdr (assq 'expect c)))
@@ -142,9 +140,7 @@
                                       (mapcar (lambda (x) (plist-get x :value))
                                               (org-tasksync-node-conflicts node)))))
                       (_ (should (equal (org-tasksync--normalize
-                                         k (json-parse-string (json-serialize raw)
-                                                              :object-type 'alist :array-type 'list
-                                                              :null-object nil :false-object nil))
+                                         k (aref (org-tasksync--parse-json (json-serialize (vector raw))) 0))
                                         (org-tasksync-node-get node k)))))))))))))))
 
 (ert-deftest org-tasksync-test-format-vectors ()
@@ -161,6 +157,16 @@
         (should (equal (let ((case-fold-search nil))
                          (and (string-match org-tasksync--log-file-re name) (match-string 1 name)))
                        writer))))
+    (let* ((c (cdr (assq 'crlf_log data)))
+           (file (make-temp-file "crlf")))
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert (cdr (assq 'text c))))
+            (let ((org-tasksync--log-cache (make-hash-table :test 'equal)))
+              (should (= (cdr (assq 'ops c))
+                         (length (org-tasksync--log-ops
+                                  (org-tasksync--read-log-file file (cdr (assq 'writer c)) nil)))))))
+        (delete-file file)))
     (dolist (c (cdr (assq 'lines data)))
       (let* ((log (org-tasksync--log-make))
              (op (org-tasksync--parse-line (cdr (assq 'line c)) (cdr (assq 'writer c)) nil log))
@@ -208,7 +214,8 @@
           (org-tags-column 0)
           (system-time-locale "C")
           (org-tasksync--log-cache (make-hash-table :test 'equal))
-          (org-tasksync--writer nil))
+          (org-tasksync--writer nil)
+          (org-tasksync--last-seq 0))
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
      (unwind-protect (progn ,@body)
        (dolist (b (buffer-list))
@@ -229,7 +236,8 @@
           (org-tasksync-state-file (expand-file-name (concat "state-" ,device ".eld")
                                                      org-tasksync-test--base))
           (org-tasksync--cache nil)
-          (org-tasksync--writer nil))
+          (org-tasksync--writer nil)
+          (org-tasksync--last-seq 0))
      (make-directory org-directory t)
      ,@body))
 
@@ -844,6 +852,143 @@
           (while (search-forward "\"二'\"" nil t) (replace-match "\"三'\""))))
       (should (equal "三'" (org-tasksync-test--get "x1" "title")))
       (should (= 4 (length (org-tasksync--read-all-ops)))))))
+
+;;;; Regressions (review of the v2 implementation)
+
+(ert-deftest org-tasksync-test-remote-file-outside-org-dir-is-ignored ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "o1") (parent . :null) (file . "../outside.org")
+       (fields . ((title . "外へ"))))
+     '((op . "create") (id . "o2") (parent . :null) (file . "../dot-profile")
+       (fields . ((title . "外へ"))))
+     '((op . "create") (id . "o3") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "中へ")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should-not (file-exists-p (expand-file-name "../outside.org" org-directory)))
+      (should-not (file-exists-p (expand-file-name "../dot-profile" org-directory)))
+      (should (string-match-p "中へ" (org-tasksync-test--read-org "inbox.org")))
+      (should (= 2 (plist-get org-tasksync--last-report :unsupported))))))
+
+(ert-deftest org-tasksync-test-mistyped-line-does-not-stop-sync ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "set") (id . "x") (field . "tags") (value . 5))
+     '((op . "create") (id . "x") (parent . :null) (file . "inbox.org") (fields . ["a"]))
+     '((op . "set") (id . "x") (field . "keywords") (value . "TODO"))
+     '((op . "set") (id . "x") (field . "archived") (value . "yes"))
+     '((op . "create") (id . "y") (parent . :null) (file . "inbox.org") (fields . ((title . "読める")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))
+      (should (= 4 (plist-get org-tasksync--last-report :unsupported))))))
+
+(ert-deftest org-tasksync-test-cut-and-paste-into-unsaved-file ()
+  "Cutting a heading and pasting it into another unsaved file moves it once."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n* 残る\n")
+      (org-tasksync-test--write-org "b.org" "* 先\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "a.org" (re-search-forward "移すもの") (org-cut-subtree))
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+        (goto-char (point-max))
+        (org-paste-subtree 1))
+      (org-tasksync-sync-local)            ; b.org is not saved yet
+      (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "a.org")))
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org")) (save-buffer))
+      (org-tasksync-test--sync)
+      (let ((nodes (cl-remove-if-not (lambda (n) (equal "移すもの" (org-tasksync-node-get n "title")))
+                                     (hash-table-values (org-tasksync-state-nodes (org-tasksync-test--state))))))
+        (should (= 1 (length nodes)))
+        (should (equal "b.org" (org-tasksync-node-file (car nodes))))
+        (should-not (org-tasksync-node-get (car nodes) "archived"))))))
+
+(ert-deftest org-tasksync-test-only-file-missing-is-not-archived ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一つだけのファイル\n")
+      (org-tasksync-test--sync)
+      (kill-buffer (find-buffer-visiting (org-tasksync-test--file "inbox.org")))
+      (delete-file (org-tasksync-test--file "inbox.org"))
+      (org-tasksync-test--sync)
+      (should (string-match-p "一つだけのファイル" (org-tasksync-test--read-org "inbox.org")))
+      (should-not (cl-some (lambda (n) (org-tasksync-node-get n "archived"))
+                           (hash-table-values (org-tasksync-state-nodes (org-tasksync-test--state))))))))
+
+(ert-deftest org-tasksync-test-titles-org-reads-differently ()
+  "Titles that org reads as keyword, priority or tags do not cause edits."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "k1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "DONE したことリスト") (todo . :null))))
+     '((op . "create") (id . "k2") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "会議 :work:") (todo . "TODO"))))
+     '((op . "create") (id . "k3") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "[#B] 何か") (todo . "TODO"))))
+     '((op . "create") (id . "k4") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "空行で始まる本文") (body . "\n二行目"))))
+     '((op . "create") (id . "k5") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "ドロワーで始まる本文") (body . ":LOGBOOK:\n- メモ\n:END:\n本文")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)              ; the second sync records nothing
+      (let ((file (org-tasksync-test--file "inbox.org")))
+        (let ((mtime (file-attribute-modification-time (file-attributes file))))
+          (sleep-for 0.01)
+          (org-tasksync-sync-local)
+          ;; Nothing is rewritten either.
+          (should (equal mtime (file-attribute-modification-time (file-attributes file))))))
+      (should (equal "DONE したことリスト" (org-tasksync-test--get "k1" "title")))
+      (should (equal "会議 :work:" (org-tasksync-test--get "k2" "title"))))))
+
+(ert-deftest org-tasksync-test-archive-file-among-synced-files ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-archive-method 'move)
+          (org-archive-location "archive.org::")
+          id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO しまうもの\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "しまうもの")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "しまうもの" (org-tasksync-test--read-org "archive.org")))
+        (should (org-tasksync-test--get id "archived"))))))
+
+(ert-deftest org-tasksync-test-unarchive-parent-moved-to-archive ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-archive-method 'move) pid cid)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* 親\n** TODO 子\n* 別\n")
+        (org-tasksync-test--sync)
+        (setq pid (org-tasksync-test--id-of "inbox.org" "親")
+              cid (org-tasksync-test--id-of "inbox.org" "子")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* 親\n\\(?:.*\n\\)*\\*\\* TODO 子" (org-tasksync-test--read-org "inbox.org")))
+        ;; The child was never archived.
+        (should-not (cl-some (lambda (op) (and (equal (org-tasksync-op-id op) cid)
+                                               (equal (org-tasksync-op-field op) "archived")))
+                             (org-tasksync--read-all-ops)))))))
+
+(ert-deftest org-tasksync-test-first-sync-of-large-file-is-quick ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org
+       "big.org" (mapconcat (lambda (i) (format "* TODO task %d\nSCHEDULED: <2026-12-05 Sat>\n" i))
+                            (number-sequence 1 500) ""))
+      (let ((start (float-time)))
+        (org-tasksync-test--sync)
+        (should (< (- (float-time) start) 10)))
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "big.org"))
+        (goto-char (point-min))
+        (should (= 500 (count-matches "^:ID: " (point-min) (point-max))))
+        (should (re-search-forward "^\\* TODO task 1\nSCHEDULED: <2026-12-05 Sat>\n:PROPERTIES:\n:ID: " nil t))))))
 
 (defun org-tasksync-test--git-wait ()
   "Run the git transport and wait for it.  Return non-nil on success."

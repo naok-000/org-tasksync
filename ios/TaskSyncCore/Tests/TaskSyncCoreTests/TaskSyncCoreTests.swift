@@ -133,6 +133,9 @@ final class FormatTests: XCTestCase {
         for (input, out) in pairs("sanitize_body") { XCTAssertEqual(TaskActions.sanitizeBody(input), out.stringValue) }
         for (input, out) in pairs("timestamps") { XCTAssertEqual(OrgTimestamp.normalize(input), out.stringValue) }
         for (input, out) in pairs("file_names") { XCTAssertEqual(Writer.writer(ofFile: input), out.stringValue, input) }
+        let crlf = data["crlf_log"]!.objectValue!
+        XCTAssertEqual(LineCodec.parse(crlf["text"]!.stringValue!, writer: crlf["writer"]!.stringValue!,
+                                       cipher: nil).ops.count, crlf["ops"]!.integral)
         for c in data["lines"]!.arrayValue! {
             let o = c.objectValue!
             let line = o["line"]!.stringValue!
@@ -374,6 +377,24 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.pendingOps.count, 0)
         let stored = await remote.content(of: name)!
         XCTAssertEqual(stored.split(separator: "\n").count, 2)
+    }
+
+    func testOwnFileWithForeignLinesIsNotOverwritten() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        try await phone.sync(using: remote)
+        // Another install (a restored copy) wrote under the same writer id.
+        let name = try await remote.list().first!.name
+        let foreign = await remote.content(of: name)! + "{\"v\":2}\n"
+        await remote.write(name, foreign)
+        try phone.record([TaskActions.create(title: "二", todo: "TODO", id: "b")])
+        do {
+            try await phone.sync(using: remote)
+            XCTFail("expected writerInUse")
+        } catch TransportError.writerInUse {}
+        let after = await remote.content(of: name)
+        XCTAssertEqual(after, foreign)
     }
 
     func testPersistence() async throws {

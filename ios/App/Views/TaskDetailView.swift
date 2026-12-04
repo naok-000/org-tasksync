@@ -125,15 +125,18 @@ struct TaskDetailView: View {
         .onChange(of: focus) { old, _ in
             if let old { commit(old) }
         }
-        .onChange(of: node.title) { _, new in if focus != .title { title = new } }
+        .onChange(of: node.title) { _, new in if focus != .title { title = new; loadedTitle = new } }
         .onChange(of: node.body) { _, new in
             // While the memo is being edited, keep the base it started from.
             if focus != .body {
                 bodyText = new
+                loadedBody = new
                 bodySeen = model.node(id)?.bodyKey
             }
         }
-        .onChange(of: node.tags) { _, new in if focus != .tags { tagsText = new.joined(separator: " ") } }
+        .onChange(of: node.tags) { _, new in
+            if focus != .tags { tagsText = new.joined(separator: " "); loadedTags = tagsText }
+        }
         .onDisappear {
             commit(.title)
             commit(.body)
@@ -149,9 +152,17 @@ struct TaskDetailView: View {
         }
     }
 
+    /// Text the editors started from: a field is recorded only when the user changed it.
+    @State private var loadedTitle = ""
+    @State private var loadedBody = ""
+    @State private var loadedTags = ""
+
     private func load(_ node: TaskNode) {
         guard !loaded else { return }
         loaded = true
+        loadedTitle = node.title
+        loadedBody = node.body
+        loadedTags = node.tags.joined(separator: " ")
         title = node.title
         bodyText = node.body
         bodySeen = node.bodyKey
@@ -162,13 +173,19 @@ struct TaskDetailView: View {
         guard loaded, let node = model.node(id) else { return }
         switch field {
         case .title:
+            guard title != loadedTitle else { return }
             let t = TaskActions.sanitizeTitle(title)
             if !t.isEmpty { model.set(node, "title", .string(t)) }
+            loadedTitle = title
         case .body:
+            guard bodyText != loadedBody else { return }
             model.editBody(node, bodyText, seen: bodySeen)
             bodySeen = model.node(id)?.bodyKey
+            loadedBody = bodyText
         case .tags:
+            guard tagsText != loadedTags else { return }
             model.set(node, "tags", .strings(TaskActions.parseTags(tagsText)))
+            loadedTags = tagsText
         }
     }
 

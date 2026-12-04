@@ -49,16 +49,78 @@ public struct Op: Hashable, Sendable, Codable {
 
     struct Unsupported: Error {}
 
+    /// Whether a parsed JSON object is a v2 operation with values of the right types
+    /// (§2). The Emacs package applies the same rules.
+    public static func isValid(_ o: [String: JSONValue]) -> Bool {
+        func stringOrNull(_ k: String) -> Bool {
+            switch o[k] {
+            case nil, .null?, .string?: return true
+            default: return false
+            }
+        }
+        guard o["v"]?.integral == version,
+              let kind = o["op"]?.stringValue.flatMap(Kind.init(rawValue:)),
+              o["id"]?.stringValue != nil, o["dev"]?.stringValue != nil,
+              let seq = o["seq"]?.integral, seq > 0,
+              let ts = o["ts"]?.stringValue, OpTime.milliseconds(ts) != nil,
+              stringOrNull("parent"), stringOrNull("base")
+        else { return false }
+        switch o["file"] {
+        case nil, .null?: break
+        case .string(let f)?: guard isValidFile(f) else { return false }
+        default: return false
+        }
+        switch kind {
+        case .set:
+            guard let field = o["field"]?.stringValue else { return false }
+            return isValidValue(field, o["value"] ?? .null)
+        case .create:
+            guard case .object(let fields)? = o["fields"] ?? .object([:]) else { return false }
+            return fields.allSatisfy { isValidValue($0.key, $0.value) }
+        case .move:
+            return true
+        }
+    }
+
+    /// Whether `value` has the type `field` needs (§3.2).
+    public static func isValidValue(_ field: String, _ value: JSONValue) -> Bool {
+        func strings(_ v: JSONValue?) -> Bool {
+            guard case .array(let a)? = v else { return false }
+            return a.allSatisfy { $0.stringValue != nil }
+        }
+        switch field {
+        case "title", "body": return value.stringValue != nil
+        case "todo", "priority", "scheduled", "deadline": return value == .null || value.stringValue != nil
+        case "tags": return strings(value)
+        case "properties":
+            guard case .object(let o) = value else { return false }
+            return o.values.allSatisfy { $0.stringValue != nil }
+        case "archived": return value.boolValue != nil
+        case "keywords":
+            guard case .object(let o) = value else { return false }
+            return strings(o["active"]) && strings(o["done"])
+        default: return true
+        }
+    }
+
+    /// A file name in a log: relative, inside the org directory, ending in .org (§3.1).
+    public static func isValidFile(_ f: String) -> Bool {
+        f.hasSuffix(".org") && !f.hasPrefix("/") && !f.hasPrefix("~")
+            && !f.contains("\\") && !f.contains("\0")
+            && !f.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == "." }
+    }
+
     /// Decodes a v2 operation; throws for anything else (unknown version or kind,
     /// missing or mistyped keys). See §2.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard try c.decode(Int.self, forKey: .v) == Op.version else { throw Unsupported() }
+        guard try c.decode(JSONValue.self, forKey: .v).integral == Op.version else { throw Unsupported() }
         op = try c.decode(Kind.self, forKey: .op)
         id = try c.decode(String.self, forKey: .id)
         ts = try c.decode(String.self, forKey: .ts)
         dev = try c.decode(String.self, forKey: .dev)
-        seq = try c.decode(Int.self, forKey: .seq)
+        guard let s = try c.decode(JSONValue.self, forKey: .seq).integral else { throw Unsupported() }
+        seq = s
         guard seq > 0, OpTime.milliseconds(ts) != nil else { throw Unsupported() }
         field = try? c.decodeIfPresent(String.self, forKey: .field)
         if op == .set && field == nil { throw Unsupported() }

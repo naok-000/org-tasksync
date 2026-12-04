@@ -216,10 +216,15 @@ public final class TaskStore {
             do {
                 sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
             } catch TransportError.conflict {
-                // Only this install writes the file, so the remote copy is an earlier
-                // version of ours (e.g. a reply that never arrived): replace it.
-                let current = try await transport.list().first { $0.name == name }?.sha
-                sha = try await transport.put(name: name, content: content, sha: current)
+                // Only this install writes the file, so the remote copy should be an earlier
+                // version of ours (e.g. a reply that never arrived). Replace it only then:
+                // lines we do not have mean that another install uses our writer id.
+                guard let current = try await transport.list().first(where: { $0.name == name }) else {
+                    throw TransportError.conflict
+                }
+                let remote = try await transport.fetch(current)
+                guard content.starts(with: remote) else { throw TransportError.writerInUse }
+                sha = try await transport.put(name: name, content: content, sha: current.sha)
             }
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)
             save()
@@ -236,6 +241,12 @@ public final class TaskStore {
         guard let fileURL else { return }
         if let raw = try? JSONEncoder().encode(data) {
             try? raw.write(to: fileURL, options: .atomic)
+            // A restored backup would write as this install again and reuse sequence
+            // numbers; a restored device starts as a new install instead.
+            var url = fileURL
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
         }
     }
 }

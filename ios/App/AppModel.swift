@@ -193,11 +193,13 @@ final class AppModel {
     }
 
     func scheduleSync(after delay: Duration = .seconds(2)) {
+        // Cancel only the wait: a sync that already runs must not be cancelled, or its
+        // requests fail. A sync requested meanwhile makes it go round once more.
         pendingSync?.cancel()
         pendingSync = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await self?.sync()
+            Task { await self?.sync() }
         }
     }
 
@@ -208,6 +210,10 @@ final class AppModel {
         }
         guard isOnline else {
             phase = .offline
+            return
+        }
+        if store.isSyncing {
+            try? await store.sync(using: transport)  // only asks the running sync to go round again
             return
         }
         if settings.encryption && store.cipher == nil {

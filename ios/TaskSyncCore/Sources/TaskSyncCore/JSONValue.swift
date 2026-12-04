@@ -47,6 +47,15 @@ public enum JSONValue: Hashable, Sendable, Codable {
         return nil
     }
 
+    /// A number without a fractional part.
+    public var integral: Int? {
+        switch self {
+        case .int(let i): return i
+        case .double(let d) where d.rounded() == d && abs(d) < 1e15: return Int(d)
+        default: return nil
+        }
+    }
+
     public var boolValue: Bool? {
         if case .bool(let b) = self { return b }
         return nil

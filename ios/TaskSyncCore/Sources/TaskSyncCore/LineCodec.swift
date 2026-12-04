@@ -82,8 +82,8 @@ public enum LineCodec {
         } else {
             data = Data(line.utf8)
         }
-        guard case .object? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .invalid }
-        guard let op = try? JSONDecoder().decode(Op.self, from: data) else { return .unsupported }
+        guard case .object(let obj)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .invalid }
+        guard Op.isValid(obj), let op = try? JSONDecoder().decode(Op.self, from: data) else { return .unsupported }
         return op.dev == writer ? .op(op) : .invalid
     }
 
@@ -98,7 +98,9 @@ public enum LineCodec {
     /// Parse a whole log file of `writer`. A last line without "\n" is still being written
     /// and is ignored.
     public static func parse(_ text: String, writer: String, cipher: LineCipher?) -> Parsed {
-        var parts = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // "\r\n" is a single Character in Swift: make it "\n" before splitting.
+        var parts = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
         _ = parts.popLast()
         var result = Parsed()
         for raw in parts {
