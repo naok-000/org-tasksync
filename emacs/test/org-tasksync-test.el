@@ -215,42 +215,95 @@
     (should (equal (org-tasksync--chacha20-stream key nonce 3 64)
                    (org-tasksync--chacha20-block-elisp key 3 nonce)))))
 
+(defun org-tasksync-test--vector-ops (list)
+  (mapcar (lambda (o) (org-tasksync--json-to-op (org-tasksync--parse-json (json-serialize o))))
+          list))
+
+(defun org-tasksync-test--check-expect (name state expect)
+  "Check STATE against EXPECT, an \"expect\" object of testdata/."
+  (pcase-dolist (`(,id-sym . ,expect) expect)
+    (let* ((id (symbol-name id-sym))
+           (node (org-tasksync--node state id)))
+      (ert-info ((format "%s / %s" name id))
+        (should node)
+        (pcase-dolist (`(,k-sym . ,raw) expect)
+          (let ((k (symbol-name k-sym))
+                (v (pcase raw (:null nil) (:false nil) (_ raw))))
+            (ert-info ((format "%s / %s / %s" name id k))
+              (pcase k
+                ("created" (should (eq (and v t) (and (org-tasksync-node-created node) t))))
+                ("parent" (should (equal v (org-tasksync-node-parent node))))
+                ("file" (should (equal v (org-tasksync-node-file node))))
+                ("effective_parent" (should (equal v (org-tasksync-effective-parent state id))))
+                ("effective_file" (should (equal v (org-tasksync-effective-file state id))))
+                ("effective_archived"
+                 (should (eq (and v t) (and (org-tasksync-effectively-archived-p state id) t))))
+                ("conflicts"
+                 (should (equal (append v nil)
+                                (mapcar (lambda (x) (plist-get x :value))
+                                        (org-tasksync-node-conflicts node)))))
+                (_ (should (equal (org-tasksync--normalize
+                                   k (aref (org-tasksync--parse-json (json-serialize (vector raw))) 0))
+                                  (org-tasksync-node-get node k))))))))))))
+
 (ert-deftest org-tasksync-test-reduce-vectors ()
   "testdata/reduce.json: the merge rules, shared with the iPhone app."
   (let ((cases (cdr (assq 'cases (org-tasksync-test--testdata
                                   "reduce.json" :array-type 'array
                                   :null-object :null :false-object :false)))))
     (seq-doseq (c cases)
-      (let* ((name (cdr (assq 'name c)))
-             (ops (mapcar (lambda (o)
-                            (org-tasksync--json-to-op
-                             (org-tasksync--parse-json (json-serialize o))))
-                          (cdr (assq 'ops c))))
-             (state (org-tasksync-reduce ops)))
-        (pcase-dolist (`(,id-sym . ,expect) (cdr (assq 'expect c)))
-          (let* ((id (symbol-name id-sym))
-                 (node (org-tasksync--node state id)))
-            (ert-info ((format "%s / %s" name id))
-              (should node)
-              (pcase-dolist (`(,k-sym . ,raw) expect)
-                (let ((k (symbol-name k-sym))
-                      (v (pcase raw (:null nil) (:false nil) (_ raw))))
-                  (ert-info ((format "%s / %s / %s" name id k))
-                    (pcase k
-                      ("created" (should (eq (and v t) (and (org-tasksync-node-created node) t))))
-                      ("parent" (should (equal v (org-tasksync-node-parent node))))
-                      ("file" (should (equal v (org-tasksync-node-file node))))
-                      ("effective_parent" (should (equal v (org-tasksync-effective-parent state id))))
-                      ("effective_file" (should (equal v (org-tasksync-effective-file state id))))
-                      ("effective_archived"
-                       (should (eq (and v t) (and (org-tasksync-effectively-archived-p state id) t))))
-                      ("conflicts"
-                       (should (equal (append v nil)
-                                      (mapcar (lambda (x) (plist-get x :value))
-                                              (org-tasksync-node-conflicts node)))))
-                      (_ (should (equal (org-tasksync--normalize
-                                         k (aref (org-tasksync--parse-json (json-serialize (vector raw))) 0))
-                                        (org-tasksync-node-get node k)))))))))))))))
+      (org-tasksync-test--check-expect
+       (cdr (assq 'name c))
+       (org-tasksync-reduce (org-tasksync-test--vector-ops (cdr (assq 'ops c))))
+       (cdr (assq 'expect c))))))
+
+(defun org-tasksync-test--read-snapshot-lines (lines writer dir)
+  (let ((file (expand-file-name (concat writer ".snapshot.jsonl") dir))
+        (coding-system-for-write 'utf-8-unix))
+    (write-region (mapconcat (lambda (l) (concat l "\n")) lines "") nil file nil 'silent)
+    (org-tasksync--read-snapshot file writer nil)))
+
+(ert-deftest org-tasksync-test-snapshot-vectors ()
+  "testdata/snapshot.json: this package writes the snapshots there, and
+both implementations merge them with the logs to the state of the ops."
+  (let ((data (org-tasksync-test--testdata "snapshot.json" :array-type 'array
+                                           :null-object :null :false-object :false))
+        (dir (make-temp-file "snapshot-vectors" t)))
+    (unwind-protect
+        (progn
+          (seq-doseq (c (cdr (assq 'cases data)))
+            (let* ((name (cdr (assq 'name c)))
+                   (ops (org-tasksync-test--vector-ops (cdr (assq 'ops c))))
+                   (expect (cdr (assq 'expect c)))
+                   (snapshots
+                    (cl-loop
+                     for sn across (cdr (assq 'snapshots c))
+                     for writer = (cdr (assq 'writer sn))
+                     for lines = (append (cdr (assq 'lines sn)) nil)
+                     collect
+                     (let ((cov (make-hash-table :test 'equal)))
+                       (pcase-dolist (`(,w . ,n) (cdr (assq 'covers sn))) (puthash (symbol-name w) n cov))
+                       (let ((state (org-tasksync-reduce
+                                     (cl-remove-if-not (lambda (op) (org-tasksync--covered-p cov op)) ops))))
+                         (setf (org-tasksync-state-coverage state) cov)
+                         (ert-info ((format "%s / written by %s" name writer))
+                           (should (equal lines (split-string (decode-coding-string
+                                                               (org-tasksync--snapshot-text state writer nil)
+                                                               'utf-8)
+                                                              "\n" t)))))
+                       (org-tasksync-test--read-snapshot-lines lines writer dir)))))
+              (org-tasksync-test--check-expect (concat name " / replay") (org-tasksync-reduce ops) expect)
+              (org-tasksync-test--check-expect
+               (concat name " / snapshots")
+               (org-tasksync-reduce (org-tasksync-test--vector-ops (cdr (assq 'logs c)))
+                                    (org-tasksync--join snapshots))
+               expect)))
+          (seq-doseq (c (cdr (assq 'invalid data)))
+            (ert-info ((cdr (assq 'name c)))
+              (should-error (org-tasksync-test--read-snapshot-lines
+                             (append (cdr (assq 'lines c)) nil) (cdr (assq 'writer c)) dir)
+                            :type 'user-error))))
+      (delete-directory dir t))))
 
 (ert-deftest org-tasksync-test-format-vectors ()
   "testdata/format.json: text rules and line parsing, shared with the iPhone app."

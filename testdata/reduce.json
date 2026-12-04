@@ -120,6 +120,24 @@
       "expect": {"u1": {"parent": "missing", "effective_parent": null, "effective_file": "work.org"}}
     },
     {
+      "name": "作成より前の時刻の編集も、作成の値に勝つ（v3）",
+      "ops": [
+        {"v":3,"op":"set","id":"w1","field":"title","value":"編集","ts":"2026-11-28T10:00:00.000Z","dev":"linux@cccccc","seq":1},
+        {"v":3,"op":"create","id":"w1","parent":null,"file":"inbox.org","fields":{"title":"作成","todo":"TODO"},"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":1}
+      ],
+      "expect": {"w1": {"created": true, "title": "編集", "todo": "TODO"}}
+    },
+    {
+      "name": "後の編集が見ていた本文は退避しない（v3）",
+      "ops": [
+        {"v":3,"op":"create","id":"w2","parent":null,"file":"inbox.org","fields":{"title":"x","body":"a"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":3,"op":"set","id":"w2","field":"body","value":"b","base":"mac@aaaaaa:1","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":3,"op":"set","id":"w2","field":"body","value":"c","base":"mac@aaaaaa:1","ts":"2026-11-28T10:02:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":3,"op":"set","id":"w2","field":"body","value":"d","base":"mac@aaaaaa:2","ts":"2026-11-28T10:03:00.000Z","dev":"linux@cccccc","seq":1}
+      ],
+      "expect": {"w2": {"body": "d", "conflicts": ["c"]}}
+    },
+    {
       "name": "循環は ID の最も小さい見出しで切る",
       "ops": [
         {"v":2,"op":"create","id":"ca","parent":null,"file":"a.org","fields":{"title":"A"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},

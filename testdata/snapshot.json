@@ -1,0 +1,121 @@
+{
+  "cases": [
+    {
+      "name": "遅れて届いた本文の編集は、スナップショットより古くても退避される",
+      "ops": [
+        {"v": 3, "op": "create", "id": "t1", "parent": null, "file": "inbox.org", "fields": {"title": "タスク", "body": "最初"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t1", "field": "body", "value": "Mac の本文", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:10:00.000Z", "dev": "mac@aaaaaa", "seq": 2},
+        {"v": 3, "op": "set", "id": "t1", "field": "body", "value": "iPad の本文", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:05:00.000Z", "dev": "ipad@dddddd", "seq": 1},
+        {"v": 3, "op": "set", "id": "t1", "field": "priority", "value": "A", "ts": "2026-11-28T10:05:01.000Z", "dev": "ipad@dddddd", "seq": 2}
+      ],
+      "snapshots": [
+        {"writer": "mac@aaaaaa", "covers": {"mac@aaaaaa": 2}, "lines": [
+          "{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":2},\"max_ts\":\"2026-11-28T10:10:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t1\",\"created\":[\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"create\"],\"parent\":null,\"file\":\"inbox.org\",\"placed\":[],\"fields\":{\"body\":[\"Mac の本文\",\"2026-11-28T10:10:00.000Z\",\"mac@aaaaaa\",2,\"set\"],\"title\":[\"タスク\"]},\"body_create\":[]}"
+        ]}
+      ],
+      "logs": [
+        {"v": 3, "op": "create", "id": "t1", "parent": null, "file": "inbox.org", "fields": {"title": "タスク", "body": "最初"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t1", "field": "body", "value": "Mac の本文", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:10:00.000Z", "dev": "mac@aaaaaa", "seq": 2},
+        {"v": 3, "op": "set", "id": "t1", "field": "body", "value": "iPad の本文", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:05:00.000Z", "dev": "ipad@dddddd", "seq": 1},
+        {"v": 3, "op": "set", "id": "t1", "field": "priority", "value": "A", "ts": "2026-11-28T10:05:01.000Z", "dev": "ipad@dddddd", "seq": 2}
+      ],
+      "expect": {"t1": {"body": "Mac の本文", "priority": "A", "conflicts": ["iPad の本文"]}}
+    },
+    {
+      "name": "退避済みの本文も、それを見た編集が後から届けば退避しない",
+      "ops": [
+        {"v": 3, "op": "create", "id": "t2", "parent": null, "file": "inbox.org", "fields": {"title": "x", "body": "最初"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t2", "field": "body", "value": "Mac", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:10:00.000Z", "dev": "mac@aaaaaa", "seq": 2},
+        {"v": 3, "op": "set", "id": "t2", "field": "body", "value": "iPhone", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:11:00.000Z", "dev": "iphone@bbbbbb", "seq": 1},
+        {"v": 3, "op": "set", "id": "t2", "field": "body", "value": "iPad", "base": "mac@aaaaaa:2", "ts": "2026-11-28T10:10:30.000Z", "dev": "ipad@dddddd", "seq": 1}
+      ],
+      "snapshots": [
+        {"writer": "mac@aaaaaa", "covers": {"mac@aaaaaa": 2, "iphone@bbbbbb": 1}, "lines": [
+          "{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"iphone@bbbbbb\":1,\"mac@aaaaaa\":2},\"max_ts\":\"2026-11-28T10:11:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t2\",\"created\":[\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"create\"],\"parent\":null,\"file\":\"inbox.org\",\"placed\":[],\"fields\":{\"body\":[\"iPhone\",\"2026-11-28T10:11:00.000Z\",\"iphone@bbbbbb\",1,\"set\"],\"title\":[\"x\"]},\"body_create\":[],\"conflicts\":[[\"Mac\",\"2026-11-28T10:10:00.000Z\",\"mac@aaaaaa\",2,\"set\"]]}"
+        ]}
+      ],
+      "logs": [
+        {"v": 3, "op": "set", "id": "t2", "field": "body", "value": "iPad", "base": "mac@aaaaaa:2", "ts": "2026-11-28T10:10:30.000Z", "dev": "ipad@dddddd", "seq": 1}
+      ],
+      "expect": {"t2": {"body": "iPhone", "conflicts": ["iPad"]}}
+    },
+    {
+      "name": "スナップショットにない操作を見た編集は、その操作が届いても退避しない",
+      "ops": [
+        {"v": 3, "op": "create", "id": "t3", "parent": null, "file": "inbox.org", "fields": {"title": "x", "body": "最初"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t3", "field": "body", "value": "iPad", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:01:00.000Z", "dev": "ipad@dddddd", "seq": 1},
+        {"v": 3, "op": "set", "id": "t3", "field": "body", "value": "Mac", "base": "ipad@dddddd:1", "ts": "2026-11-28T10:20:00.000Z", "dev": "mac@aaaaaa", "seq": 2}
+      ],
+      "snapshots": [
+        {"writer": "linux@cccccc", "covers": {"mac@aaaaaa": 2}, "lines": [
+          "{\"v\":3,\"snapshot\":\"linux@cccccc\",\"covers\":{\"mac@aaaaaa\":2},\"max_ts\":\"2026-11-28T10:20:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t3\",\"created\":[\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"create\"],\"parent\":null,\"file\":\"inbox.org\",\"placed\":[],\"fields\":{\"body\":[\"Mac\",\"2026-11-28T10:20:00.000Z\",\"mac@aaaaaa\",2,\"set\"],\"title\":[\"x\"]},\"body_create\":[],\"conflicts\":[[\"最初\"]],\"acks\":[\"ipad@dddddd:1\"]}"
+        ]}
+      ],
+      "logs": [
+        {"v": 3, "op": "set", "id": "t3", "field": "body", "value": "iPad", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:01:00.000Z", "dev": "ipad@dddddd", "seq": 1}
+      ],
+      "expect": {"t3": {"body": "Mac", "conflicts": []}}
+    },
+    {
+      "name": "遅れて届いたより早い create が、作成の値と置き場所を決める",
+      "ops": [
+        {"v": 3, "op": "create", "id": "t4", "parent": null, "file": "old.org", "fields": {"title": "古いコピー", "todo": "TODO"}, "ts": "2026-11-28T10:05:00.000Z", "dev": "linux@cccccc", "seq": 1},
+        {"v": 3, "op": "set", "id": "t4", "field": "todo", "value": "DONE", "ts": "2026-11-28T10:06:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "create", "id": "t4", "parent": null, "file": "inbox.org", "fields": {"title": "iPhone で作成", "body": "メモ"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "iphone@bbbbbb", "seq": 1}
+      ],
+      "snapshots": [
+        {"writer": "mac@aaaaaa", "covers": {"linux@cccccc": 1, "mac@aaaaaa": 1}, "lines": [
+          "{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"linux@cccccc\":1,\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:06:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t4\",\"created\":[\"2026-11-28T10:05:00.000Z\",\"linux@cccccc\",1,\"create\"],\"parent\":null,\"file\":\"old.org\",\"placed\":[],\"fields\":{\"title\":[\"古いコピー\"],\"todo\":[\"DONE\",\"2026-11-28T10:06:00.000Z\",\"mac@aaaaaa\",1,\"set\"]}}"
+        ]}
+      ],
+      "logs": [
+        {"v": 3, "op": "create", "id": "t4", "parent": null, "file": "inbox.org", "fields": {"title": "iPhone で作成", "body": "メモ"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "iphone@bbbbbb", "seq": 1}
+      ],
+      "expect": {"t4": {"created": true, "title": "iPhone で作成", "todo": "DONE", "body": "メモ", "file": "inbox.org", "conflicts": []}}
+    },
+    {
+      "name": "範囲の違う 2 つのスナップショットとログを合わせる",
+      "ops": [
+        {"v": 3, "op": "create", "id": "t5", "parent": null, "file": "inbox.org", "fields": {"title": "x", "body": "a"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t5", "field": "title", "value": "M", "ts": "2026-11-28T10:01:00.000Z", "dev": "mac@aaaaaa", "seq": 2},
+        {"v": 3, "op": "set", "id": "t5", "field": "body", "value": "b", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:02:00.000Z", "dev": "iphone@bbbbbb", "seq": 1},
+        {"v": 3, "op": "set", "id": "t5", "field": "body", "value": "c", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:03:00.000Z", "dev": "mac@aaaaaa", "seq": 3},
+        {"v": 3, "op": "set", "id": "t5", "field": "title", "value": "I", "ts": "2026-11-28T10:04:00.000Z", "dev": "iphone@bbbbbb", "seq": 2},
+        {"v": 3, "op": "move", "id": "t5", "parent": "t1", "file": "inbox.org", "ts": "2026-11-28T10:05:00.000Z", "dev": "iphone@bbbbbb", "seq": 3},
+        {"v": 3, "op": "create", "id": "t1", "parent": null, "file": "inbox.org", "fields": {"title": "親"}, "ts": "2026-11-28T10:00:30.000Z", "dev": "iphone@bbbbbb", "seq": 4}
+      ],
+      "snapshots": [
+        {"writer": "mac@aaaaaa", "covers": {"mac@aaaaaa": 3, "iphone@bbbbbb": 1}, "lines": [
+          "{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"iphone@bbbbbb\":1,\"mac@aaaaaa\":3},\"max_ts\":\"2026-11-28T10:03:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t5\",\"created\":[\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"create\"],\"parent\":null,\"file\":\"inbox.org\",\"placed\":[],\"fields\":{\"body\":[\"c\",\"2026-11-28T10:03:00.000Z\",\"mac@aaaaaa\",3,\"set\"],\"title\":[\"M\",\"2026-11-28T10:01:00.000Z\",\"mac@aaaaaa\",2,\"set\"]},\"body_create\":[],\"conflicts\":[[\"b\",\"2026-11-28T10:02:00.000Z\",\"iphone@bbbbbb\",1,\"set\"]]}"
+        ]},
+        {"writer": "linux@cccccc", "covers": {"mac@aaaaaa": 1, "iphone@bbbbbb": 2}, "lines": [
+          "{\"v\":3,\"snapshot\":\"linux@cccccc\",\"covers\":{\"iphone@bbbbbb\":2,\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:04:00.000Z\",\"nodes\":1}",
+          "{\"id\":\"t5\",\"created\":[\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"create\"],\"parent\":null,\"file\":\"inbox.org\",\"placed\":[],\"fields\":{\"body\":[\"b\",\"2026-11-28T10:02:00.000Z\",\"iphone@bbbbbb\",1,\"set\"],\"title\":[\"I\",\"2026-11-28T10:04:00.000Z\",\"iphone@bbbbbb\",2,\"set\"]},\"body_create\":[]}"
+        ]}
+      ],
+      "logs": [
+        {"v": 3, "op": "create", "id": "t5", "parent": null, "file": "inbox.org", "fields": {"title": "x", "body": "a"}, "ts": "2026-11-28T10:00:00.000Z", "dev": "mac@aaaaaa", "seq": 1},
+        {"v": 3, "op": "set", "id": "t5", "field": "title", "value": "M", "ts": "2026-11-28T10:01:00.000Z", "dev": "mac@aaaaaa", "seq": 2},
+        {"v": 3, "op": "set", "id": "t5", "field": "body", "value": "b", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:02:00.000Z", "dev": "iphone@bbbbbb", "seq": 1},
+        {"v": 3, "op": "set", "id": "t5", "field": "body", "value": "c", "base": "mac@aaaaaa:1", "ts": "2026-11-28T10:03:00.000Z", "dev": "mac@aaaaaa", "seq": 3},
+        {"v": 3, "op": "set", "id": "t5", "field": "title", "value": "I", "ts": "2026-11-28T10:04:00.000Z", "dev": "iphone@bbbbbb", "seq": 2},
+        {"v": 3, "op": "move", "id": "t5", "parent": "t1", "file": "inbox.org", "ts": "2026-11-28T10:05:00.000Z", "dev": "iphone@bbbbbb", "seq": 3},
+        {"v": 3, "op": "create", "id": "t1", "parent": null, "file": "inbox.org", "fields": {"title": "親"}, "ts": "2026-11-28T10:00:30.000Z", "dev": "iphone@bbbbbb", "seq": 4}
+      ],
+      "expect": {"t5": {"title": "I", "body": "c", "conflicts": ["b"], "effective_parent": "t1"}, "t1": {"title": "親"}}
+    }
+  ],
+  "invalid": [
+    {"name": "新しい版の形式", "writer": "mac@aaaaaa", "lines": ["{\"v\":4,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:00:00.000Z\",\"nodes\":0}"]},
+    {"name": "見出しの数が合わない（書き込みの途中）", "writer": "mac@aaaaaa", "lines": ["{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:00:00.000Z\",\"nodes\":2}", "{\"id\":\"a\",\"fields\":{}}"]},
+    {"name": "ほかの書き手の名前", "writer": "mac@aaaaaa", "lines": ["{\"v\":3,\"snapshot\":\"linux@cccccc\",\"covers\":{},\"max_ts\":\"\",\"nodes\":0}"]},
+    {"name": "stamp が壊れている", "writer": "mac@aaaaaa", "lines": ["{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:00:00.000Z\",\"nodes\":1}", "{\"id\":\"a\",\"fields\":{\"title\":[\"x\",\"2026-11-28\",\"mac@aaaaaa\",1,\"set\"]}}"]},
+    {"name": "値の型が違う", "writer": "mac@aaaaaa", "lines": ["{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:00:00.000Z\",\"nodes\":1}", "{\"id\":\"a\",\"fields\":{\"tags\":[\"x\",\"2026-11-28T10:00:00.000Z\",\"mac@aaaaaa\",1,\"set\"]}}"]},
+    {"name": "作成の stamp がないのに省略した stamp", "writer": "mac@aaaaaa", "lines": ["{\"v\":3,\"snapshot\":\"mac@aaaaaa\",\"covers\":{\"mac@aaaaaa\":1},\"max_ts\":\"2026-11-28T10:00:00.000Z\",\"nodes\":1}", "{\"id\":\"a\",\"fields\":{\"title\":[\"x\"]}}"]}
+  ]
+}
