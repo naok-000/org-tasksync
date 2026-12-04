@@ -200,6 +200,7 @@ final class CodecTests: XCTestCase {
 }
 
 final class ActionTests: XCTestCase {
+    let keywords = Keywords(active: ["TODO", "NEXT"], done: ["DONE", "CANCELLED"])
     let now = LocalDateTime(string: "2026-11-29 10:00")!
 
     func node(_ id: String = "t", scheduled: String? = nil, deadline: String? = nil) -> TaskNode {
@@ -214,12 +215,12 @@ final class ActionTests: XCTestCase {
 
     func testCompleteRepeatingMovesDatesButKeepsTodo() {
         let n = node(scheduled: "2026-11-27 +1w", deadline: "2026-11-28")
-        let drafts = TaskActions.complete(n, keywords: .default, now: now)
+        let drafts = TaskActions.complete(n, keywords: keywords, now: now)
         XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-04 +1w"))])
     }
 
     func testCompletePlain() {
-        let drafts = TaskActions.complete(node(deadline: "2026-11-28"), keywords: .default, now: now)
+        let drafts = TaskActions.complete(node(deadline: "2026-11-28"), keywords: keywords, now: now)
         XCTAssertEqual(drafts, [.set("t", "todo", .string("DONE"))])
     }
 
@@ -228,7 +229,7 @@ final class ActionTests: XCTestCase {
                        [.set("t", "scheduled", .string("2026-12-01 10:00 +1d"))])
         XCTAssertEqual(TaskActions.postpone(node(deadline: "2026-11-30")),
                        [.set("t", "deadline", .string("2026-12-01"))])
-        XCTAssertEqual(TaskActions.cancel(node(), keywords: .default), [.set("t", "todo", .string("CANCELLED"))])
+        XCTAssertEqual(TaskActions.cancel(node(), keywords: keywords), [.set("t", "todo", .string("CANCELLED"))])
     }
 
     func testSanitize() {

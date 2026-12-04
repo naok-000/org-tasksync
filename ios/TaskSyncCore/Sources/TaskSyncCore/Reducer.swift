@@ -13,8 +13,6 @@ public struct Conflict: Hashable, Sendable {
 /// The merged state of one heading.
 public struct TaskNode: Hashable, Sendable, Identifiable {
     public static let defaultFile = "inbox.org"
-    public static let fieldNames = ["title", "todo", "priority", "tags", "scheduled",
-                                    "deadline", "body", "properties", "archived"]
 
     public let id: String
     public var created = false
@@ -92,18 +90,7 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
                 conflicts.append(Conflict(value: body, stamp: current))
             }
             body = new
-        case "properties":
-            var p: [String: String] = [:]
-            for (k, v) in value.objectValue ?? [:] {
-                switch v {
-                case .string(let s): p[k] = s
-                case .int(let i): p[k] = String(i)
-                case .double(let d): p[k] = String(d)
-                case .bool(let b): p[k] = b ? "t" : "nil"
-                default: break
-                }
-            }
-            properties = p
+        case "properties": properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
         case "archived": archived = value.boolValue ?? false
         default: extra[field] = value
         }
@@ -126,7 +113,9 @@ public struct Keywords: Hashable, Sendable {
         self.doneSet = doneSet ?? Set(done)
     }
 
-    public static let `default` = Keywords(active: ["TODO", "NEXT", "WAIT"], done: ["DONE", "CANCELLED"])
+    /// org's own default, offered until an Emacs has written its keywords: any other
+    /// keyword could be one that Emacs does not know.
+    public static let `default` = Keywords(active: ["TODO"], done: ["DONE"])
 
     public var all: [String] { active + done }
 
