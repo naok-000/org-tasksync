@@ -140,6 +140,16 @@ records nothing and asks; see `org-tasksync-accept-bulk-changes' and
 `org-tasksync-discard-local-changes'.  nil means no limit."
   :type '(choice (const nil) integer))
 
+;; Own log files are compacted once they hold this many lines and
+;; twice as many as after the previous compaction, which keeps them at
+;; most twice the size they need and rewrites each line a bounded number
+;; of times.
+(defcustom org-tasksync-compact-min-lines 1000
+  "Compact this device's log files during a sync once they have this many
+lines (and twice as many as after the previous compaction).  nil never
+compacts automatically; `org-tasksync-compact' still does."
+  :type '(choice (const :tag "Never" nil) integer))
+
 ;;;; Constants and global state
 
 (defconst org-tasksync-format-version 2)
@@ -173,6 +183,10 @@ sequence number is never used twice (protocol §1).")
 (defvar org-tasksync--last-seq 0
   "Largest sequence number this writer used, kept in the state file.
 Own lines that cannot be read any more (another key) still count.")
+
+(defvar org-tasksync--compact-mark 0
+  "Lines in this writer's log files after the last compaction.
+Kept in the state file.")
 
 (defvar org-tasksync--bulk-decision nil
   "`accept' or `discard' for the next sync after a bulk change was held.")
@@ -270,6 +284,10 @@ Own lines that cannot be read any more (another key) still count.")
 (defun org-tasksync--op-key (op)
   "Identity of OP: \"DEV:SEQ\".  Also the form of `base' (protocol §5.3)."
   (format "%s:%d" (org-tasksync-op-dev op) (org-tasksync-op-seq op)))
+
+(defun org-tasksync--stub-p (op)
+  "Non-nil if OP is a body edit whose text compaction removed (protocol §9.2)."
+  (eq (org-tasksync-op-value op) :stub))
 
 (defun org-tasksync--op< (a b)
   "Non-nil if operation A comes before B (protocol §5)."
@@ -385,8 +403,10 @@ values of the right types (protocol §2)."
          (or (not (funcall has 'file)) (eq file :null) (org-tasksync-valid-file-p file))
          (pcase (funcall get 'op)
            ("set" (and (stringp field)
-                       (org-tasksync--valid-value-p
-                        field (if (funcall has 'value) (funcall get 'value) :null))))
+                       (if (funcall has 'value)
+                           (org-tasksync--valid-value-p field (funcall get 'value))
+                         ;; A body without value is a stub (protocol §9.2).
+                         (or (equal field "body") (org-tasksync--valid-value-p field :null)))))
            ("create" (and (listp fields)
                           (cl-every (lambda (p) (org-tasksync--valid-value-p
                                                  (symbol-name (car p)) (cdr p)))
@@ -404,7 +424,9 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
        :op (funcall get 'op)
        :id (funcall get 'id)
        :field field
-       :value (and field (org-tasksync--normalize field (cdr (assq 'value obj))))
+       :value (cond ((null field) nil)
+                    ((and (equal field "body") (not (assq 'value obj))) :stub)
+                    (t (org-tasksync--normalize field (cdr (assq 'value obj)))))
        :base (funcall get 'base)
        :parent (funcall get 'parent)
        :file (funcall get 'file)
@@ -434,7 +456,8 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
            ("set"
             (let ((f (org-tasksync-op-field op)))
               `((field . ,f)
-                (value . ,(org-tasksync--value-to-json f (org-tasksync-op-value op)))
+                ,@(unless (org-tasksync--stub-p op)
+                    `((value . ,(org-tasksync--value-to-json f (org-tasksync-op-value op)))))
                 ,@(when (equal f "body")
                     `((base . ,(or (org-tasksync-op-base op) :null)))))))
            ("move"
@@ -604,6 +627,8 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
   "What was parsed of one log file."
   (offset 0) (digest nil :documentation "SHA-1 of the first OFFSET bytes")
   key ops
+  (lines 0 :documentation "non-empty lines in the first OFFSET bytes")
+  (holes nil :documentation "indexes of those lines that gave no op, newest first")
   (undecryptable 0) (unsupported 0) (invalid 0))
 
 (defun org-tasksync--parse-line (line writer key log)
@@ -620,8 +645,8 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
 
 (defun org-tasksync--read-log-file (file writer key)
   "Return the `org-tasksync--log' of FILE, parsing only what was appended.
-Logs are append-only, but if the part already parsed changed after all,
-the file is parsed again from the start."
+When the part already parsed changed, because the writer compacted the
+file (protocol §9), the file is parsed again from the start."
   (with-temp-buffer
     (set-buffer-multibyte nil)
     (insert-file-contents-literally file)
@@ -645,8 +670,11 @@ the file is parsed again from the start."
           (dolist (line (split-string text "\n" t))
             (let ((line (string-trim-right line "\r")))
               (unless (string-empty-p line)
-                (when-let* ((op (org-tasksync--parse-line line writer key log)))
-                  (push op new)))))
+                (let ((op (org-tasksync--parse-line line writer key log)))
+                  (if op
+                      (push op new)
+                    (push (org-tasksync--log-lines log) (org-tasksync--log-holes log))))
+                (cl-incf (org-tasksync--log-lines log)))))
           (setf (org-tasksync--log-ops log) (nconc (org-tasksync--log-ops log) (nreverse new))
                 (org-tasksync--log-offset log) (1- end)
                 (org-tasksync--log-digest log) (secure-hash 'sha1 (current-buffer) 1 end))))
@@ -695,6 +723,7 @@ the SIZE-BEFORE bytes before them were all parsed already."
     (when (and log (equal (org-tasksync--log-key log) key)
                (eql (org-tasksync--log-offset log) (or size-before 0)))
       (setf (org-tasksync--log-ops log) (append (org-tasksync--log-ops log) ops)
+            (org-tasksync--log-lines log) (+ (org-tasksync--log-lines log) (length ops))
             (org-tasksync--log-offset log) (org-tasksync--file-size file)
             (org-tasksync--log-digest log) (with-temp-buffer
                                              (set-buffer-multibyte nil)
@@ -755,28 +784,36 @@ With FILL-ONLY, only set it when no operation has set it yet."
   (let ((values (org-tasksync-node-values node))
         (stamps (org-tasksync-node-stamps node)))
     (unless (and fill-only (gethash field stamps))
-      (when (equal field "body")
-        (let ((cur (gethash field values))
-              (cur-op (gethash field stamps)))
-          (when (and cur-op
-                     (stringp cur) (not (string-empty-p cur))
-                     (not (equal cur value))
-                     (not (equal (org-tasksync-op-base op) (org-tasksync--op-key cur-op))))
-            (setf (org-tasksync-node-conflicts node)
-                  (append (org-tasksync-node-conflicts node)
-                          (list (list :value cur :key (org-tasksync--op-key cur-op)
-                                      :dev (org-tasksync-op-dev cur-op)
-                                      :ts (org-tasksync-op-ts cur-op))))))))
-      (puthash field value values)
+      (when (and (equal field "body")
+                 (org-tasksync--displaces-p (gethash field values) (gethash field stamps) op))
+        (let ((cur-op (gethash field stamps)))
+          (setf (org-tasksync-node-conflicts node)
+                (append (org-tasksync-node-conflicts node)
+                        (list (list :value (gethash field values)
+                                    :key (org-tasksync--op-key cur-op)
+                                    :dev (org-tasksync-op-dev cur-op)
+                                    :ts (org-tasksync-op-ts cur-op)))))))
+      ;; A stub keeps the text it does not know; a later edit always follows it.
+      (unless (eq value :stub) (puthash field value values))
       (puthash field op stamps))))
 
-(defun org-tasksync-reduce (ops)
-  "Merge OPS (from all devices, any order, duplicates allowed) into a state."
+(defun org-tasksync--displaces-p (cur cur-op op)
+  "Non-nil if body edit OP moves the body CUR, set by CUR-OP, to the conflicts.
+The text of a stub is unknown: it is never moved, and as a new value it
+counts as different from CUR (protocol §5.3, §9.2)."
+  (and cur-op
+       (not (org-tasksync--stub-p cur-op))
+       (stringp cur) (not (string-empty-p cur))
+       (or (org-tasksync--stub-p op) (not (equal cur (org-tasksync-op-value op))))
+       (not (equal (org-tasksync-op-base op) (org-tasksync--op-key cur-op)))))
+
+(defun org-tasksync--unique-ops (ops state)
+  "OPS without repeated copies, in merge order (protocol §5).
+Identical copies count once; different ops under one key are a writer's
+bug, and both are dropped so that every device agrees.  They are counted
+in STATE."
   (let ((seen (make-hash-table :test 'equal))
-        (state (org-tasksync-state--make))
         (unique nil))
-    ;; Identical copies count once; different ops under one key are a
-    ;; writer's bug, and both are dropped so that every device agrees.
     (dolist (op ops)
       (let* ((k (org-tasksync--op-key op))
              (prev (gethash k seen 'none)))
@@ -786,31 +823,40 @@ With FILL-ONLY, only set it when no operation has set it yet."
     (maphash (lambda (_k op)
                (if op (push op unique) (cl-incf (org-tasksync-state-conflicting state))))
              seen)
-    (dolist (op (sort unique #'org-tasksync--op<))
-      (let* ((id (org-tasksync-op-id op))
-             (nodes (org-tasksync-state-nodes state))
-             (node (or (gethash id nodes)
-                       (puthash id (org-tasksync-node--make :id id) nodes))))
-        (setf (org-tasksync-state-max-ts state) (org-tasksync-op-ts op))
-        (pcase (org-tasksync-op-op op)
-          ("create"
-           ;; A later create only fills fields still unset (protocol §5): a
-           ;; device that started from an old copy of the org files must not
-           ;; override newer values with it.
-           (let ((again (org-tasksync-node-created node)))
-             (unless again
-               (setf (org-tasksync-node-created-op node) op
-                     (org-tasksync-node-created node) t
-                     (org-tasksync-node-parent node) (org-tasksync-op-parent op)
-                     (org-tasksync-node-file node) (org-tasksync-op-file op)))
-             (dolist (f (org-tasksync-op-fields op))
-               (org-tasksync--set-field node (car f) (cdr f) op again))))
-          ("set"
-           (org-tasksync--set-field node (org-tasksync-op-field op)
-                                    (org-tasksync-op-value op) op))
-          ("move"
-           (setf (org-tasksync-node-parent node) (org-tasksync-op-parent op)
-                 (org-tasksync-node-file node) (org-tasksync-op-file op))))))
+    (sort unique #'org-tasksync--op<)))
+
+(defun org-tasksync--apply-op (state op)
+  "Apply OP, the next op in merge order, to STATE."
+  (let* ((id (org-tasksync-op-id op))
+         (nodes (org-tasksync-state-nodes state))
+         (node (or (gethash id nodes)
+                   (puthash id (org-tasksync-node--make :id id) nodes))))
+    (setf (org-tasksync-state-max-ts state) (org-tasksync-op-ts op))
+    (pcase (org-tasksync-op-op op)
+      ("create"
+       ;; A later create only fills fields still unset (protocol §5): a
+       ;; device that started from an old copy of the org files must not
+       ;; override newer values with it.
+       (let ((again (org-tasksync-node-created node)))
+         (unless again
+           (setf (org-tasksync-node-created-op node) op
+                 (org-tasksync-node-created node) t
+                 (org-tasksync-node-parent node) (org-tasksync-op-parent op)
+                 (org-tasksync-node-file node) (org-tasksync-op-file op)))
+         (dolist (f (org-tasksync-op-fields op))
+           (org-tasksync--set-field node (car f) (cdr f) op again))))
+      ("set"
+       (org-tasksync--set-field node (org-tasksync-op-field op)
+                                (org-tasksync-op-value op) op))
+      ("move"
+       (setf (org-tasksync-node-parent node) (org-tasksync-op-parent op)
+             (org-tasksync-node-file node) (org-tasksync-op-file op))))))
+
+(defun org-tasksync-reduce (ops)
+  "Merge OPS (from all devices, any order, duplicates allowed) into a state."
+  (let ((state (org-tasksync-state--make)))
+    (dolist (op (org-tasksync--unique-ops ops state))
+      (org-tasksync--apply-op state op))
     state))
 
 (defun org-tasksync--body-key (node)
@@ -1425,10 +1471,12 @@ belong to the current log directory, org directory and device name."
              (string-prefix-p (concat (org-tasksync--device-name) "@") (plist-get data :writer)))
         (setq org-tasksync--bases (plist-get data :entries)
               org-tasksync--writer-id (plist-get data :writer)
-              org-tasksync--last-seq (or (plist-get data :seq) 0))
+              org-tasksync--last-seq (or (plist-get data :seq) 0)
+              org-tasksync--compact-mark (or (plist-get data :compacted) 0))
       (setq org-tasksync--bases (make-hash-table :test 'equal)
             org-tasksync--writer-id (org-tasksync--new-writer)
-            org-tasksync--last-seq 0))))
+            org-tasksync--last-seq 0
+            org-tasksync--compact-mark 0))))
 
 (defun org-tasksync--save-bases ()
   (let ((print-length nil) (print-level nil) (print-circle nil)
@@ -1441,6 +1489,7 @@ belong to the current log directory, org directory and device name."
                    :org-directory (org-tasksync--org-dir)
                    :writer org-tasksync--writer-id
                    :seq org-tasksync--last-seq
+                   :compacted org-tasksync--compact-mark
                    :entries org-tasksync--bases)
              (current-buffer)))))
 
@@ -2049,7 +2098,8 @@ Return the number of local changes recorded."
         (org-tasksync--apply run))
       (org-tasksync--save-touched run)
       (org-tasksync--save-bases)
-      (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas)))
+      (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas))
+      (org-tasksync--maybe-compact))
     (setq org-tasksync--bulk-decision nil)
     (setq org-tasksync--last-sync (current-time)
           org-tasksync--last-error nil
@@ -2142,6 +2192,159 @@ Bodies that differ are kept in CONFLICT drawers."
                  (and (plist-get r :future)
                       "時計が 1 日以上先に進んだ端末の操作があります")))
      "、")))
+
+;;;; Compaction (protocol §9)
+
+(defun org-tasksync--stub-of (op)
+  "OP, a body edit, without its text."
+  (org-tasksync-op--make :op "set" :id (org-tasksync-op-id op) :field "body" :value :stub
+                         :base (org-tasksync-op-base op) :ts (org-tasksync-op-ts op)
+                         :dev (org-tasksync-op-dev op) :seq (org-tasksync-op-seq op)))
+
+(defun org-tasksync--compaction-plan (ops writer)
+  "Hash table key -> `drop' or `stub' for the ops of WRITER that compaction
+rewrites, given all known OPS.  Protocol §9 says why each case is safe."
+  (let* ((state (org-tasksync-state--make))
+         (unique (org-tasksync--unique-ops ops state))
+         ;; (ID . FIELD) -> its last set, (ID) -> its last move.
+         (latest (make-hash-table :test 'equal))
+         (text-matters (make-hash-table :test 'equal))
+         (last-seq (or (cl-loop for op in ops
+                                when (equal (org-tasksync-op-dev op) writer)
+                                maximize (org-tasksync-op-seq op))
+                       0))
+         (plan (make-hash-table :test 'equal)))
+    (dolist (op unique)
+      (pcase (org-tasksync-op-op op)
+        ("set" (puthash (cons (org-tasksync-op-id op) (org-tasksync-op-field op)) op latest))
+        ("move" (puthash (list (org-tasksync-op-id op)) op latest)))
+      (when (and (equal (org-tasksync-op-dev op) writer)
+                 (equal (org-tasksync-op-op op) "set")
+                 (equal (org-tasksync-op-field op) "body"))
+        (when-let* ((node (org-tasksync--node state (org-tasksync-op-id op))))
+          (let ((cur (gethash "body" (org-tasksync-node-values node)))
+                (cur-op (gethash "body" (org-tasksync-node-stamps node))))
+            (unless (eq (org-tasksync--displaces-p cur cur-op op)
+                        (org-tasksync--displaces-p cur cur-op (org-tasksync--stub-of op)))
+              (puthash (org-tasksync--op-key op) t text-matters)))))
+      (org-tasksync--apply-op state op))
+    (dolist (op unique)
+      (when (and (equal (org-tasksync-op-dev op) writer)
+                 ;; Writers number their next op after their last one.
+                 (< (org-tasksync-op-seq op) last-seq))
+        (let ((id (org-tasksync-op-id op))
+              (field (org-tasksync-op-field op))
+              (key (org-tasksync--op-key op)))
+          (pcase (org-tasksync-op-op op)
+            ("move"
+             (unless (eq op (gethash (list id) latest)) (puthash key 'drop plan)))
+            ("set"
+             (if (not (equal field "body"))
+                 (unless (eq op (gethash (cons id field) latest)) (puthash key 'drop plan))
+               (let ((node (org-tasksync--node state id)))
+                 (unless (or (org-tasksync--stub-p op)
+                             (eq op (gethash "body" (org-tasksync-node-stamps node)))
+                             (gethash key text-matters)
+                             (cl-find key (org-tasksync-node-conflicts node)
+                                      :key (lambda (c) (plist-get c :key)) :test #'equal))
+                   (puthash key 'stub plan)))))))))
+    plan))
+
+(defun org-tasksync--rewrite-log (file log plan key)
+  "Rewrite FILE, parsed as LOG, without the ops PLAN drops and with the
+ones it stubs as stubs.  Update LOG to match.  Return non-nil if FILE changed."
+  (let* ((raw (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally file)
+                (buffer-string)))
+         (offset (org-tasksync--log-offset log))
+         (holes (org-tasksync--log-holes log))
+         (ops (org-tasksync--log-ops log))
+         (index 0) (n 0) (changed nil)
+         out new-ops new-holes)
+    (dolist (line (split-string (substring raw 0 offset) "\n" t))
+      (let ((line (string-trim-right line "\r")))
+        (unless (string-empty-p line)
+          (if (memq index holes)
+              (progn (push line out) (push n new-holes) (cl-incf n))
+            (let ((op (pop ops)))
+              (pcase (gethash (org-tasksync--op-key op) plan)
+                ('drop (setq changed t))
+                ('stub
+                 (setq changed t)
+                 (let* ((stub (org-tasksync--stub-of op))
+                        (text (org-tasksync--encode-line (org-tasksync--op-to-json stub) key)))
+                   (push (if (multibyte-string-p text) (encode-coding-string text 'utf-8 t) text) out)
+                   (push stub new-ops)
+                   (cl-incf n)))
+                (_ (push line out) (push op new-ops) (cl-incf n)))))
+          (cl-incf index))))
+    ;; Lines and ops must have matched one to one, or the log is stale.
+    (when (and changed (null ops) (= index (org-tasksync--log-lines log)))
+      (let ((content (mapconcat (lambda (l) (concat l "\n")) (nreverse out) ""))
+            (tmp (concat file ".tmp")))
+        ;; Readers skip FILE.tmp (it does not end in .jsonl); the rename
+        ;; replaces FILE in one step, so a crash leaves the old or new file.
+        (let ((coding-system-for-write 'no-conversion)
+              (write-region-inhibit-fsync nil))
+          (write-region (concat content (substring raw offset)) nil tmp nil 'silent))
+        (rename-file tmp file t)
+        (setf (org-tasksync--log-ops log) (nreverse new-ops)
+              (org-tasksync--log-offset log) (length content)
+              (org-tasksync--log-digest log) (secure-hash 'sha1 content)
+              (org-tasksync--log-lines log) n
+              (org-tasksync--log-holes log) new-holes)
+        t))))
+
+(defun org-tasksync--own-logs ()
+  "List of (FILE . LOG) for this writer's log files, read up to date."
+  (let ((writer (org-tasksync--writer))
+        (key (org-tasksync--key)))
+    (cl-loop for (file . w) in (org-tasksync--log-files)
+             when (equal w writer)
+             collect (cons file (org-tasksync--read-log-file file w key)))))
+
+(defun org-tasksync--compact ()
+  "Compact this writer's log files.  Return (OPS BYTES-BEFORE BYTES-AFTER),
+OPS being the number of ops dropped or stubbed."
+  (let* ((key (org-tasksync--key))
+         (ops (org-tasksync--read-all-ops))
+         (plan (org-tasksync--compaction-plan ops (org-tasksync--writer)))
+         (before 0) (after 0))
+    (pcase-dolist (`(,file . ,log) (org-tasksync--own-logs))
+      (cl-incf before (org-tasksync--file-size file))
+      (when (> (hash-table-count plan) 0)
+        (org-tasksync--rewrite-log file log plan key))
+      (cl-incf after (org-tasksync--file-size file)))
+    (setq org-tasksync--compact-mark
+          (cl-loop for (_ . log) in (org-tasksync--own-logs) sum (org-tasksync--log-lines log)))
+    (org-tasksync--save-bases)
+    (list (hash-table-count plan) before after)))
+
+(defun org-tasksync--maybe-compact ()
+  "Compact this writer's log files when `org-tasksync-compact-min-lines' says so."
+  (when (and org-tasksync-compact-min-lines
+             ;; A pull --rebase may be rewriting the files.
+             (not (process-live-p org-tasksync--git-process)))
+    (let ((lines (cl-loop for (_ . log) in (org-tasksync--own-logs)
+                          sum (org-tasksync--log-lines log))))
+      (when (and (>= lines org-tasksync-compact-min-lines)
+                 (>= lines (* 2 org-tasksync--compact-mark)))
+        (org-tasksync--compact)))))
+
+(defun org-tasksync-compact ()
+  "Rewrite this device's log files without the operations that no longer
+change the merged state (protocol §9).  The next sync sends them."
+  (interactive)
+  (unless org-tasksync-directory
+    (user-error "Set `org-tasksync-directory' first"))
+  (when (process-live-p org-tasksync--git-process)
+    (user-error "org-tasksync: git の実行中です。終わってからもう一度実行してください"))
+  (unless org-tasksync--bases (org-tasksync--load-bases))
+  (pcase-let ((`(,n ,before ,after) (org-tasksync--compact)))
+    (message "org-tasksync: 操作 %d 件を除き、ログを %d KiB から %d KiB にしました"
+             n (/ before 1024) (/ after 1024))
+    n))
 
 ;;;; Git transport
 
