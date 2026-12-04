@@ -181,21 +181,23 @@ BENCH log total                                 3381.16 KiB
 `git diff --stat review/findings`の要約：
 
 ```
+ docs/decisions/exp-scope-tasks.md                  | 223 +++++++++++++++
  docs/protocol.md                                   |  17 +-
  docs/setup.md                                      |   6 +-
- emacs/org-tasksync.el                              | 280 +++++++++++++++------
- emacs/test/org-tasksync-fuzz.el                    |  97 ++++---
+ emacs/org-tasksync.el                              | 301 +++++++++++++++------
+ emacs/test/org-tasksync-fuzz.el                    | 107 +++++---
  emacs/test/org-tasksync-interop.el                 |   2 +-
  emacs/test/org-tasksync-scope-measure.el           |  77 ++++++
- emacs/test/org-tasksync-test.el                    | 222 +++++++++++++++-
+ emacs/test/org-tasksync-test.el                    | 247 ++++++++++++++++-
  ios/App/Views/TaskDetailView.swift                 |  63 +++--
- .../Sources/TaskSyncCore/Reducer.swift             |  29 ++-
+ .../Sources/TaskSyncCore/Reducer.swift             |  29 +-
  .../Tests/TaskSyncCoreTests/ActionTests.swift      |   3 +-
- .../Tests/TaskSyncCoreTests/ReducerTests.swift     |  14 ++
- testdata/reduce.json                               |  15 ++
+ .../Tests/TaskSyncCoreTests/ReducerTests.swift     |  14 +
+ testdata/reduce.json                               |  15 +
+ 13 files changed, 947 insertions(+), 157 deletions(-)
 ```
 
-`emacs/org-tasksync.el`は201行増えて79行減った。増えた行の多くはdocstringと、見出しを順にたどって祖先に印を付けるマクロである。
+`emacs/org-tasksync.el`は219行増えて82行減った。増えた行の多くはdocstringと、見出しを順にたどって祖先に印を付けるマクロである。
 
 増えた概念：
 
@@ -206,6 +208,7 @@ BENCH log total                                 3381.16 KiB
 保守の負担：
 
 - フィールドを比べる所、書く所、キャッシュに記録する所のすべてが、同期するフィールドを`org-tasksync--synced-fields`で決める必要がある。新しく比べる処理を足すときに、これを忘れると、まとめ見出しの手元の本文を空の値で上書きする。
+- 範囲を出た見出しを書き込みの対象に残す規則が3つある。手元の変更を探した見出し、キャッシュがキーワード付きで記録している見出し、書き込めないときに手元のとおり記録する範囲の外の見出しである。どれもrandomized testの失敗から足したもので、範囲の出入りの扱いが最も壊れやすい所である。
 - randomized testの判定が複雑になった。範囲の外を比べない分、範囲の出入りでの誤りは、`:ID:`の検査と、同期が静かになるかの検査でしか見つからない。
 
 ## 未解決の点
