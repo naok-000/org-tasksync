@@ -66,6 +66,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | `org-tasksync-encryption-key` | `nil` | 暗号化の鍵（Base64）を直接書く場合 |
 | `org-tasksync-interval` | `300` | 自動同期の間隔（秒） |
 | `org-tasksync-save-buffers` | `t` | 同期の前に、同期する org バッファの未保存の変更を保存する。org-agenda で状態を変えただけで保存していない変更も送られる。タイマーによる同期では、選択中のウィンドウのバッファは保存しない |
+| `org-tasksync-compact-threshold` | `5000` | スナップショットに含まれていない操作がこれだけたまったら、同期の後にログを圧縮する。`nil` なら圧縮は `M-x org-tasksync-compact` のときだけ |
 | `org-tasksync-bulk-limit` | `30` | 1 回の同期で、これより多くの見出しの変更があれば、記録せずに止めて確認する |
 
 コマンド：
@@ -75,6 +76,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 - `M-x org-tasksync-generate-key`：暗号化の鍵を作ってキルリングにコピー
 - `M-x org-tasksync-accept-bulk-changes`：多数の変更で止まった同期を、そのまま記録して続ける
 - `M-x org-tasksync-discard-local-changes`：多数の変更で止まった同期で、手元の変更を捨て、ログの内容で org ファイルを書き直す。本文が違っていた見出しには、手元の本文が `:CONFLICT:` ドロワーとして残る
+- `M-x org-tasksync-compact`：今すぐログを圧縮する。全体の状態をスナップショットとして書き、それに含まれるこの端末のログのファイルを消す
 
 ### 2.3 最初の同期で起きること
 
@@ -94,6 +96,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 - 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。org ファイルを丸ごと消した場合も、中の見出しがアーカイブされます。ただし、一度に半分以上のファイルが見つからないときは、設定の誤りとみなしてアーカイブせず、ログから作り直します。
 - 見出しをコピーして貼ると `:ID:` も複製されます。同期のときに、元の見出しを残して、コピーの側に新しい ID を振ります。
 - iPhone で、この Emacs が知らない TODO キーワードを付けることはありません。iPhone は、すべての Emacs が知っているキーワードだけを選択肢に出します。
+- ログは、操作がたまると自動で圧縮されます。Emacs が全体の状態を `log/<端末>.snapshot.jsonl` に書き、各端末は、それに含まれる自分のログのファイルを次の同期で消します。iPhone も自分のファイルを消します。スナップショットのファイルは手で消さないでください。消すと、それに含まれていた操作が失われます。
 
 ## 3. iPhone アプリ
 
@@ -141,10 +144,11 @@ GitHub の Settings → Developer settings → Fine-grained personal access toke
 
 ## 4. Syncthing で運ぶ場合（任意）
 
-Mac と Linux の間を Syncthing で運ぶ場合は、`org-tasksync-directory` を Syncthing の共有フォルダにし、`org-tasksync-transport` を `nil` にします。iPhone も使う場合は、どれか 1 台の Emacs だけが `git` で GitHub と同期し、残りの端末はその共有フォルダを Syncthing で受け取る、という構成にできます。ただし、すべての端末を Git に統一する方が単純です。
+Mac と Linux の間を Syncthing で運ぶ場合は、`org-tasksync-directory` を Syncthing の共有フォルダにし、`org-tasksync-transport` を `nil` にします。Syncthing はファイルを届ける順番を守らないので、圧縮の直後に、消されたログのファイルがスナップショットより先に届き、少しの間その分の変更が見えなくなることがあります。スナップショットが届けば元に戻ります。iPhone も使う場合は、どれか 1 台の Emacs だけが `git` で GitHub と同期し、残りの端末はその共有フォルダを Syncthing で受け取る、という構成にできます。ただし、すべての端末を Git に統一する方が単純です。
 
 ## 5. 困ったとき
 
 - `M-x org-tasksync-status` で、各端末の最後の操作、最後の同期の結果、最後のエラーを確認できます。Git のエラーは `*org-tasksync-git*` バッファにも残ります。
-- 「復号できない行」と出る場合は、暗号化の鍵が端末間で一致していません。「対応していない形式の行」と出る場合は、新しい版の端末があります。古い方の端末を更新してください。
+- 「復号できない行」と出る場合は、暗号化の鍵が端末間で一致していません。「対応していない形式の行」と出る場合は、新しい版の端末があります。古い方の端末を更新してください。どちらの行があっても、ログの圧縮は行いません。
+- 「スナップショット … を使えないため同期を止めました」と出る場合は、理由に応じて、鍵を確認するか、この端末を更新してください。このときは同期を進めません。
 - Emacs の状態キャッシュは `~/.emacs.d/org-tasksync-state.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。

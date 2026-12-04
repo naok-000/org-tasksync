@@ -107,15 +107,24 @@ final class SnapshotTests: XCTestCase {
 
     /// Everything a state says, for comparing two ways of merging the same ops.
     static func summary(_ s: TaskState) -> [String] {
-        s.nodes.values.sorted { $0.id < $1.id }.map { n in
-            let fields = n.stamps.keys.sorted().map { "\($0)=\(n.json($0)) by \(n.stamps[$0]!.key)/\(n.stamps[$0]!.op)" }
-            return [n.id, "\(n.created)", n.createdStamp?.key ?? "-", n.parent ?? "-", n.file ?? "-",
-                    n.placeStamp.map { "\($0.key)/\($0.op)" } ?? "-", fields.joined(separator: ","),
-                    n.bodyCreate?.key ?? "-", n.candidates.map(\.stamp.key).sorted().joined(separator: ","),
-                    n.conflicts.map { "\($0.value)@\($0.stamp.key)" }.joined(separator: ","),
-                    s.effectiveParent(of: n.id) ?? "-", s.effectiveFile(of: n.id), "\(s.isEffectivelyArchived(n.id))",
-            ].joined(separator: " | ")
-        } + [s.maxTs ?? "-"]
+        var rows: [String] = []
+        for n in s.nodes.values.sorted(by: { $0.id < $1.id }) {
+            var row: [String] = [n.id, "\(n.created)", n.createdStamp?.key ?? "-", n.parent ?? "-", n.file ?? "-"]
+            row.append(n.placeStamp.map { "\($0.key)/\($0.op)" } ?? "-")
+            for f in n.stamps.keys.sorted() {
+                let st = n.stamps[f]!
+                row.append("\(f)=\(n.json(f)) by \(st.key)/\(st.op)")
+            }
+            row.append(n.bodyCreate?.key ?? "-")
+            row.append(n.candidates.map(\.stamp.key).sorted().joined(separator: ","))
+            row.append(n.conflicts.map { "\($0.value)@\($0.stamp.key)" }.joined(separator: ","))
+            row.append(s.effectiveParent(of: n.id) ?? "-")
+            row.append(s.effectiveFile(of: n.id))
+            row.append("\(s.isEffectivelyArchived(n.id))")
+            rows.append(row.joined(separator: " | "))
+        }
+        rows.append(s.maxTs ?? "-")
+        return rows
     }
 
     func testRandomSnapshotMergeEqualsReplay() throws {
