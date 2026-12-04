@@ -3,86 +3,133 @@
     {
       "name": "フィールドごとに新しい方が勝つ",
       "ops": [
-        {"v":1,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"元のタイトル","todo":"TODO","tags":["a"]},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t1","field":"title","value":"iPhone のタイトル","ts":"2026-11-28T10:03:00.000Z","dev":"iphone","seq":1},
-        {"v":1,"op":"set","id":"t1","field":"title","value":"Linux のタイトル","ts":"2026-11-28T10:02:00.000Z","dev":"linux","seq":1},
-        {"v":1,"op":"set","id":"t1","field":"todo","value":"DONE","ts":"2026-11-28T10:01:00.000Z","dev":"linux","seq":2}
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"inbox.org","fields":{"title":"元のタイトル","todo":"TODO","tags":["a"]},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"iPhone のタイトル","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"title","value":"Linux のタイトル","ts":"2026-11-28T10:02:00.000Z","dev":"linux@cccccc","seq":1},
+        {"v":2,"op":"set","id":"t1","field":"todo","value":"DONE","ts":"2026-11-28T10:01:00.000Z","dev":"linux@cccccc","seq":2}
       ],
       "expect": {"t1": {"created": true, "file": "inbox.org", "parent": null, "title": "iPhone のタイトル", "todo": "DONE", "tags": ["a"], "archived": false}}
     },
     {
       "name": "順番と重複に依存しない",
       "ops": [
-        {"v":1,"op":"set","id":"t1","field":"deadline","value":"2026-12-05","ts":"2026-11-28T10:01:00.000Z","dev":"iphone","seq":2},
-        {"v":1,"op":"set","id":"t1","field":"deadline","value":"2026-12-05","ts":"2026-11-28T10:01:00.000Z","dev":"iphone","seq":2},
-        {"v":1,"op":"set","id":"t1","field":"deadline","value":null,"ts":"2026-11-28T10:00:30.000Z","dev":"mac","seq":7},
-        {"v":1,"op":"create","id":"t1","parent":null,"file":"work.org","fields":{"title":"資料","todo":"TODO"},"ts":"2026-11-28T10:00:00.000Z","dev":"iphone","seq":1}
+        {"v":2,"op":"set","id":"t1","field":"deadline","value":"2026-12-05","ts":"2026-11-28T10:01:00.000Z","dev":"iphone@bbbbbb","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"deadline","value":"2026-12-05","ts":"2026-11-28T10:01:00.000Z","dev":"iphone@bbbbbb","seq":2},
+        {"v":2,"op":"set","id":"t1","field":"deadline","value":null,"ts":"2026-11-28T10:00:30.000Z","dev":"mac@aaaaaa","seq":7},
+        {"v":2,"op":"create","id":"t1","parent":null,"file":"work.org","fields":{"title":"資料","todo":"TODO"},"ts":"2026-11-28T10:00:00.000Z","dev":"iphone@bbbbbb","seq":1}
       ],
       "expect": {"t1": {"created": true, "title": "資料", "deadline": "2026-12-05", "scheduled": null}}
     },
     {
       "name": "作成より前に届いた変更も残る",
       "ops": [
-        {"v":1,"op":"set","id":"t2","field":"priority","value":"A","ts":"2026-11-28T11:00:00.000Z","dev":"linux","seq":1}
+        {"v":2,"op":"set","id":"t2","field":"priority","value":"A","ts":"2026-11-28T11:00:00.000Z","dev":"linux@cccccc","seq":1}
       ],
       "expect": {"t2": {"created": false, "priority": "A"}}
     },
     {
       "name": "同じ時刻なら端末名で決める",
       "ops": [
-        {"v":1,"op":"create","id":"t3","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t3","field":"title","value":"from-mac","ts":"2026-11-28T10:05:00.000Z","dev":"mac","seq":2},
-        {"v":1,"op":"set","id":"t3","field":"title","value":"from-linux","ts":"2026-11-28T10:05:00.000Z","dev":"linux","seq":1}
+        {"v":2,"op":"create","id":"t3","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t3","field":"title","value":"from-mac","ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t3","field":"title","value":"from-linux","ts":"2026-11-28T10:05:00.000Z","dev":"linux@cccccc","seq":1}
       ],
       "expect": {"t3": {"title": "from-mac"}}
     },
     {
-      "name": "ミリ秒のない時刻も正しく並ぶ",
+      "name": "時刻は端末名より先に比べる",
       "ops": [
-        {"v":1,"op":"create","id":"t4","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-11-28T10:00:00Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t4","field":"title","value":"later","ts":"2026-11-28T10:00:00.500Z","dev":"aaa","seq":1},
-        {"v":1,"op":"set","id":"t4","field":"title","value":"earlier","ts":"2026-11-28T10:00:00Z","dev":"zzz","seq":1}
+        {"v":2,"op":"create","id":"t4","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t4","field":"title","value":"later","ts":"2026-11-28T10:00:00.500Z","dev":"aaa@dddddd","seq":1},
+        {"v":2,"op":"set","id":"t4","field":"title","value":"earlier","ts":"2026-11-28T10:00:00.000Z","dev":"zzz@eeeeee","seq":1}
       ],
       "expect": {"t4": {"title": "later"}}
     },
     {
       "name": "本文の同時編集は負けた方を退避する",
       "ops": [
-        {"v":1,"op":"create","id":"t5","parent":null,"file":"inbox.org","fields":{"title":"x","body":"最初の本文"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t5","field":"body","value":"Mac で編集","base":"2026-11-28T10:00:00.000Z|mac|1","ts":"2026-11-28T10:10:00.000Z","dev":"mac","seq":2},
-        {"v":1,"op":"set","id":"t5","field":"body","value":"iPhone で編集","base":"2026-11-28T10:00:00.000Z|mac|1","ts":"2026-11-28T10:11:00.000Z","dev":"iphone","seq":1}
+        {"v":2,"op":"create","id":"t5","parent":null,"file":"inbox.org","fields":{"title":"x","body":"最初の本文"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t5","field":"body","value":"Mac で編集","base":"mac@aaaaaa:1","ts":"2026-11-28T10:10:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t5","field":"body","value":"iPhone で編集","base":"mac@aaaaaa:1","ts":"2026-11-28T10:11:00.000Z","dev":"iphone@bbbbbb","seq":1}
       ],
       "expect": {"t5": {"body": "iPhone で編集", "conflicts": ["Mac で編集"]}}
     },
     {
       "name": "見てから編集した本文は競合にならない",
       "ops": [
-        {"v":1,"op":"create","id":"t6","parent":null,"file":"inbox.org","fields":{"title":"x","body":"最初の本文"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t6","field":"body","value":"Mac で編集","base":"2026-11-28T10:00:00.000Z|mac|1","ts":"2026-11-28T10:10:00.000Z","dev":"mac","seq":2},
-        {"v":1,"op":"set","id":"t6","field":"body","value":"iPhone で編集","base":"2026-11-28T10:10:00.000Z|mac|2","ts":"2026-11-28T10:11:00.000Z","dev":"iphone","seq":1}
+        {"v":2,"op":"create","id":"t6","parent":null,"file":"inbox.org","fields":{"title":"x","body":"最初の本文"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t6","field":"body","value":"Mac で編集","base":"mac@aaaaaa:1","ts":"2026-11-28T10:10:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"t6","field":"body","value":"iPhone で編集","base":"mac@aaaaaa:2","ts":"2026-11-28T10:11:00.000Z","dev":"iphone@bbbbbb","seq":1}
       ],
       "expect": {"t6": {"body": "iPhone で編集", "conflicts": []}}
     },
     {
       "name": "move と親のアーカイブ",
       "ops": [
-        {"v":1,"op":"create","id":"p","parent":null,"file":"work.org","fields":{"title":"プロジェクト"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"create","id":"c","parent":null,"file":"inbox.org","fields":{"title":"子","todo":"TODO"},"ts":"2026-11-28T10:00:01.000Z","dev":"iphone","seq":1},
-        {"v":1,"op":"move","id":"c","parent":"p","file":"work.org","ts":"2026-11-28T10:01:00.000Z","dev":"mac","seq":2},
-        {"v":1,"op":"set","id":"p","field":"archived","value":true,"ts":"2026-11-28T10:02:00.000Z","dev":"mac","seq":3}
+        {"v":2,"op":"create","id":"p","parent":null,"file":"work.org","fields":{"title":"プロジェクト"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"c","parent":null,"file":"inbox.org","fields":{"title":"子","todo":"TODO"},"ts":"2026-11-28T10:00:01.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"move","id":"c","parent":"p","file":"work.org","ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"set","id":"p","field":"archived","value":true,"ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3}
       ],
-      "expect": {
-        "p": {"archived": true, "effective_archived": true},
-        "c": {"parent": "p", "file": "work.org", "archived": false, "effective_archived": true}
-      }
+      "expect": {"p": {"archived": true, "effective_archived": true}, "c": {"parent": "p", "file": "work.org", "archived": false, "effective_archived": true}}
     },
     {
       "name": "知らないフィールドと壊れていない操作の共存",
       "ops": [
-        {"v":1,"op":"create","id":"t7","parent":null,"file":"inbox.org","fields":{"title":"x","future_field":42},"ts":"2026-11-28T10:00:00.000Z","dev":"mac","seq":1},
-        {"v":1,"op":"set","id":"t7","field":"properties","value":{"Effort":"1:00"},"ts":"2026-11-28T10:01:00.000Z","dev":"mac","seq":2}
+        {"v":2,"op":"create","id":"t7","parent":null,"file":"inbox.org","fields":{"title":"x","future_field":42},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t7","field":"properties","value":{"Effort":"1:00"},"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2}
       ],
       "expect": {"t7": {"title": "x", "properties": {"Effort": "1:00"}}}
+    },
+    {
+      "name": "2 つ目の create はまだ値のないフィールドだけを埋める",
+      "ops": [
+        {"v":2,"op":"create","id":"t8","parent":null,"file":"inbox.org","fields":{"title":"Mac の作成"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t8","field":"todo","value":"DONE","ts":"2026-11-28T10:05:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"create","id":"t8","parent":"zz","file":"old.org","fields":{"title":"古いコピー","todo":"TODO","priority":"A"},"ts":"2026-11-28T10:09:00.000Z","dev":"linux@cccccc","seq":1}
+      ],
+      "expect": {"t8": {"title": "Mac の作成", "todo": "DONE", "priority": "A", "parent": null, "file": "inbox.org"}}
+    },
+    {
+      "name": "同じ (dev, seq) で内容の違う操作はどちらも使わない",
+      "ops": [
+        {"v":2,"op":"create","id":"t9","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"set","id":"t9","field":"title","value":"一つ目","ts":"2026-11-28T10:01:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t9","field":"title","value":"二つ目","ts":"2026-11-28T10:02:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"set","id":"t9","field":"todo","value":"TODO","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":2},
+        {"v":2,"op":"set","id":"t9","field":"todo","value":"TODO","ts":"2026-11-28T10:03:00.000Z","dev":"iphone@bbbbbb","seq":2}
+      ],
+      "expect": {"t9": {"title": "x", "todo": "TODO"}}
+    },
+    {
+      "name": "ファイルは最上位の祖先で決まる",
+      "ops": [
+        {"v":2,"op":"create","id":"r1","parent":null,"file":"a.org","fields":{"title":"P"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"r2","parent":"r1","file":"a.org","fields":{"title":"K"},"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"create","id":"r3","parent":"r2","file":"a.org","fields":{"title":"C"},"ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"create","id":"r4","parent":null,"file":"b.org","fields":{"title":"Q"},"ts":"2026-11-28T10:03:00.000Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"move","id":"r1","parent":"r4","file":"b.org","ts":"2026-11-28T10:04:00.000Z","dev":"iphone@bbbbbb","seq":1}
+      ],
+      "expect": {"r3": {"file": "a.org", "effective_file": "b.org", "effective_parent": "r2"}, "r1": {"effective_parent": "r4", "effective_file": "b.org"}}
+    },
+    {
+      "name": "親が作成されていなければ最上位として扱う",
+      "ops": [
+        {"v":2,"op":"create","id":"u1","parent":"missing","file":"work.org","fields":{"title":"子"},"ts":"2026-11-28T10:00:00.000Z","dev":"iphone@bbbbbb","seq":1}
+      ],
+      "expect": {"u1": {"parent": "missing", "effective_parent": null, "effective_file": "work.org"}}
+    },
+    {
+      "name": "循環は ID の最も小さい見出しで切る",
+      "ops": [
+        {"v":2,"op":"create","id":"ca","parent":null,"file":"a.org","fields":{"title":"A"},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"cb","parent":null,"file":"b.org","fields":{"title":"B"},"ts":"2026-11-28T10:01:00.000Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"create","id":"cc","parent":"cb","file":"b.org","fields":{"title":"C"},"ts":"2026-11-28T10:02:00.000Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"move","id":"ca","parent":"cb","file":"b.org","ts":"2026-11-28T10:03:00.000Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"move","id":"cb","parent":"ca","file":"a.org","ts":"2026-11-28T10:03:00.000Z","dev":"linux@cccccc","seq":1},
+        {"v":2,"op":"set","id":"ca","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"linux@cccccc","seq":2}
+      ],
+      "expect": {"ca": {"effective_parent": null, "effective_file": "b.org", "effective_archived": true}, "cb": {"effective_parent": "ca", "effective_file": "b.org", "effective_archived": true}, "cc": {"effective_parent": "cb", "effective_file": "b.org", "effective_archived": true}}
     }
   ]
 }

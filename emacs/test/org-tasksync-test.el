@@ -81,18 +81,20 @@
 
 (ert-deftest org-tasksync-test-crypto-vectors ()
   (let* ((data (org-tasksync-test--testdata "crypto.json"))
-         (org-tasksync-encryption-key (cdr (assq 'key data))))
+         (org-tasksync-encryption-key (cdr (assq 'key data)))
+         (key (org-tasksync--key)))
     (dolist (c (cdr (assq 'cases data)))
-      (should (equal (org-tasksync--decode-line (cdr (assq 'line c)))
+      (should (equal (org-tasksync--decode-line (cdr (assq 'line c)) key)
                      (cdr (assq 'plaintext c)))))
     ;; Round trip and tamper detection.
-    (let* ((line (org-tasksync--encode-line "{\"a\":\"日本語\"}"))
+    (let* ((line (org-tasksync--encode-line "{\"a\":\"日本語\"}" key))
            (bad (concat (substring line 0 10)
                         (if (eq (aref line 10) ?A) "B" "A")
                         (substring line 11))))
       (should (string-prefix-p "E1:" line))
-      (should (equal (org-tasksync--decode-line line) "{\"a\":\"日本語\"}"))
-      (should (null (org-tasksync--decode-line bad))))))
+      (should (equal (org-tasksync--decode-line line key) "{\"a\":\"日本語\"}"))
+      (should (eq 'undecryptable (org-tasksync--decode-line bad key)))
+      (should (eq 'undecryptable (org-tasksync--decode-line line nil))))))
 
 (ert-deftest org-tasksync-test-chacha-elisp-matches-gnutls ()
   (skip-unless (org-tasksync--gnutls-chacha-p))
@@ -101,54 +103,72 @@
     (should (equal (org-tasksync--chacha20-stream key nonce 3 64)
                    (org-tasksync--chacha20-block-elisp key 3 nonce)))))
 
-(defun org-tasksync-test--json-op (alist)
-  (org-tasksync--json-to-op
-   (json-parse-string (json-serialize alist) :object-type 'alist :array-type 'list
-                      :null-object nil :false-object nil)))
-
-(defun org-tasksync-test--alist-to-json (v)
-  "Turn a parsed (list based) JSON value back into something json-serialize takes."
-  (cond ((and (consp v) (consp (car v)) (symbolp (caar v)))
-         (mapcar (lambda (p) (cons (car p) (org-tasksync-test--alist-to-json (cdr p)))) v))
-        ((consp v) (vconcat (mapcar #'org-tasksync-test--alist-to-json v)))
-        ((null v) :null)
-        (t v)))
-
 (ert-deftest org-tasksync-test-reduce-vectors ()
-  (dolist (c (cdr (assq 'cases (org-tasksync-test--testdata "reduce.json"))))
-    (let* ((raw (with-temp-buffer
-                  (insert-file-contents (expand-file-name "testdata/reduce.json" org-tasksync-test--root))
-                  (json-parse-string (buffer-string) :object-type 'alist :array-type 'array
-                                     :null-object :null :false-object :false)))
-           (case (cl-find (cdr (assq 'name c))
-                          (append (cdr (assq 'cases raw)) nil)
-                          :key (lambda (x) (cdr (assq 'name x))) :test #'equal))
-           (ops (mapcar (lambda (o) (org-tasksync--json-to-op
-                                     (json-parse-string (json-serialize o)
-                                                        :object-type 'alist :array-type 'list
-                                                        :null-object nil :false-object nil)))
-                        (append (cdr (assq 'ops case)) nil)))
-           (state (car (org-tasksync-reduce ops))))
-      (dolist (exp (cdr (assq 'expect c)))
-        (let* ((id (symbol-name (car exp)))
-               (node (gethash id state)))
-          (should node)
-          (dolist (kv (cdr exp))
-            (let ((k (symbol-name (car kv))) (v (cdr kv)))
-              (ert-info ((format "%s / %s / %s" (cdr (assq 'name c)) id k))
-                (pcase k
-                  ("created" (should (eq (and v t) (and (org-tasksync-node-created node) t))))
-                  ("parent" (should (equal v (org-tasksync-node-parent node))))
-                  ("file" (should (equal v (org-tasksync-node-file node))))
-                  ("effective_archived"
-                   (should (eq (and v t) (and (org-tasksync-effectively-archived-p state id) t))))
-                  ("conflicts"
-                   (should (equal v (mapcar (lambda (x) (plist-get x :value))
-                                            (org-tasksync-node-conflicts node)))))
-                  (_ (should (equal (org-tasksync--normalize k v)
-                                    (org-tasksync-node-get node k))))))))))))
-  ;; The helper above is unused when everything goes through raw JSON.
-  (ignore #'org-tasksync-test--json-op #'org-tasksync-test--alist-to-json))
+  "testdata/reduce.json: the merge rules, shared with the iPhone app."
+  (let ((cases (with-temp-buffer
+                 (insert-file-contents (expand-file-name "testdata/reduce.json"
+                                                         org-tasksync-test--root))
+                 (cdr (assq 'cases (json-parse-string (buffer-string) :object-type 'alist
+                                                      :array-type 'array :null-object :null
+                                                      :false-object :false))))))
+    (seq-doseq (c cases)
+      (let* ((name (cdr (assq 'name c)))
+             (ops (mapcar (lambda (o)
+                            (org-tasksync--json-to-op
+                             (json-parse-string (json-serialize o) :object-type 'alist
+                                                :array-type 'list :null-object nil
+                                                :false-object nil)))
+                          (cdr (assq 'ops c))))
+             (state (org-tasksync-reduce ops)))
+        (pcase-dolist (`(,id-sym . ,expect) (cdr (assq 'expect c)))
+          (let* ((id (symbol-name id-sym))
+                 (node (org-tasksync--node state id)))
+            (ert-info ((format "%s / %s" name id))
+              (should node)
+              (pcase-dolist (`(,k-sym . ,raw) expect)
+                (let ((k (symbol-name k-sym))
+                      (v (pcase raw (:null nil) (:false nil) (_ raw))))
+                  (ert-info ((format "%s / %s / %s" name id k))
+                    (pcase k
+                      ("created" (should (eq (and v t) (and (org-tasksync-node-created node) t))))
+                      ("parent" (should (equal v (org-tasksync-node-parent node))))
+                      ("file" (should (equal v (org-tasksync-node-file node))))
+                      ("effective_parent" (should (equal v (org-tasksync-effective-parent state id))))
+                      ("effective_file" (should (equal v (org-tasksync-effective-file state id))))
+                      ("effective_archived"
+                       (should (eq (and v t) (and (org-tasksync-effectively-archived-p state id) t))))
+                      ("conflicts"
+                       (should (equal (append v nil)
+                                      (mapcar (lambda (x) (plist-get x :value))
+                                              (org-tasksync-node-conflicts node)))))
+                      (_ (should (equal (org-tasksync--normalize
+                                         k (json-parse-string (json-serialize raw)
+                                                              :object-type 'alist :array-type 'list
+                                                              :null-object nil :false-object nil))
+                                        (org-tasksync-node-get node k)))))))))))))))
+
+(ert-deftest org-tasksync-test-format-vectors ()
+  "testdata/format.json: text rules and line parsing, shared with the iPhone app."
+  (let ((data (org-tasksync-test--testdata "format.json")))
+    (pcase-dolist (`(,in ,out) (cdr (assq 'sanitize_title data)))
+      (should (equal (org-tasksync-sanitize-title in) out)))
+    (pcase-dolist (`(,in ,out) (cdr (assq 'sanitize_body data)))
+      (should (equal (org-tasksync-sanitize-body in) out)))
+    (pcase-dolist (`(,in ,out) (cdr (assq 'timestamps data)))
+      (should (equal (org-tasksync-ts-normalize in) out)))
+    (pcase-dolist (`(,name ,writer) (cdr (assq 'file_names data)))
+      (ert-info (name)
+        (should (equal (let ((case-fold-search nil))
+                         (and (string-match org-tasksync--log-file-re name) (match-string 1 name)))
+                       writer))))
+    (dolist (c (cdr (assq 'lines data)))
+      (let* ((log (org-tasksync--log-make))
+             (op (org-tasksync--parse-line (cdr (assq 'line c)) (cdr (assq 'writer c)) nil log))
+             (result (cond (op "op")
+                           ((> (org-tasksync--log-unsupported log) 0) "unsupported")
+                           ((> (org-tasksync--log-invalid log) 0) "invalid"))))
+        (ert-info ((cdr (assq 'line c)))
+          (should (equal result (cdr (assq 'result c)))))))))
 
 (ert-deftest org-tasksync-test-repeat-vectors-match-org ()
   "testdata/repeat.json describes what org-mode itself does."
@@ -187,7 +207,8 @@
           (org-adapt-indentation nil)
           (org-tags-column 0)
           (system-time-locale "C")
-          (org-tasksync--log-cache (make-hash-table :test 'equal)))
+          (org-tasksync--log-cache (make-hash-table :test 'equal))
+          (org-tasksync--writer nil))
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
      (unwind-protect (progn ,@body)
        (dolist (b (buffer-list))
@@ -207,7 +228,8 @@
           (org-tasksync-files nil)
           (org-tasksync-state-file (expand-file-name (concat "state-" ,device ".eld")
                                                      org-tasksync-test--base))
-          (org-tasksync--cache nil))
+          (org-tasksync--cache nil)
+          (org-tasksync--writer nil))
      (make-directory org-directory t)
      ,@body))
 
@@ -244,22 +266,27 @@
     (re-search-forward (concat "^\\*+ .*" (regexp-quote title)))
     (org-entry-get nil "ID")))
 
+(defconst org-tasksync-test--iphone "iphone@test01")
+
+(defvar org-tasksync-test--iphone-seq nil)
+
 (defun org-tasksync-test--iphone (&rest ops)
-  "Append OPS (alists without dev/seq/ts) to log/iphone.jsonl."
-  (let* ((file (expand-file-name "log/iphone.jsonl" org-tasksync-directory))
-         (seq (if (file-exists-p file)
-                  (with-temp-buffer (insert-file-contents file)
-                                    (count-lines (point-min) (point-max)))
-                0)))
+  "Append OPS (alists without dev/seq/ts) to the iPhone's log."
+  (let ((seq (or (plist-get org-tasksync-test--iphone-seq (intern org-tasksync-test--base)) 0)))
     (dolist (op ops)
       (cl-incf seq)
-      (write-region
-       (concat (json-serialize
-                (append '((v . 1)) op
-                        `((ts . ,(org-tasksync--ms-to-ts (+ (org-tasksync--now-ms) 60000 seq)))
-                          (dev . "iphone") (seq . ,seq))))
-               "\n")
-       nil file t 'silent))))
+      (let ((ts (org-tasksync--ms-to-ts (+ (org-tasksync--now-ms) 60000 seq))))
+        (write-region
+         (concat (json-serialize
+                  (append '((v . 2)) op
+                          `((ts . ,ts) (dev . ,org-tasksync-test--iphone) (seq . ,seq))))
+                 "\n")
+         nil (org-tasksync--log-file org-tasksync-test--iphone ts) t 'silent)))
+    (setq org-tasksync-test--iphone-seq
+          (plist-put org-tasksync-test--iphone-seq (intern org-tasksync-test--base) seq))))
+
+(defun org-tasksync-test--own-log-files ()
+  (directory-files (org-tasksync--log-dir) t (concat "\\`" (regexp-quote (org-tasksync--writer)))))
 
 (ert-deftest org-tasksync-test-capture-reaches-other-device ()
   (org-tasksync-test--with-sandbox
@@ -321,9 +348,11 @@
         (org-tasksync-test--write-org "inbox.org" "* TODO メモ\n元の本文\n")
         (org-tasksync-test--sync)
         (setq id (org-tasksync-test--id-of "inbox.org" "メモ"))
-        (setq base (gethash "body" (org-tasksync-node-stamps
-                                    (gethash id (car (org-tasksync-reduce
-                                                      (org-tasksync--read-all-ops)))))))
+        (setq base (org-tasksync--op-key
+                    (gethash "body" (org-tasksync-node-stamps
+                                     (org-tasksync--node (org-tasksync-reduce
+                                                          (org-tasksync--read-all-ops))
+                                                         id)))))
         ;; Mac edits and records its edit; the iPhone edits the old body.
         (org-tasksync-test--edit "inbox.org"
           (re-search-forward "元の本文") (replace-match "Mac 版"))
@@ -404,8 +433,8 @@
         (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org_archive"))
           (save-buffer))
         (should (= 1 (org-tasksync-test--sync)))
-        (let ((state (car (org-tasksync-reduce (org-tasksync--read-all-ops)))))
-          (should (org-tasksync-node-get (gethash id state) "archived")))))))
+        (let ((state (org-tasksync-reduce (org-tasksync--read-all-ops))))
+          (should (org-tasksync-node-get (org-tasksync--node state id) "archived")))))))
 
 (ert-deftest org-tasksync-test-unsaved-buffer-is-not-touched ()
   (org-tasksync-test--with-sandbox
@@ -459,7 +488,8 @@
         (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
         (org-tasksync-test--sync)
         (let ((log (with-temp-buffer
-                     (insert-file-contents (org-tasksync--own-log-file)) (buffer-string))))
+                     (insert-file-contents (car (org-tasksync-test--own-log-files)))
+                     (buffer-string))))
           (should (string-prefix-p "E1:" log))
           (should-not (string-match-p "秘密" log))))
       (org-tasksync-test--as "linux"
@@ -472,7 +502,8 @@
       (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
       (org-tasksync-test--sync)
       ;; Simulate a crash in the middle of writing a line.
-      (write-region "{\"v\":1,\"op\":\"set\",\"id\":\"x" nil (org-tasksync--own-log-file) t 'silent)
+      (write-region "{\"v\":2,\"op\":\"set\",\"id\":\"x" nil
+                    (car (last (org-tasksync-test--own-log-files))) t 'silent)
       (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO 二\n"))
       (should (= 1 (org-tasksync-test--sync)))
       (let ((ops (org-tasksync--read-all-ops)))
@@ -489,10 +520,11 @@
     (org-tasksync-test--as "mac"
       (org-tasksync-test--write-org "inbox.org" "* TODO x\n")
       (org-tasksync-test--sync)
-      (let* ((state (car (org-tasksync-reduce (org-tasksync--read-all-ops))))
-             (kw (org-tasksync-node-get (gethash org-tasksync-config-id state) "keywords")))
-        (should (equal (cdr (assq 'active kw)) '("TODO" "NEXT")))
-        (should (equal (cdr (assq 'done kw)) '("DONE" "CANCELLED")))))))
+      (let* ((state (org-tasksync-reduce (org-tasksync--read-all-ops)))
+             (kw (org-tasksync-node-get (org-tasksync--node state (org-tasksync--config-id))
+                                        "keywords")))
+        (should (equal (plist-get kw :active) '("TODO" "NEXT")))
+        (should (equal (plist-get kw :done) '("DONE" "CANCELLED")))))))
 
 (ert-deftest org-tasksync-test-same-files-on-both-devices ()
   "Starting a second device from a copy of the same org files creates no duplicates."
@@ -503,10 +535,280 @@
     (let ((content (org-tasksync-test--as "mac" (org-tasksync-test--read-org "inbox.org"))))
       (org-tasksync-test--as "linux"
         (org-tasksync-test--write-org "inbox.org" content)
-        (should (= 0 (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
+        ;; Only its keyword configuration, no create.
+        (should (equal '("set") (mapcar #'org-tasksync-op-op
+                                        (cl-remove-if-not
+                                         (lambda (op) (equal (org-tasksync-op-dev op)
+                                                             (org-tasksync--writer)))
+                                         (org-tasksync--read-all-ops)))))
         (should (= 1 (with-temp-buffer
                        (insert (org-tasksync-test--read-org "inbox.org"))
                        (count-matches "共有" (point-min) (point-max)))))))))
+
+;;;; Regressions (docs/review/2026-12-04.md and the v2 design review)
+
+(defun org-tasksync-test--state ()
+  (org-tasksync-reduce (org-tasksync--read-all-ops)))
+
+(defun org-tasksync-test--get (id field)
+  (org-tasksync-node-get (org-tasksync--node (org-tasksync-test--state) id) field))
+
+(ert-deftest org-tasksync-test-keywords-do-not-ping-pong ()
+  "Devices with different TODO keywords each write their own config once."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO x\n")
+      (org-tasksync-sync-local))
+    (dotimes (_ 3)
+      (let ((org-todo-keywords '((sequence "TODO" "|" "DONE"))))
+        (org-tasksync-test--as "linux" (org-tasksync-sync-local)))
+      (org-tasksync-test--as "mac" (org-tasksync-sync-local)))
+    (should (= 2 (cl-count-if (lambda (op) (string-prefix-p "#config/" (org-tasksync-op-id op)))
+                              (org-tasksync--read-all-ops))))))
+
+(ert-deftest org-tasksync-test-stale-copy-does-not-override-newer-state ()
+  (org-tasksync-test--with-sandbox
+    (let (stale id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 共有\n古い本文\n")
+        (org-tasksync-test--sync)
+        (setq stale (org-tasksync-test--read-org "inbox.org")
+              id (org-tasksync-test--id-of "inbox.org" "共有"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "共有") (org-todo "DONE")
+          (re-search-forward "古い本文") (replace-match "新しい本文"))
+        (org-tasksync-test--sync))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--write-org "inbox.org" stale)
+        (org-tasksync-test--sync)
+        (should (equal "DONE" (org-tasksync-test--get id "todo")))
+        (let ((text (org-tasksync-test--read-org "inbox.org")))
+          (should (string-match-p "^\\* DONE 共有" text))
+          (should (string-match-p "^新しい本文" text))
+          ;; The local body that lost is kept on this device.
+          (should (string-match-p ":CONFLICT:\n- .*\n古い本文\n:END:" text)))))))
+
+(ert-deftest org-tasksync-test-first-sync-before-logs-arrive ()
+  "A device that creates headings before the other logs arrive does not win."
+  (org-tasksync-test--with-sandbox
+    (let (stale id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 共有\n")
+        (org-tasksync-test--sync)
+        (setq stale (org-tasksync-test--read-org "inbox.org")
+              id (org-tasksync-test--id-of "inbox.org" "共有"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "共有") (org-todo "DONE"))
+        (org-tasksync-test--sync))
+      ;; Linux syncs with an empty log directory, then the logs arrive.
+      (let ((real org-tasksync-directory))
+        (org-tasksync-test--as "linux"
+          (let ((org-tasksync-directory (expand-file-name "empty" org-tasksync-test--base)))
+            (org-tasksync-test--write-org "inbox.org" stale)
+            (org-tasksync-sync-local)
+            (let ((own (car (org-tasksync-test--own-log-files))))
+              (copy-file own (expand-file-name (file-name-nondirectory own)
+                                               (expand-file-name "log" real)))))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal "DONE" (org-tasksync-test--get id "todo")))
+        (should (string-match-p "^\\* DONE 共有" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-deleting-cache-keeps-remote-change ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 元のタイトル\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "元のタイトル")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "title")
+                                   (value . "iPhone で直したタイトル")))
+      (org-tasksync-test--as "mac"
+        (delete-file org-tasksync-state-file)
+        (org-tasksync-test--sync)
+        (should (equal "iPhone で直したタイトル" (org-tasksync-test--get id "title")))
+        (should (string-match-p "^\\* TODO iPhone で直したタイトル"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-child-follows-parent-moved-to-another-file ()
+  "A child created on the iPhone under a heading whose ancestor moved files."
+  (org-tasksync-test--with-sandbox
+    (let (p k q (c "cccccccc-0000-0000-0000-000000000000"))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* P\n** K\n")
+        (org-tasksync-test--write-org "b.org" "* Q\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "a.org" "P")
+              k (org-tasksync-test--id-of "a.org" "K")
+              q (org-tasksync-test--id-of "b.org" "Q")))
+      (org-tasksync-test--iphone
+       `((op . "move") (id . ,p) (parent . ,q) (file . "b.org"))
+       `((op . "create") (id . ,c) (parent . ,k) (file . "a.org")
+         (fields . ((title . "C") (todo . "TODO")))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal k (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) c))))
+        (should (string-match-p "^\\* Q\n\\(?:.*\n\\)*\\*\\* P\n\\(?:.*\n\\)*\\*\\*\\* K\n\\(?:.*\n\\)*\\*\\*\\*\\* TODO C"
+                                (org-tasksync-test--read-org "b.org")))
+        (should-not (string-match-p "\\* [PKC]\n" (org-tasksync-test--read-org "a.org")))))))
+
+(ert-deftest org-tasksync-test-child-waits-for-its-parent ()
+  "A child whose parent is not created yet sits at the top level, then moves."
+  (org-tasksync-test--with-sandbox
+    (let ((p "pppppppp-0000-0000-0000-000000000000")
+          (c "cccccccc-0000-0000-0000-000000000000"))
+      (org-tasksync-test--iphone
+       `((op . "create") (id . ,c) (parent . ,p) (file . "inbox.org")
+         (fields . ((title . "子") (todo . "TODO")))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 子" (org-tasksync-test--read-org "inbox.org")))
+        ;; The top-level placement is not recorded as a move.
+        (should (equal p (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) c)))))
+      (org-tasksync-test--iphone
+       `((op . "create") (id . ,p) (parent . :null) (file . "inbox.org")
+         (fields . ((title . "親")))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* 親\n\\(?:.*\n\\)*\\*\\* TODO 子"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-move-cycle-is-broken-the-same-way ()
+  (org-tasksync-test--with-sandbox
+    (let (a b)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* A\n* B\n")
+        (org-tasksync-test--sync)
+        (setq a (org-tasksync-test--id-of "inbox.org" "A")
+              b (org-tasksync-test--id-of "inbox.org" "B")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      ;; Concurrently: Mac moves A under B, Linux moves B under A.
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\* A") (org-cut-subtree)
+          (goto-char (point-max)) (org-paste-subtree 2)))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\* B") (org-cut-subtree)
+          (goto-char (point-max)) (org-paste-subtree 2))
+        (org-tasksync-sync-local))
+      (let (texts)
+        (dolist (dev '("mac" "linux" "mac"))
+          (org-tasksync-test--as dev
+            (org-tasksync-test--sync)
+            (push (replace-regexp-in-string ":ID:.*" "" (org-tasksync-test--read-org "inbox.org"))
+                  texts)))
+        ;; Same tree on both devices: the smaller id is the root.
+        (should (equal (nth 0 texts) (nth 1 texts)))
+        (should (string-match-p (if (string< a b) "^\\* A\n\\(?:.*\n\\)*\\*\\* B" "^\\* B\n\\(?:.*\n\\)*\\*\\* A")
+                                (nth 0 texts)))))))
+
+(ert-deftest org-tasksync-test-duplicate-id-gets-a-new-id ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* 別の親\n* TODO 元\n** 子\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "元"))
+        ;; Copy the subtree under another parent, above the original.
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "元") (org-copy-subtree)
+          (goto-char (point-min)) (org-end-of-subtree t t) (org-paste-subtree 2)
+          (goto-char (point-min)) (re-search-forward "元") (replace-match "コピー"))
+        (org-tasksync-test--sync)
+        (let ((state (org-tasksync-test--state)))
+          (should (equal "元" (org-tasksync-node-get (org-tasksync--node state id) "title")))
+          (should (cl-some (lambda (n) (equal "コピー" (org-tasksync-node-get n "title")))
+                           (hash-table-values (org-tasksync-state-nodes state))))
+          ;; The original keeps its child; the copy's child is a new heading.
+          (should (= 2 (cl-count-if (lambda (n) (equal "子" (org-tasksync-node-get n "title")))
+                                    (hash-table-values (org-tasksync-state-nodes state)))))
+          (should (equal id (org-tasksync-node-parent
+                             (cl-find-if (lambda (n) (and (equal "子" (org-tasksync-node-get n "title"))
+                                                          (equal id (org-tasksync-node-parent n))))
+                                         (hash-table-values (org-tasksync-state-nodes state)))))))))))
+
+(ert-deftest org-tasksync-test-deleted-file-is-archived ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "old.org" "* TODO 古いファイルのタスク\n")
+        (org-tasksync-test--write-org "keep.org" "* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "old.org" "古いファイル"))
+        (kill-buffer (find-buffer-visiting (org-tasksync-test--file "old.org")))
+        (delete-file (org-tasksync-test--file "old.org"))
+        (org-tasksync-test--sync)
+        (should-not (file-exists-p (org-tasksync-test--file "old.org")))
+        (should (org-tasksync-test--get id "archived"))))))
+
+(ert-deftest org-tasksync-test-many-missing-files-are-not-archived ()
+  "Most files missing at once looks like a wrong setting: write them again."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (dolist (f '("a.org" "b.org" "c.org"))
+        (org-tasksync-test--write-org f (format "* TODO %s のタスク\n" f)))
+      (org-tasksync-test--sync)
+      (dolist (f '("a.org" "b.org"))
+        (kill-buffer (find-buffer-visiting (org-tasksync-test--file f)))
+        (delete-file (org-tasksync-test--file f)))
+      (org-tasksync-test--sync)
+      (should (file-exists-p (org-tasksync-test--file "a.org")))
+      (should-not (cl-some (lambda (n) (org-tasksync-node-get n "archived"))
+                           (hash-table-values (org-tasksync-state-nodes (org-tasksync-test--state))))))))
+
+(ert-deftest org-tasksync-test-unknown-keyword-is-not-a-title-edit ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 待ち\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "待ち")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo") (value . "WAIT")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal "WAIT" (org-tasksync-test--get id "todo")))
+        (should (equal "待ち" (org-tasksync-test--get id "title")))))))
+
+(ert-deftest org-tasksync-test-refile-into-unsaved-file-waits ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n")
+        (org-tasksync-test--write-org "inbox.org" "* メモ\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの"))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (goto-char (point-max))
+          (insert "書きかけ\n")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "inbox.org")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-sync-local)
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (save-buffer))
+        (org-tasksync-test--sync)
+        (should (equal "inbox.org" (org-tasksync-node-file (org-tasksync--node (org-tasksync-test--state) id))))
+        (should (string-match-p "移すもの" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-incremental-log-reading ()
+  "Appended lines are parsed without re-reading; a rewritten file is re-read."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--iphone '((op . "create") (id . "x1") (parent . :null) (file . "inbox.org")
+                                   (fields . ((title . "二")))))
+      (should (= 3 (length (org-tasksync--read-all-ops))))
+      (org-tasksync-test--iphone '((op . "set") (id . "x1") (field . "title") (value . "二'")))
+      (should (= 4 (length (org-tasksync--read-all-ops))))
+      ;; Rewrite the iPhone's file with different content of the same size.
+      (let ((f (car (directory-files (org-tasksync--log-dir) t "\\`iphone"))))
+        (with-temp-file f
+          (insert-file-contents f)
+          (goto-char (point-min))
+          (while (search-forward "\"二'\"" nil t) (replace-match "\"三'\""))))
+      (should (equal "三'" (org-tasksync-test--get "x1" "title")))
+      (should (= 4 (length (org-tasksync--read-all-ops)))))))
 
 (defun org-tasksync-test--git-wait ()
   "Run the git transport and wait for it.  Return non-nil on success."
