@@ -8,30 +8,7 @@ final class ReducerTests: XCTestCase {
         for c in cases {
             let o = c.objectValue!
             let name = o["name"]!.stringValue!
-            let opsData = try JSONEncoder().encode(o["ops"]!)
-            let ops = try JSONDecoder().decode([Op].self, from: opsData)
-            let state = Reducer.reduce(ops)
-            for (id, expected) in o["expect"]!.objectValue! {
-                guard let node = state.nodes[id] else { XCTFail("\(name): missing \(id)"); continue }
-                for (key, value) in expected.objectValue! {
-                    let msg = "\(name) / \(id) / \(key)"
-                    switch key {
-                    case "created": XCTAssertEqual(node.created, value.boolValue, msg)
-                    case "parent": XCTAssertEqual(node.parent, value.stringValue, msg)
-                    case "file": XCTAssertEqual(node.file, value.stringValue, msg)
-                    case "effective_parent": XCTAssertEqual(state.effectiveParent(of: id), value.stringValue, msg)
-                    case "effective_file": XCTAssertEqual(state.effectiveFile(of: id), value.stringValue, msg)
-                    case "effective_archived": XCTAssertEqual(state.isEffectivelyArchived(id), value.boolValue, msg)
-                    case "conflicts":
-                        XCTAssertEqual(node.conflicts.map(\.value),
-                                       value.arrayValue!.compactMap { $0.stringValue }, msg)
-                    default:
-                        var probe = TaskNode(id: id)
-                        probe.set(key, value, stamp: Stamp(ts: "", dev: "", seq: 0), base: nil)
-                        XCTAssertEqual(node.json(key), probe.json(key), msg)
-                    }
-                }
-            }
+            checkExpect(name, Reducer.reduce(try ops(o["ops"]!)), o["expect"]!)
         }
     }
 

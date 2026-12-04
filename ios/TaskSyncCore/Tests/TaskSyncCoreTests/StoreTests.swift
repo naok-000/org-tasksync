@@ -171,7 +171,7 @@ final class StoreTests: XCTestCase {
     func testSkippedLinesAreClassified() async throws {
         let remote = MemoryTransport()
         await remote.write("mac@aaaaaa.2026-12.jsonl", """
-            {"v":3,"op":"set","id":"a","field":"title","value":"x","ts":"2026-12-01T00:00:00.000Z","dev":"mac@aaaaaa","seq":1}
+            {"v":4,"op":"set","id":"a","field":"title","value":"x","ts":"2026-12-01T00:00:00.000Z","dev":"mac@aaaaaa","seq":1}
             {"v":2,"op":"delete","id":"a","ts":"2026-12-01T00:00:00.000Z","dev":"mac@aaaaaa","seq":2}
             E1:AAAA
             {"v":2,"op":"set","id":"a","field":"title","value":"x","ts":"2026-12-01T00:00:00.000Z","dev":"linux@cccccc","seq":3}
@@ -180,6 +180,81 @@ final class StoreTests: XCTestCase {
         let phone = TaskStore(directory: nil, device: "iphone")
         try await phone.sync(using: remote)
         XCTAssertEqual(phone.skipped, TaskStore.Skipped(undecryptable: 1, unsupported: 2, invalid: 1))
+    }
+
+    // MARK: Snapshots
+
+    /// A snapshot written by an Emacs that includes `ops`.
+    func snapshot(of ops: [Op], writer: String = "mac@aaaaaa") -> (String, String) {
+        var state = Reducer.reduce(ops)
+        for op in ops { state.coverage[op.dev] = max(op.seq, state.coverage[op.dev, default: 0]) }
+        return (writer + ".snapshot.jsonl", TestSnapshotWriter.text(state, writer: writer))
+    }
+
+    func testPhoneDeletesItsFilesASnapshotIncludes() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "t1")])
+        try await phone.sync(using: remote)
+        let first = phone.writer + "." + String(phone.allOps[0].ts.prefix(7)) + ".jsonl"
+        let pushed = await remote.content(of: first)
+        XCTAssertNotNil(pushed)
+
+        let (name, text) = snapshot(of: phone.allOps)
+        await remote.write(name, text)
+        try await phone.sync(using: remote)
+        let deleted = await remote.content(of: first)
+        XCTAssertNil(deleted)
+        XCTAssertTrue(phone.allOps.isEmpty)
+        XCTAssertEqual(phone.state.nodes["t1"]?.title, "一")
+        XCTAssertEqual(phone.writers.first { $0.isThisDevice }?.lastSeq, 1)
+
+        // Numbering goes on after the deleted ops, in a file of new lines only.
+        try phone.record(TaskActions.set(phone.state.nodes["t1"]!, "todo", .string("DONE")))
+        XCTAssertEqual(phone.allOps.map(\.seq), [2])
+        try await phone.sync(using: remote)
+        let files = try await remote.list().map(\.name).filter { $0.hasPrefix(phone.writer) }
+        XCTAssertEqual(files.count, 1)
+        let content = await remote.content(of: files[0])
+        XCTAssertEqual(content?.split(separator: "\n").count, 1)
+
+        let other = TaskStore(directory: nil, device: "ipad")
+        try await other.sync(using: remote)
+        XCTAssertEqual(other.state.nodes["t1"]?.title, "一")
+        XCTAssertEqual(other.state.nodes["t1"]?.todo, "DONE")
+    }
+
+    func testUnusableSnapshotStopsTheSync() async throws {
+        let remote = MemoryTransport()
+        await remote.write("mac@aaaaaa.snapshot.jsonl",
+                           "{\"v\":4,\"snapshot\":\"mac@aaaaaa\",\"covers\":{},\"max_ts\":\"\",\"nodes\":0}\n")
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "t1")])
+        do {
+            try await phone.sync(using: remote)
+            XCTFail("the sync went on")
+        } catch let e as Snapshot.Unusable {
+            XCTAssertEqual(e.file, "mac@aaaaaa.snapshot.jsonl")
+        }
+        XCTAssertEqual(phone.pendingOps.count, 1)
+    }
+
+    /// A log file deleted before the snapshot that includes it arrives is kept meanwhile.
+    func testVanishedLogIsKeptUntilASnapshotIncludesIt() async throws {
+        let remote = MemoryTransport()
+        let line = "{\"v\":3,\"op\":\"create\",\"id\":\"m1\",\"parent\":null,\"file\":\"inbox.org\",\"fields\":{\"title\":\"Mac\"},\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"mac@aaaaaa\",\"seq\":1}\n"
+        await remote.write("mac@aaaaaa.2026-12.jsonl", line)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try await phone.sync(using: remote)
+        let ops = phone.allOps
+        try await remote.delete(name: "mac@aaaaaa.2026-12.jsonl", sha: try await remote.list()[0].sha)
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.state.nodes["m1"]?.title, "Mac")
+        let (name, text) = snapshot(of: ops)
+        await remote.write(name, text)
+        try await phone.sync(using: remote)
+        XCTAssertTrue(phone.allOps.isEmpty)
+        XCTAssertEqual(phone.state.nodes["m1"]?.title, "Mac")
     }
 
     /// Not a correctness check: prints how long one user action takes with a large log.

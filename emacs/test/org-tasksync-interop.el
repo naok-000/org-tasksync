@@ -112,6 +112,22 @@ Before syncing it edits the memo the iPhone also edited: a conflict."
       (insert "** TODO Mac で足したタスク\n")
       (save-buffer))
     (should (= 3 (org-tasksync-sync-local)))
+    (should (= 0 (org-tasksync-sync-local)))
+    ;; Compact: the iPhone reads the snapshot and deletes its own files in step 3.
+    (should (> (org-tasksync-compact) 0))
+    (should-not (directory-files (org-tasksync--log-dir) nil "\\`mac@.*[0-9]\\.jsonl\\'"))))
+
+(ert-deftest org-tasksync-interop-step-4 ()
+  "The Mac applies what the iPhone did after deleting its compacted files."
+  (skip-unless (equal (getenv "INTEROP_STEP") "4"))
+  (org-tasksync-interop--as-mac
+    (org-tasksync-sync-local)
+    (should (= 0 (+ (plist-get org-tasksync--last-report :undecryptable)
+                    (plist-get org-tasksync--last-report :unsupported)
+                    (plist-get org-tasksync--last-report :invalid))))
+    (let ((work (org-tasksync-interop--read "work.org")))
+      (should (string-match-p "^\\*\\* DONE Mac で足したタスク" work))
+      (should (string-match-p "電球を替える（LED）" work)))
     (should (= 0 (org-tasksync-sync-local)))))
 
 (provide 'org-tasksync-interop)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A body that lost a concurrent edit (§5.3).
+/// A body that lost to an edit not based on it (§5.3).
 public struct Conflict: Hashable, Sendable {
     public var value: String
     /// The op that had set the body that lost.
@@ -31,14 +31,26 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
     public var archived = false
     /// The op that set each field.
     public var stamps: [String: Stamp] = [:]
-    public var conflicts: [Conflict] = []
+    /// The op that set `parent` and `file`.
+    public var placeStamp: Stamp?
     /// Fields without a property of their own: `keywords`, `conflict:<key>` and fields
     /// this version does not know (kept for forward compatibility).
     public var extra: [String: JSONValue] = [:]
     /// The first create (orders siblings).
     public var createdStamp: Stamp?
+    /// The first create with a body.
+    public var bodyCreate: Stamp?
+    /// Bodies that lost to an edit, and that no edit was based on.
+    public var candidates: [Conflict] = []
+    /// Keys used as `base` of body edits.
+    public var acks: Set<String> = []
 
     public init(id: String) { self.id = id }
+
+    /// Bodies that lost to an edit not based on them, oldest first (§5.3).
+    public var conflicts: [Conflict] {
+        candidates.filter { $0.value != body }.sorted { $0.stamp.precedes($1.stamp) }
+    }
 
     public var scheduledTimestamp: OrgTimestamp? { scheduled.flatMap { OrgTimestamp($0) } }
     public var deadlineTimestamp: OrgTimestamp? { deadline.flatMap { OrgTimestamp($0) } }
@@ -74,11 +86,18 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
         }
     }
 
-    /// Set a field as done by the op with `stamp`. With `fillOnly`, only a field that
-    /// no op has set yet is set (a second create, §5).
-    mutating func set(_ field: String, _ value: JSONValue, stamp: Stamp, base: String?,
-                      fillOnly: Bool = false) {
-        if fillOnly && stamps[field] != nil { return }
+    /// Set a field as done by the op with `stamp`, if that op wins over the one that
+    /// set it so far (§5).
+    mutating func set(_ field: String, _ value: JSONValue, stamp: Stamp, base: String?) {
+        if field == "body" {
+            setBody(value.stringValue ?? "", stamp: stamp, base: base)
+        } else if stamp.wins(over: stamps[field]) {
+            assign(field, value, stamp: stamp)
+        }
+    }
+
+    /// Store a field value without comparing stamps.
+    mutating func assign(_ field: String, _ value: JSONValue, stamp: Stamp) {
         switch field {
         case "title": title = value.stringValue ?? ""
         case "todo": todo = value.stringValue.flatMap { $0.isEmpty ? nil : $0 }
@@ -86,17 +105,50 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
         case "tags": tags = (value.arrayValue ?? []).compactMap { $0.stringValue }
         case "scheduled": scheduled = OrgTimestamp.normalize(value.stringValue)
         case "deadline": deadline = OrgTimestamp.normalize(value.stringValue)
-        case "body":
-            let new = value.stringValue ?? ""
-            if let current = stamps["body"], !body.isEmpty, body != new, base != current.key {
-                conflicts.append(Conflict(value: body, stamp: current))
-            }
-            body = new
+        case "body": body = value.stringValue ?? ""
         case "properties": properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
         case "archived": archived = value.boolValue ?? false
         default: extra[field] = value
         }
         stamps[field] = stamp
+    }
+
+    /// Edits count as body edits, and of the creates only the first with a body.
+    func isBodyEdit(_ stamp: Stamp) -> Bool {
+        stamp.op != .create || stamp.key == bodyCreate?.key
+    }
+
+    mutating func keepIfLost(_ value: String, _ stamp: Stamp) {
+        if !value.isEmpty && isBodyEdit(stamp) && !acks.contains(stamp.key) {
+            candidates.append(Conflict(value: value, stamp: stamp))
+        }
+    }
+
+    mutating func setBody(_ value: String, stamp: Stamp, base: String?) {
+        if stamp.op == .create {
+            if bodyCreate.map({ stamp.precedes($0) }) ?? true {
+                if let old = bodyCreate { candidates.removeAll { $0.stamp.key == old.key } }
+                bodyCreate = stamp
+            }
+        } else if let base {
+            acks.insert(base)
+            candidates.removeAll { $0.stamp.key == base }
+        }
+        guard isBodyEdit(stamp) else { return }
+        if stamp.wins(over: stamps["body"]) {
+            if let current = stamps["body"] { keepIfLost(body, current) }
+            body = value
+            stamps["body"] = stamp
+        } else {
+            keepIfLost(value, stamp)
+        }
+    }
+
+    mutating func setPlace(parent: String?, file: String?, stamp: Stamp) {
+        guard stamp.wins(over: placeStamp) else { return }
+        self.parent = parent
+        self.file = file
+        placeStamp = stamp
     }
 }
 
@@ -144,6 +196,8 @@ public struct TaskState: Sendable {
     public var maxTs: String?
     /// Ops dropped because another op had the same (dev, seq) (§3).
     public var conflictingOps = 0
+    /// writer -> highest seq included through snapshots (§9).
+    public var coverage: [String: Int] = [:]
     /// id -> effective parent (§3.1). Filled by `Reducer.reduce`.
     public private(set) var effectiveParents: [String: String] = [:]
 
@@ -168,6 +222,9 @@ public struct TaskState: Sendable {
                         done: first.done.filter(known),
                         doneSet: doneSet)
     }
+
+    /// Whether the snapshots this state was built from include the op with `stamp`.
+    public func covers(_ stamp: Stamp) -> Bool { stamp.seq <= coverage[stamp.dev, default: 0] }
 
     func isCreated(_ id: String?) -> Bool { id.flatMap { nodes[$0]?.created } ?? false }
 
@@ -248,20 +305,23 @@ public struct TaskState: Sendable {
 }
 
 public enum Reducer {
-    /// Merge operations from all devices (any order, duplicates allowed).
-    public static func reduce<S: Sequence>(_ ops: S) -> TaskState where S.Element == Op {
+    /// Merge operations from all devices (any order, duplicates allowed), onto `state`
+    /// when given: the ops its snapshots cover are skipped.
+    public static func reduce<S: Sequence>(_ ops: S, onto state: TaskState = TaskState()) -> TaskState
+    where S.Element == Op {
         // Identical copies count once; different ops under one key are a writer's
         // bug, and both are dropped so that every device agrees (§3).
         var byKey: [String: Op?] = [:]
-        for op in ops {
+        for op in ops where !state.covers(op.stamp) {
             switch byKey[op.key] {
             case .none: byKey[op.key] = op
             case .some(let prev?) where prev != op: byKey[op.key] = .some(nil)
             default: break
             }
         }
-        var state = TaskState()
-        state.conflictingOps = byKey.values.filter { $0 == nil }.count
+        var state = state
+        state.conflictingOps += byKey.values.filter { $0 == nil }.count
+        // The result does not depend on the order; sorting only makes runs repeatable.
         for op in byKey.values.compactMap({ $0 }).sorted(by: Op.ordered) {
             apply(op, to: &state)
         }
@@ -275,25 +335,18 @@ public enum Reducer {
         if state.maxTs.map({ $0 < op.ts }) ?? true { state.maxTs = op.ts }
         switch op.op {
         case .create:
-            // A later create only fills fields still unset (§5): a device that started
-            // from an old copy of the org files must not override newer values with it.
-            let again = node.created
-            if !again {
-                node.created = true
-                node.parent = op.parent
-                node.file = op.file
-                node.createdStamp = stamp
-            }
+            node.created = true
+            if node.createdStamp.map({ stamp.precedes($0) }) ?? true { node.createdStamp = stamp }
+            node.setPlace(parent: op.parent, file: op.file, stamp: stamp)
             for (k, v) in (op.fields ?? [:]).sorted(by: { $0.key < $1.key }) {
-                node.set(k, v, stamp: stamp, base: nil, fillOnly: again)
+                node.set(k, v, stamp: stamp, base: nil)
             }
         case .set:
             if let f = op.field {
                 node.set(f, op.value ?? .null, stamp: stamp, base: op.base)
             }
         case .move:
-            node.parent = op.parent
-            node.file = op.file
+            node.setPlace(parent: op.parent, file: op.file, stamp: stamp)
         }
         state.nodes[op.id] = node
     }

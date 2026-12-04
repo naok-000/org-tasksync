@@ -18,4 +18,5 @@ emacs_step 0
 swift_step 1
 emacs_step 2
 swift_step 3
+emacs_step 4
 echo "interop: OK"

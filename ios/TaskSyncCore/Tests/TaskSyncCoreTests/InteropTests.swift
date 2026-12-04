@@ -68,5 +68,15 @@ final class InteropTests: XCTestCase {
         XCTAssertEqual(try node(store, "ゴミ出し").scheduled, "2026-12-04 +1w")
         XCTAssertEqual(try node(store, "Mac で足したタスク").parent, work.id)
         XCTAssertNil(store.state.visibleNodes.first { $0.title == "古いタスク" })
+
+        // The Mac's snapshot includes everything this install wrote: its files are gone.
+        let own = try await transport.list().filter { $0.writer == store.writer }
+        XCTAssertEqual(own, [])
+        XCTAssertTrue(store.allOps.allSatisfy { $0.dev != store.writer })
+        let added = try node(store, "Mac で足したタスク")
+        try store.record(TaskActions.complete(added, keywords: store.state.keywords,
+                                              now: LocalDateTime(string: "2026-11-30 10:00")!))
+        try await store.sync(using: transport)
+        XCTAssertTrue(store.pendingOps.isEmpty)
     }
 }

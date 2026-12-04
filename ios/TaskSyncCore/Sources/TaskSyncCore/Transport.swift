@@ -11,6 +11,8 @@ public struct RemoteFile: Hashable, Sendable {
 
     /// The writer, or nil if this is not a log file (§1).
     public var writer: String? { Writer.writer(ofFile: name) }
+    /// The writer, or nil if this is not a snapshot (§9).
+    public var snapshotWriter: String? { Snapshot.writer(ofFile: name) }
 }
 
 public enum TransportError: LocalizedError {
@@ -42,6 +44,8 @@ public protocol LogTransport: Sendable {
     /// Replace the content of `name`. `sha` is the version being replaced (nil for a new file).
     /// Returns the new version.
     func put(name: String, content: Data, sha: String?) async throws -> String
+    /// Delete `name`, whose current version is `sha`.
+    func delete(name: String, sha: String) async throws
 }
 
 /// Uses a (private) GitHub repository as a plain file store through the REST API.
@@ -105,7 +109,8 @@ public struct GitHubTransport: LogTransport {
         guard let items = try? JSONDecoder().decode([Item].self, from: data) else {
             throw TransportError.invalidResponse
         }
-        return items.filter { $0.type == "file" && Writer.writer(ofFile: $0.name) != nil }
+        return items.filter { $0.type == "file" && (Writer.writer(ofFile: $0.name) != nil
+                                                    || Snapshot.writer(ofFile: $0.name) != nil) }
             .map { RemoteFile(name: $0.name, sha: $0.sha) }
     }
 
@@ -138,6 +143,23 @@ public struct GitHubTransport: LogTransport {
             throw TransportError.invalidResponse
         }
         return res.content.sha
+    }
+}
+
+extension GitHubTransport {
+    public func delete(name: String, sha: String) async throws {
+        var r = request(url("\(directory)/\(name)"), method: "DELETE")
+        let body: [String: JSONValue] = [
+            "message": .string("org-tasksync: \(Writer.writer(ofFile: name) ?? name)"),
+            "sha": .string(sha),
+            "branch": .string(branch),
+        ]
+        r.httpBody = try JSONEncoder().encode(body)
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, status) = try await send(r)
+        if status == 404 { return }
+        if status == 409 || status == 422 { throw TransportError.conflict }
+        guard status == 200 else { throw TransportError.http(status, Self.message(data)) }
     }
 }
 
@@ -174,5 +196,12 @@ public actor MemoryTransport: LogTransport {
         files[name] = content
         shas[name] = "v\(version)"
         return "v\(version)"
+    }
+
+    public func delete(name: String, sha: String) async throws {
+        guard let current = shas[name] else { return }
+        guard current == sha else { throw TransportError.conflict }
+        files[name] = nil
+        shas[name] = nil
     }
 }

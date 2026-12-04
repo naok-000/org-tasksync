@@ -23,6 +23,12 @@ public final class TaskStore {
         var parsed: LineCodec.Parsed
     }
 
+    struct RemoteSnapshot: Codable {
+        var sha: String
+        /// Decrypted JSON lines.
+        var lines: [String]
+    }
+
     struct Persisted: Codable {
         static let currentVersion = 2
         var version = Persisted.currentVersion
@@ -30,8 +36,12 @@ public final class TaskStore {
         var own: [OwnLine] = []
         /// Own log files as last stored remotely.
         var pushed: [String: Pushed] = [:]
-        /// Other writers' logs by file name.
+        /// Other writers' logs by file name. Ops that snapshots include are dropped.
         var remote: [String: RemoteLog] = [:]
+        /// Snapshots by file name.
+        var snapshots: [String: RemoteSnapshot]? = [:]
+        /// Largest seq this install used; its own lines are dropped once deleted remotely.
+        var lastSeq: Int?
         var lastSync: Date?
     }
 
@@ -57,6 +67,10 @@ public final class TaskStore {
     private var data: Persisted
     private let fileURL: URL?
     public private(set) var state = TaskState()
+    /// The merged snapshots, which `state` starts from.
+    private var snapshotState = TaskState()
+    /// Parsed snapshots by file name, with the version parsed.
+    private var parsedSnapshots: [String: (sha: String, state: TaskState)] = [:]
     public private(set) var isSyncing = false
     private var syncRequested = false
     /// Changes when the destination is reset, so that a sync still talking to the
@@ -89,6 +103,7 @@ public final class TaskStore {
         } else {
             data = Persisted(writer: Writer.make(device: device))
         }
+        joinSnapshots()
         rebuild()
     }
 
@@ -126,7 +141,7 @@ public final class TaskStore {
     }
 
     public var writers: [WriterInfo] {
-        var latest: [String: (Int, String)] = [:]
+        var latest: [String: (Int, String)] = snapshotState.coverage.mapValues { ($0, "") }
         for op in allOps {
             let cur = latest[op.dev]
             if cur == nil || op.seq > cur!.0 { latest[op.dev] = (op.seq, op.ts) }
@@ -152,6 +167,8 @@ public final class TaskStore {
         generation += 1
         data.remote = [:]
         data.pushed = [:]
+        data.snapshots = [:]
+        joinSnapshots()
         save()
         rebuild()
     }
@@ -159,7 +176,8 @@ public final class TaskStore {
     /// Append operations to this install's log.
     public func record(_ drafts: [OpDraft], now: Int64 = OpTime.nowMilliseconds()) throws {
         guard !drafts.isEmpty else { return }
-        var seq = data.own.last?.op.seq ?? 0
+        var seq = max(data.own.last?.op.seq ?? 0, data.lastSeq ?? 0,
+                      snapshotState.coverage[data.writer, default: 0])
         var ms = OpTime.next(after: state.maxTs, now: now)
         var lines: [OwnLine] = []
         for d in drafts {
@@ -206,6 +224,7 @@ public final class TaskStore {
                 rounds += 1
                 try await fetch(transport, generation: gen)
                 try await push(transport, generation: gen)
+                try await deleteCovered(transport, generation: gen)
                 data.lastSync = Date()
                 save()
             } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
@@ -221,13 +240,56 @@ public final class TaskStore {
     private func fetch(_ transport: LogTransport, generation gen: Int) async throws {
         let files = try await transport.list()
         for f in files {
+            if let w = f.snapshotWriter {
+                guard data.snapshots?[f.name]?.sha != f.sha else { continue }
+                let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
+                try checkDestination(gen)
+                let lines = try Snapshot.lines(of: text, file: f.name, cipher: cipher)
+                parsedSnapshots[f.name] = (f.sha, try Snapshot.parse(lines, writer: w, file: f.name))
+                data.snapshots = (data.snapshots ?? [:]).merging([f.name: RemoteSnapshot(sha: f.sha, lines: lines)]) { $1 }
+                continue
+            }
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
             try checkDestination(gen)
             data.remote[f.name] = RemoteLog(sha: f.sha, parsed: LineCodec.parse(text, writer: w, cipher: cipher))
         }
+        joinSnapshots()
+        // A log file that disappeared is forgotten only once snapshots include it: its
+        // writer deletes it after a snapshot does, but the snapshot may not be here yet.
+        let listed = Set(files.map(\.name))
+        for (name, log) in data.remote {
+            let ops = log.parsed.ops.filter { !snapshotState.covers($0.stamp) }
+            if ops.isEmpty && !listed.contains(name) {
+                data.remote[name] = nil
+            } else if ops.count != log.parsed.ops.count {
+                data.remote[name]?.parsed.ops = ops
+            }
+        }
         save()
         rebuild()
+    }
+
+    /// Delete this install's log files that snapshots include (§9).
+    private func deleteCovered(_ transport: LogTransport, generation gen: Int) async throws {
+        let covered = snapshotState.coverage[data.writer, default: 0]
+        guard covered > 0 else { return }
+        let files = Dictionary(grouping: data.own, by: \.file)
+        for name in files.keys.sorted() {
+            let lines = files[name]!
+            guard lines.allSatisfy({ $0.op.seq <= covered }),
+                  let pushed = data.pushed[name], pushed.lines == lines.count else { continue }
+            do {
+                try await transport.delete(name: name, sha: pushed.sha)
+            } catch TransportError.conflict {
+                continue  // tried again at the next sync
+            }
+            try checkDestination(gen)
+            data.lastSeq = max(data.lastSeq ?? 0, lines.map(\.op.seq).max() ?? 0)
+            data.own.removeAll { $0.file == name }
+            data.pushed[name] = nil
+            save()
+        }
     }
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
@@ -258,8 +320,18 @@ public final class TaskStore {
 
     // MARK: Internals
 
+    private func joinSnapshots() {
+        snapshotState = Snapshot.join((data.snapshots ?? [:]).compactMap { name, snap in
+            if let p = parsedSnapshots[name], p.sha == snap.sha { return p.state }
+            guard let w = Snapshot.writer(ofFile: name),
+                  let state = try? Snapshot.parse(snap.lines, writer: w, file: name) else { return nil }
+            parsedSnapshots[name] = (snap.sha, state)
+            return state
+        })
+    }
+
     private func rebuild() {
-        state = Reducer.reduce(allOps)
+        state = Reducer.reduce(allOps, onto: snapshotState)
     }
 
     /// Save what was fetched or sent; losing it only means fetching or sending again.

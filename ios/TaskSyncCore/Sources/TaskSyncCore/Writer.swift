@@ -11,6 +11,12 @@ public enum Writer {
         (6...16).contains(s.count) && s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) }
     }
 
+    /// Whether `s` is a writer id "<device name>@<install id>".
+    public static func isValid(_ s: String) -> Bool {
+        let parts = s.split(separator: "@", omittingEmptySubsequences: false)
+        return parts.count == 2 && isValidDeviceName(String(parts[0])) && isValidInstall(parts[1])
+    }
+
     /// A new writer id for `device`, with a random install id.
     public static func make(device: String) -> String {
         let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")

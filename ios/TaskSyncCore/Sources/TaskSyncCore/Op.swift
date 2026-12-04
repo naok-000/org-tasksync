@@ -6,8 +6,10 @@ public struct Op: Hashable, Sendable, Codable {
         case create, set, move
     }
 
-    /// The only format version this build reads and writes.
-    public static let version = 2
+    /// The format version this build writes.
+    public static let version = 3
+    /// The format versions this build reads (§2).
+    public static let readableVersions: Set<Int> = [2, 3]
 
     public var op: Kind
     public var id: String
@@ -34,7 +36,7 @@ public struct Op: Hashable, Sendable, Codable {
     /// Identity of an operation, and the form of `base`: "dev:seq".
     public var key: String { "\(dev):\(seq)" }
 
-    public var stamp: Stamp { Stamp(ts: ts, dev: dev, seq: seq) }
+    public var stamp: Stamp { Stamp(ts: ts, dev: dev, seq: seq, op: op) }
 
     /// Total order of operations (§5).
     public static func ordered(_ a: Op, _ b: Op) -> Bool {
@@ -49,7 +51,7 @@ public struct Op: Hashable, Sendable, Codable {
 
     struct Unsupported: Error {}
 
-    /// Whether a parsed JSON object is a v2 operation with values of the right types
+    /// Whether a parsed JSON object is an operation with values of the right types
     /// (§2). The Emacs package applies the same rules.
     public static func isValid(_ o: [String: JSONValue]) -> Bool {
         func stringOrNull(_ k: String) -> Bool {
@@ -58,7 +60,7 @@ public struct Op: Hashable, Sendable, Codable {
             default: return false
             }
         }
-        guard o["v"]?.integral == version,
+        guard let v = o["v"]?.integral, readableVersions.contains(v),
               let kind = o["op"]?.stringValue.flatMap(Kind.init(rawValue:)),
               o["id"]?.stringValue != nil, o["dev"]?.stringValue != nil,
               let seq = o["seq"]?.integral, seq > 0,
@@ -159,8 +161,33 @@ public struct Stamp: Hashable, Sendable, Codable {
     public var ts: String
     public var dev: String
     public var seq: Int
+    /// The kind of the op: an edit beats a create (§5).
+    public var op: Op.Kind
 
-    public init(ts: String, dev: String, seq: Int) { self.ts = ts; self.dev = dev; self.seq = seq }
+    public init(ts: String, dev: String, seq: Int, op: Op.Kind = .set) {
+        self.ts = ts; self.dev = dev; self.seq = seq; self.op = op
+    }
+
+    /// Order of operations (§5).
+    public func precedes(_ other: Stamp) -> Bool {
+        if ts != other.ts { return ts < other.ts }
+        if dev != other.dev { return dev < other.dev }
+        return seq < other.seq
+    }
+
+    /// Whether the op with this stamp replaces the op with `old` as the one that sets a
+    /// field (§5): an edit beats a create; of two edits the later wins, of two creates the
+    /// earlier, so that a create from an old copy cannot undo newer values.
+    public func wins(over old: Stamp?) -> Bool {
+        guard let old else { return true }
+        if key == old.key { return false }
+        switch (op == .create, old.op == .create) {
+        case (true, true): return precedes(old)
+        case (true, false): return false
+        case (false, true): return true
+        case (false, false): return old.precedes(self)
+        }
+    }
 
     public var key: String { "\(dev):\(seq)" }
     public var date: Date? { OpTime.date(ts) }
