@@ -60,6 +60,13 @@
   (org-tasksync-interop--as-mac
     (org-tasksync-sync-local)
     (should (null (plist-get org-tasksync--last-report :deferred)))
+    ;; With a key, every line both sides wrote is encrypted.
+    (when (getenv "INTEROP_KEY")
+      (dolist (f (directory-files (expand-file-name "log" org-tasksync-directory) t "\\.jsonl\\'"))
+        (with-temp-buffer
+          (insert-file-contents f)
+          (dolist (line (split-string (buffer-string) "\n" t))
+            (should (string-prefix-p "E1:" line))))))
     (should (= 0 (+ (plist-get org-tasksync--last-report :undecryptable)
                     (plist-get org-tasksync--last-report :unsupported)
                     (plist-get org-tasksync--last-report :invalid))))

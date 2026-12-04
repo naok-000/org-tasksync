@@ -15,11 +15,12 @@
 - コミットや push は手動で行いません。Emacs は保存時と 5 分ごとに、iPhone は操作の 2 秒後・起動時・引っぱって更新したときに、自動で同期します。
 - 各端末は自分のログファイルにしか書かないので、Git のコンフリクトは起きません。
 - org ファイル自体はリポジトリに入れません。各端末の org ファイルは、ログから組み立てられます。
+- org ファイルは、org-tasksync 以外の方法で端末間を同期しないでください。iCloud Drive や Git などでも同期すると、同じ変更が二つの経路から届き、その経路の側で競合します。今 iCloud Drive に置いている org ファイルは、各端末のローカルのディレクトリへ移してから始めます。
 
 ## 1. ログ用のリポジトリを作る
 
 1. GitHub で **プライベート** リポジトリを作ります（例：`org-tasksync-data`）。「Add a README file」にチェックを入れて、ブランチ `main` を作っておきます。
-2. org ファイルを管理している既存のリポジトリ（`life` など）とは分けることをおすすめします。同じリポジトリにすると、org ファイルが Git とログの二つの経路で同期され、コンフリクトの原因になります。どうしても同居させる場合は、ログを `tasksync/log` のようなサブフォルダに置き、Emacs の `org-tasksync-directory` と iPhone の「ログのフォルダ」をそこに合わせます。
+2. org ファイルを管理している既存のリポジトリ（`life` など）とは分けてください。org ファイルを Git でも同期すると、上に書いた二重の同期になります。
 
 ## 2. Emacs（Mac / Linux）
 
@@ -40,7 +41,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 (require 'org-tasksync)
 
 (setq org-tasksync-directory "~/org-tasksync-data"  ; 2.1 の clone
-      org-tasksync-device "mac")                     ; Linux では "linux" など、端末ごとに別の名前
+      org-tasksync-device "mac")                     ; Linux では "linux" など。英数字と - _ だけ
 
 ;; 同期する org ファイル。既定は org-agenda-files。
 ;; iPhone から親なしで追加したタスクは org-directory/inbox.org に入るので、
@@ -55,13 +56,14 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | 変数 | 既定値 | 説明 |
 | --- | --- | --- |
 | `org-tasksync-directory` | なし | ログのリポジトリ（`log/` を含むディレクトリ） |
-| `org-tasksync-device` | ホスト名 | この端末の名前。ログのファイル名になる |
+| `org-tasksync-device` | ホスト名 | この端末の名前。英数字と `-` `_` だけ。ログのファイル名になる |
 | `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期する org ファイル |
 | `org-tasksync-org-directory` | `org-directory` | ログ中のファイル名の基準ディレクトリ |
 | `org-tasksync-inbox-file` | `"inbox.org"` | 親のないタスクを追加するファイル |
 | `org-tasksync-archive-method` | `tag` | アーカイブの表し方。`tag` は `:ARCHIVE:` タグ、`move` は `org-archive-subtree` でアーカイブファイルへ移す |
 | `org-tasksync-transport` | `git` | `nil` にすると Git を使わない（Syncthing などでログを運ぶ場合） |
-| `org-tasksync-encryption-key` | `nil` | 暗号化の鍵（Base64）。`org-tasksync-encryption-key-file` でファイルから読むこともできる |
+| `org-tasksync-encryption-key-file` | `nil` | 暗号化の鍵（Base64）を書いたファイル。init ファイルを公開の dotfiles で管理しているなら、こちらを使い、鍵のファイルはリポジトリの外に置く |
+| `org-tasksync-encryption-key` | `nil` | 暗号化の鍵（Base64）を直接書く場合 |
 | `org-tasksync-interval` | `300` | 自動同期の間隔（秒） |
 
 コマンド：
@@ -74,15 +76,18 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 
 - 対象ファイルのすべての見出しに `:ID:` が付きます（保存時にも自動で付きます）。
 - 全見出しぶんの `create` がログに書かれます。
-- 2 台目の Emacs（Linux など）では、ログから org ファイルが作られます。同じ org ファイルをコピーしてから始めても、ID が同じなら重複しません。
+- 2 台目の Emacs（Linux など）では、ログから org ファイルが作られます。
+- 2 台目を古い org ファイルのコピーから始めても構いません。ID が同じ見出しは重複せず、ログにある新しい状態で上書きされます。コピー側の本文が違っていた見出しには、その本文が `:CONFLICT:` ドロワーとして残ります。
 
 ### 2.4 Emacs 側の挙動
 
 - 普段どおり編集・保存するだけです。保存すると、前回同期したときとの差分がログに追記されます。
 - 他の端末の変更は、該当する見出しだけを書き換えて保存します。**未保存の変更があるバッファには触りません**（保存後の同期で反映されます）。
 - 繰り返しタスクを Emacs で DONE にしたときは、org-mode が次回の日付を計算し、その結果が送られます。iPhone で DONE にしたときは iPhone が計算した結果が届き、Emacs はそれを書き込むだけです（二重には進みません）。
-- 本文を同時に編集して負けた方は、見出しの下の `:CONFLICT:` ドロワーに残ります。確認したら消してかまいません。
-- 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。
+- 本文を同時に編集して負けた方は、見出しの下の `:CONFLICT:` ドロワーに残ります。確認したら消してかまいません。消したことは他の端末には伝わりません。
+- 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。org ファイルを丸ごと消した場合も、中の見出しがアーカイブされます。ただし、一度に半分以上のファイルが見つからないときは、設定の誤りとみなしてアーカイブせず、ログから作り直します。
+- 見出しをコピーして貼ると `:ID:` も複製されます。同期のときに、元の見出しを残して、コピーの側に新しい ID を振ります。
+- iPhone で、この Emacs が知らない TODO キーワードを付けることはありません。iPhone は、すべての Emacs が知っているキーワードだけを選択肢に出します。
 
 ## 3. iPhone アプリ
 
@@ -121,10 +126,12 @@ GitHub の Settings → Developer settings → Fine-grained personal access toke
 - 転送方法：GitHub
 - オーナー / リポジトリ名 / ブランチ（`main`）/ ログのフォルダ（`log`）
 - アクセストークン
-- この端末の名前：既定は `iphone`。最初の操作を記録するまでのみ変更できます。
+- この端末の名前：既定は `iphone`。英数字と `-` `_` で付けます。最初の操作を記録するまでのみ変更できます。アプリを入れ直すと、同じ名前でも別の書き手として記録されるので、名前が重なっても問題はありません。
 - 暗号化：使う場合はオンにして鍵を入れます（「新しい鍵を作る」で作った鍵をコピーし、Emacs の `org-tasksync-encryption-key` にも設定します）。
 
 閉じると同期が始まります。オフラインでも閲覧・操作でき、つながったときに送られます。
+
+アーカイブしたタスクは、右上のメニューの「アーカイブ済み」から一覧でき、スワイプで元に戻せます。
 
 ## 4. Syncthing で運ぶ場合（任意）
 
@@ -132,6 +139,6 @@ Mac と Linux の間を Syncthing で運ぶ場合は、`org-tasksync-directory` 
 
 ## 5. 困ったとき
 
-- `M-x org-tasksync-status` で、各端末の最後の操作と最後のエラーを確認できます。Git のエラーは `*org-tasksync-git*` バッファにも残ります。
-- iPhone の同期シートで「読めない行」と出る場合は、暗号化の鍵が端末間で一致していません。
-- Emacs の状態キャッシュは `~/.emacs.d/org-tasksync-state.eld` です。消して同期し直すと、org ファイルの内容とログを突き合わせ直します（ログは消えません）。
+- `M-x org-tasksync-status` で、各端末の最後の操作、最後の同期の結果、最後のエラーを確認できます。Git のエラーは `*org-tasksync-git*` バッファにも残ります。
+- 「復号できない行」と出る場合は、暗号化の鍵が端末間で一致していません。「対応していない形式の行」と出る場合は、新しい版の端末があります。古い方の端末を更新してください。
+- Emacs の状態キャッシュは `~/.emacs.d/org-tasksync-state.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。
