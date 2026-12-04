@@ -742,8 +742,8 @@
   (org-tasksync-test--with-sandbox
     (let (p k q (c "cccccccc-0000-0000-0000-000000000000"))
       (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "a.org" "* P\n** K\n")
-        (org-tasksync-test--write-org "b.org" "* Q\n")
+        (org-tasksync-test--write-org "a.org" "* P\n** TODO K\n")
+        (org-tasksync-test--write-org "b.org" "* TODO Q\n")
         (org-tasksync-test--sync)
         (setq p (org-tasksync-test--id-of "a.org" "P")
               k (org-tasksync-test--id-of "a.org" "K")
@@ -755,9 +755,9 @@
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         (should (equal k (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) c))))
-        (should (string-match-p "^\\* Q\n\\(?:.*\n\\)*\\*\\* P\n\\(?:.*\n\\)*\\*\\*\\* K\n\\(?:.*\n\\)*\\*\\*\\*\\* TODO C"
+        (should (string-match-p "^\\* TODO Q\n\\(?:.*\n\\)*\\*\\* P\n\\(?:.*\n\\)*\\*\\*\\* TODO K\n\\(?:.*\n\\)*\\*\\*\\*\\* TODO C"
                                 (org-tasksync-test--read-org "b.org")))
-        (should-not (string-match-p "\\* [PKC]\n" (org-tasksync-test--read-org "a.org")))))))
+        (should-not (string-match-p "\\* \\(?:TODO \\)?[PKC]\n" (org-tasksync-test--read-org "a.org")))))))
 
 (ert-deftest org-tasksync-test-child-waits-for-its-parent ()
   "A child whose parent is not created yet sits at the top level, then moves."
@@ -784,7 +784,7 @@
   (org-tasksync-test--with-sandbox
     (let (a b)
       (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* A\n* B\n")
+        (org-tasksync-test--write-org "inbox.org" "* TODO A\n* TODO B\n")
         (org-tasksync-test--sync)
         (setq a (org-tasksync-test--id-of "inbox.org" "A")
               b (org-tasksync-test--id-of "inbox.org" "B")))
@@ -792,11 +792,11 @@
       ;; Concurrently: Mac moves A under B, Linux moves B under A.
       (org-tasksync-test--as "mac"
         (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "^\\* A") (org-cut-subtree)
+          (re-search-forward "^\\* TODO A") (org-cut-subtree)
           (goto-char (point-max)) (org-paste-subtree 2)))
       (org-tasksync-test--as "linux"
         (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "^\\* B") (org-cut-subtree)
+          (re-search-forward "^\\* TODO B") (org-cut-subtree)
           (goto-char (point-max)) (org-paste-subtree 2))
         (org-tasksync-sync-local))
       (let (texts)
@@ -807,7 +807,7 @@
                   texts)))
         ;; Same tree on both devices: the smaller id is the root.
         (should (equal (nth 0 texts) (nth 1 texts)))
-        (should (string-match-p (if (string< a b) "^\\* A\n\\(?:.*\n\\)*\\*\\* B" "^\\* B\n\\(?:.*\n\\)*\\*\\* A")
+        (should (string-match-p (if (string< a b) "^\\* TODO A\n\\(?:.*\n\\)*\\*\\* TODO B" "^\\* TODO B\n\\(?:.*\n\\)*\\*\\* TODO A")
                                 (nth 0 texts)))))))
 
 ;;;; Headings org reads back differently
@@ -879,7 +879,7 @@
   (org-tasksync-test--with-sandbox
     (let (id)
       (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* 別の親\n* TODO 元\n** 子\n")
+        (org-tasksync-test--write-org "inbox.org" "* 別の親\n* TODO 元\n** TODO 子\n")
         (org-tasksync-test--sync)
         (setq id (org-tasksync-test--id-of "inbox.org" "元"))
         ;; Copy the subtree under another parent, above the original.
@@ -1113,7 +1113,7 @@
      '((op . "create") (id . "o2") (parent . :null) (file . "../dot-profile")
        (fields . ((title . "外へ"))))
      '((op . "create") (id . "o3") (parent . :null) (file . "inbox.org")
-       (fields . ((title . "中へ")))))
+       (fields . ((title . "中へ") (todo . "TODO")))))
     (org-tasksync-test--as "mac"
       (org-tasksync-test--sync)
       (should-not (file-exists-p (expand-file-name "../outside.org" org-directory)))
@@ -1128,7 +1128,7 @@
      '((op . "create") (id . "x") (parent . :null) (file . "inbox.org") (fields . ["a"]))
      '((op . "set") (id . "x") (field . "keywords") (value . "TODO"))
      '((op . "set") (id . "x") (field . "archived") (value . "yes"))
-     '((op . "create") (id . "y") (parent . :null) (file . "inbox.org") (fields . ((title . "読める")))))
+     '((op . "create") (id . "y") (parent . :null) (file . "inbox.org") (fields . ((title . "読める") (todo . "TODO")))))
     (org-tasksync-test--as "mac"
       (org-tasksync-test--sync)
       (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))

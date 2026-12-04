@@ -149,6 +149,11 @@ records nothing and asks; see `org-tasksync-accept-bulk-changes' and
     "body" "properties" "archived")
   "Fields of a heading carried by `set' operations.")
 
+(defconst org-tasksync-context-fields '("title" "todo" "archived")
+  "Fields synced for a heading without a TODO keyword, which is synced only
+because a task is below it (protocol §3.4).  Its body and other fields
+stay out of the logs.")
+
 (defconst org-tasksync-config-prefix "#config/"
   "Prefix of the pseudo headings that carry each device's settings.")
 
@@ -882,6 +887,35 @@ node with the smallest id of a cycle left by concurrent moves."
       (or (and node (org-tasksync-node-get node "archived") t)
           (and parent (org-tasksync-effectively-archived-p state parent))))))
 
+(defun org-tasksync--state-scope (state)
+  "Hash table of the ids in scope in STATE: created headings with a TODO
+keyword and their effective ancestors (protocol §3.4)."
+  (org-tasksync--memo state 'scope nil
+    (let ((scope (make-hash-table :test 'equal)))
+      (maphash (lambda (id node)
+                 (when (and (org-tasksync-node-created node)
+                            (not (org-tasksync--internal-id-p id))
+                            (org-tasksync-node-get node "todo"))
+                   ;; The ancestors of an id in scope are in scope already.
+                   (cl-loop for a in (cons id (org-tasksync--ancestors state id))
+                            until (gethash a scope)
+                            do (puthash a t scope))))
+               (org-tasksync-state-nodes state))
+      scope)))
+
+(defun org-tasksync--in-state-scope-p (state id)
+  (gethash id (org-tasksync--state-scope state)))
+
+(defun org-tasksync--synced-fields (entry node)
+  "Fields synced for a heading read as ENTRY whose merged state is NODE.
+Either may be nil.  All fields when either has a TODO keyword, else the
+context fields: a heading that just gained or lost its keyword is
+compared and written in full once."
+  (if (or (and entry (org-tasksync-entry-get entry "todo"))
+          (and node (org-tasksync-node-get node "todo")))
+      org-tasksync-fields
+    org-tasksync-context-fields))
+
 (defun org-tasksync--internal-id-p (id)
   "Non-nil for ids of pseudo headings, which are never written to org."
   (string-prefix-p "#" id))
@@ -969,7 +1003,8 @@ opened in BODY, gets a leading space."
   "A heading as read from an org file."
   id parent file
   (values (make-hash-table :test 'equal))
-  (conflict-keys nil :documentation "keys of the CONFLICT drawers it shows"))
+  (conflict-keys nil :documentation "keys of the CONFLICT drawers it shows")
+  (local-scope nil :documentation "non-nil if it or a heading below it has a TODO keyword"))
 
 (defun org-tasksync-entry-get (entry field)
   (gethash field (org-tasksync-entry-values entry)
@@ -1060,17 +1095,40 @@ opened in BODY, gets a leading space."
         (beginning-of-line)
         (when (org-at-heading-p) ,@body)))))
 
+(defmacro org-tasksync--do-headings-in-scope (mark &rest body)
+  "Run BODY at every heading of the current buffer, in document order.
+BODY returns a value for the heading.  Once a heading with a TODO
+keyword is reached, MARK, a function, is called with the values of it
+and of each of its ancestors not marked before."
+  (declare (indent 1))
+  (let ((stack (make-symbol "stack")) (comp (make-symbol "comp"))
+        (cell (make-symbol "cell")) (c (make-symbol "c")))
+    `(let (,stack)
+       (org-tasksync--do-headings
+         (let ((,comp (org-heading-components)))
+           (while (and ,stack (>= (car (car ,stack)) (nth 0 ,comp))) (pop ,stack))
+           ;; (LEVEL VALUE MARKED)
+           (let ((,cell (list (nth 0 ,comp) (progn ,@body) nil)))
+             (push ,cell ,stack)
+             (when (nth 2 ,comp)
+               ;; The ancestors of a marked heading are marked already.
+               (cl-loop for ,c in ,stack until (nth 2 ,c)
+                        do (setf (nth 2 ,c) t)
+                        (funcall ,mark (nth 1 ,c))))))))))
+
 (defun org-tasksync--parse-buffer (relfile)
   "Return the entries of the current buffer, in document order.
+Every heading with an ID is read, in scope or not.
 The result is reused while the buffer is not modified."
   (if (and org-tasksync--parsed
            (= (car org-tasksync--parsed) (buffer-chars-modified-tick))
            (equal (cadr org-tasksync--parsed) relfile))
       (cddr org-tasksync--parsed)
     (let (entries)
-      (org-tasksync--do-headings
-        (let ((e (org-tasksync--read-entry relfile)))
-          (when (org-tasksync-entry-id e) (push e entries))))
+      (org-tasksync--do-headings-in-scope
+          (lambda (e) (when e (setf (org-tasksync-entry-local-scope e) t)))
+        (and (org-entry-get nil "ID")
+             (car (push (org-tasksync--read-entry relfile) entries))))
       (setq entries (nreverse entries))
       (setq org-tasksync--parsed (cons (buffer-chars-modified-tick) (cons relfile entries)))
       entries)))
@@ -1082,21 +1140,32 @@ Lisp implementation `org-id-uuid' gives the same kind of ID."
   (if (eq org-id-method 'uuid) (org-id-uuid) (org-id-new)))
 
 (defun org-tasksync--ensure-ids ()
-  "Give every heading of the current buffer an ID property."
-  (org-tasksync--do-headings
-    (unless (org-entry-get nil "ID")
-      (let ((id (org-tasksync--new-id)))
-        (if (org-get-property-block)
-            (org-entry-put nil "ID" id)
-          ;; Much faster than `org-entry-put' when there is no drawer yet,
-          ;; which matters for the first sync of a large file.
-          (save-excursion
-            (forward-line 1)
-            (when (looking-at-p org-planning-line-re) (forward-line 1))
-            (unless (bolp) (insert "\n"))
-            (insert ":PROPERTIES:\n:ID:       " id "\n:END:\n")))
-        (when (and org-id-track-globally buffer-file-name)
-          (org-id-add-location id buffer-file-name))))))
+  "Give an ID property to every heading of the current buffer that has a
+TODO keyword or one below it.  Other headings are left as they are."
+  (let (positions)
+    (org-tasksync--do-headings-in-scope (lambda (pos) (push pos positions))
+      (point))
+    ;; From the end, so that inserting keeps the other positions valid.
+    (org-with-wide-buffer
+     (dolist (pos (sort positions #'>))
+       (goto-char pos)
+       (org-tasksync--ensure-id)))))
+
+(defun org-tasksync--ensure-id ()
+  "Give the heading at point an ID property, unless it has one."
+  (unless (org-entry-get nil "ID")
+    (let ((id (org-tasksync--new-id)))
+      (if (org-get-property-block)
+          (org-entry-put nil "ID" id)
+        ;; Much faster than `org-entry-put' when there is no drawer yet,
+        ;; which matters for the first sync of a large file.
+        (save-excursion
+          (forward-line 1)
+          (when (looking-at-p org-planning-line-re) (forward-line 1))
+          (unless (bolp) (insert "\n"))
+          (insert ":PROPERTIES:\n:ID:       " id "\n:END:\n")))
+      (when (and org-id-track-globally buffer-file-name)
+        (org-id-add-location id buffer-file-name)))))
 
 (cl-defstruct (org-tasksync--place (:constructor org-tasksync--place-make) (:copier nil))
   "Where a heading with a given ID is."
@@ -1138,15 +1207,15 @@ the first one."
         (cl-find-if-not (lambda (p) (gethash (org-tasksync--place-parent p) renamed)) places)
         (car places))))
 
-(defun org-tasksync--fix-duplicate-ids (buffers)
-  "Give a new ID to all but one heading of each ID used twice in BUFFERS.
+(defun org-tasksync--fix-duplicate-ids (buffers ids)
+  "Give a new ID to all but one heading of each of IDS used twice in BUFFERS.
 Copying a subtree in org copies its IDs.  IDs are decided from the top
 level down, so that the children of a heading that got a new ID get new
 IDs too.  Return the number of headings that got a new ID."
   (let ((renamed (make-hash-table :test 'equal))
         (fixed 0)
         dups)
-    (maphash (lambda (id ps) (when (cdr ps) (push (cons id ps) dups)))
+    (maphash (lambda (id ps) (when (and (cdr ps) (member id ids)) (push (cons id ps) dups)))
              (org-tasksync--id-places buffers))
     (setq dups (sort dups (lambda (a b)
                             (< (apply #'min (mapcar #'org-tasksync--place-level (cdr a)))
@@ -1188,22 +1257,23 @@ Return non-nil on success."
     (end-of-line)
     (when (eobp) (insert "\n"))))
 
-(defun org-tasksync--write-heading-line (values archived-tag)
+(defun org-tasksync--write-heading-line (get archived-tag)
+  "Rewrite the heading line with the values GET returns for each field."
   (save-excursion
     (org-back-to-heading t)
     (let* ((level (org-current-level))
-           (todo (gethash "todo" values))
+           (todo (funcall get "todo"))
            (_ (when (and todo (not (member todo org-todo-keywords-1)))
                 (org-tasksync--warn-once
                  (cons 'keyword todo)
                  (format "TODO キーワード %s は、この Emacs の org-todo-keywords にありません。見出しはタイトルの一部として表示されます。すべての Emacs で同じ org-todo-keywords を使ってください。" todo))))
-           (prio (gethash "priority" values))
-           (tags (append (gethash "tags" values)
+           (prio (funcall get "priority"))
+           (tags (append (funcall get "tags")
                          (and archived-tag (list org-archive-tag))))
            (line (concat (make-string level ?*) " "
                          (if todo (concat todo " ") "")
                          (if prio (format "[#%s] " prio) "")
-                         (org-tasksync-sanitize-title (gethash "title" values))
+                         (org-tasksync-sanitize-title (funcall get "title"))
                          (if tags (concat " :" (string-join tags ":") ":") ""))))
       (delete-region (line-beginning-position) (line-end-position))
       (insert line)
@@ -1268,17 +1338,19 @@ Return non-nil on success."
             "\n:END:\n")))
 
 (defun org-tasksync--write-entry (node entry rendered)
-  "Make the heading at point match NODE.  ENTRY is what it contains now.
-RENDERED lists the keys of conflicts already written as drawers."
-  (let* ((new (org-tasksync-node-values node))
-         (get-new (lambda (f) (org-tasksync-node-get node f)))
+  "Make the synced fields of the heading at point match NODE.
+ENTRY is what it contains now.  RENDERED lists the keys of conflicts
+already written as drawers."
+  (let* ((fields (org-tasksync--synced-fields entry node))
          (get-old (lambda (f) (if entry (org-tasksync-entry-get entry f)
                                 (org-tasksync--normalize f nil))))
+         (get-new (lambda (f) (if (member f fields) (org-tasksync-node-get node f)
+                                (funcall get-old f))))
          (changed (lambda (f) (not (org-tasksync--same-in-org-p
                                     f (funcall get-new f) (funcall get-old f)))))
          (archived-tag (and (eq org-tasksync-archive-method 'tag) (funcall get-new "archived"))))
     (when (cl-some changed '("title" "todo" "priority" "tags" "archived"))
-      (org-tasksync--write-heading-line new archived-tag))
+      (org-tasksync--write-heading-line get-new archived-tag))
     (when (cl-some changed '("scheduled" "deadline" "todo"))
       (let* ((todo-changed (funcall changed "todo"))
              (now-done (member (funcall get-new "todo") org-done-keywords))
@@ -1295,13 +1367,13 @@ RENDERED lists the keys of conflicts already written as drawers."
       (org-tasksync--write-properties (funcall get-new "properties") (funcall get-old "properties")))
     (when (funcall changed "body")
       (org-tasksync--write-body (funcall get-new "body")))
-    (dolist (c (org-tasksync--open-conflicts node))
+    (dolist (c (and (member "body" fields) (org-tasksync--open-conflicts node)))
       (unless (member (plist-get c :key) rendered)
         (org-tasksync--write-conflict
          (plist-get c :value)
          (format "競合で退避した本文（%s, %s）[%s]"
                  (plist-get c :dev) (plist-get c :ts) (plist-get c :key)))))
-    (when entry
+    (when (and entry (member "body" fields))
       (dolist (key (org-tasksync-entry-conflict-keys entry))
         (when (org-tasksync--resolved-p node key)
           (org-tasksync--delete-conflict-drawer key))))))
@@ -1453,7 +1525,10 @@ read a heading differently from what was written (a title that starts
 with a TODO keyword, an unknown keyword, a body starting with a drawer);
 comparing later edits with SHOWN keeps that from looking like an edit."
   (let* ((node (org-tasksync--node state id))
-         (written (cl-loop for f in org-tasksync-fields
+         ;; Only the synced fields: one left out is sent once the heading
+         ;; gets a TODO keyword (`org-tasksync--field-ops').
+         (fields (org-tasksync--synced-fields (and (org-tasksync-entry-p shown) shown) node))
+         (written (cl-loop for f in fields
                            collect (cons f (org-tasksync-node-get node f)))))
     (puthash id
              (org-tasksync-base--make
@@ -1461,7 +1536,7 @@ comparing later edits with SHOWN keeps that from looking like an edit."
               :parent (org-tasksync-effective-parent state id)
               :file (org-tasksync-effective-file state id)
               :values (cond ((org-tasksync-entry-p shown)
-                             (cl-loop for f in org-tasksync-fields
+                             (cl-loop for f in fields
                                       collect (cons f (org-tasksync-entry-get shown f))))
                             ((eq shown :hidden)
                              (cons (cons "archived" t) (assoc-delete-all "archived" (copy-alist written))))
@@ -1524,8 +1599,7 @@ file: leaving it out would make that heading look deleted."
    (append (org-tasksync--configured-files)
            (org-tasksync--org-buffer-files)
            (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
-                    when (and (org-tasksync--created-p state id)
-                              (not (org-tasksync--internal-id-p id))
+                    when (and (org-tasksync--in-state-scope-p state id)
                               (not (org-tasksync-effectively-archived-p state id)))
                     collect (org-tasksync--absolute (org-tasksync-effective-file state id)))
            (cl-loop for base being the hash-values of org-tasksync--bases
@@ -1593,20 +1667,31 @@ files are then written again from the logs."
     (unless (and (< n k) (or (= n 1) (< (* 2 n) k)))
       (setf (org-tasksync--run-missing run) nil))))
 
+(defun org-tasksync--entry-in-scope-p (state entry)
+  "Non-nil if ENTRY is synced: it or a heading below it has a TODO keyword
+here, or its id is in scope in STATE."
+  (or (org-tasksync-entry-local-scope entry)
+      (org-tasksync--in-state-scope-p state (org-tasksync-entry-id entry))))
+
 (defun org-tasksync--entries-of (run)
   "Entries of the buffers RUN read, in document order."
   (cl-loop for (buf . rel) in (org-tasksync--run-buffers run)
            append (with-current-buffer buf (org-tasksync--parse-buffer rel))))
 
 (defun org-tasksync--resolve-duplicates (run)
-  "Give copied IDs new values, when the buffers RUN read contain some."
-  (let ((seen (make-hash-table :test 'equal)))
-    (when (cl-some (lambda (e)
-                     (let ((id (org-tasksync-entry-id e)))
-                       (prog1 (gethash id seen) (puthash id t seen))))
-                   (org-tasksync--entries-of run))
+  "Give copied IDs new values, when the buffers RUN read contain some.
+IDs of headings out of scope are left alone, even when copied."
+  (let ((seen (make-hash-table :test 'equal))
+        (state (org-tasksync--run-state run))
+        dups)
+    (dolist (e (org-tasksync--entries-of run))
+      (let ((id (org-tasksync-entry-id e)))
+        (when (gethash id seen) (push id dups))
+        (puthash id (or (gethash id seen) (org-tasksync--entry-in-scope-p state e)) seen)))
+    (setq dups (cl-remove-if-not (lambda (id) (gethash id seen)) (delete-dups dups)))
+    (when dups
       (setf (org-tasksync--run-duplicates run)
-            (org-tasksync--fix-duplicate-ids (org-tasksync--run-buffers run)))
+            (org-tasksync--fix-duplicate-ids (org-tasksync--run-buffers run) dups))
       (dolist (b (org-tasksync--run-buffers run))
         (org-tasksync--touch run (car b))))))
 
@@ -1640,11 +1725,13 @@ files are then written again from the logs."
 (defun org-tasksync--make-op (kind id &rest props)
   (apply #'org-tasksync-op--make :op kind :id id props))
 
-(defun org-tasksync--field-ops (id entry base node)
-  "`set' operations for the fields of ENTRY edited since BASE was written.
+(defun org-tasksync--field-ops (id entry base node fields)
+  "`set' operations for the FIELDS of ENTRY edited since BASE was written.
 A field counts as edited when it differs from what org read back after
-writing, and from the merged state (otherwise the edit is known already)."
-  (cl-loop for f in org-tasksync-fields
+writing, and from the merged state (otherwise the edit is known already).
+A field BASE lacks was not synced before (the heading had no TODO
+keyword): its local value is sent unless the merged state has it."
+  (cl-loop for f in fields
            for v = (org-tasksync-entry-get entry f)
            unless (or (org-tasksync--same-in-org-p f v (org-tasksync-base-get base f))
                       (org-tasksync--same-in-org-p f v (org-tasksync-node-get node f)))
@@ -1677,26 +1764,28 @@ writing, and from the merged state (otherwise the edit is known already)."
   "Operations for the local edits of ENTRY.
 BASE is what this device last wrote for the same id (or nil) and NODE
 the merged state of the id (or nil)."
-  (let ((id (org-tasksync-entry-id entry)))
+  (let ((id (org-tasksync-entry-id entry))
+        (fields (org-tasksync--synced-fields entry node)))
     (cond
      ((not (and node (org-tasksync-node-created node)))
       (list (org-tasksync--make-op
              "create" id
              :parent (org-tasksync-entry-parent entry)
              :file (org-tasksync-entry-file entry)
-             :fields (cl-loop for f in org-tasksync-fields
+             :fields (cl-loop for f in fields
                               collect (cons f (org-tasksync-entry-get entry f))))))
      ;; Nothing to compare with (a new device, a deleted cache): the merged
      ;; state wins, and a different local body is kept in a local drawer.
      ((or (null base) (eq org-tasksync--bulk-decision 'discard))
       (let ((local (org-tasksync-entry-get entry "body")))
-        (unless (or (string-empty-p local)
+        (unless (or (not (member "body" fields))
+                    (string-empty-p local)
                     (org-tasksync--same-in-org-p "body" local (org-tasksync-node-get node "body")))
           (puthash id local (org-tasksync--run-adopted run))))
       nil)
      (t
-      (append (org-tasksync--field-ops id entry base node)
-              (org-tasksync--resolve-ops id entry base node)
+      (append (org-tasksync--field-ops id entry base node fields)
+              (and (member "body" fields) (org-tasksync--resolve-ops id entry base node))
               (org-tasksync--move-ops (org-tasksync--run-state run) id entry base))))))
 
 (defun org-tasksync--moved-away-with-ancestor-p (id entries)
@@ -1731,7 +1820,9 @@ waiting there to be saved."
                  (when (and (not (gethash id (org-tasksync--run-entries run)))
                             (member (org-tasksync-base-file base) gone)
                             (not (org-tasksync-base-get base "archived"))
-                            (org-tasksync--created-p state id)
+                            ;; A heading out of scope may be deleted: it is
+                            ;; a note, and notes are not synced.
+                            (org-tasksync--in-state-scope-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
                             ;; Moved away inside an archived subtree, not deleted.
                             (not (org-tasksync--moved-away-with-ancestor-p
@@ -1762,6 +1853,7 @@ configuration does not expire on the other devices (protocol §3.3)."
     (append (org-tasksync--keyword-ops run)
             (cl-loop for e in (org-tasksync--run-entry-list run)
                      for id = (org-tasksync-entry-id e)
+                     when (org-tasksync--entry-in-scope-p state e)
                      append (org-tasksync--diff-entry run e (gethash id org-tasksync--bases)
                                                       (org-tasksync--node state id)))
             (org-tasksync--vanished-ops run))))
@@ -1785,13 +1877,20 @@ configuration does not expire on the other devices (protocol §3.3)."
 
 ;;;;; Step 4: writing the merged state
 
-(defun org-tasksync--ids-to-write (state)
-  "Created headings, parents before children, siblings in creation order."
-  (let ((ids (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
-                      when (and (org-tasksync--created-p state id)
-                                (not (org-tasksync--internal-id-p id)))
-                      collect (list id (length (org-tasksync--ancestors state id))
-                                    (org-tasksync-node-created-op (org-tasksync--node state id))))))
+(defun org-tasksync--ids-to-write (run)
+  "Created headings in scope, parents before children, siblings in creation order.
+A heading in scope only here, by its TODO keyword, is written too: the
+merged state may have removed that keyword."
+  (let* ((state (org-tasksync--run-state run))
+         (entries (org-tasksync--run-entries run))
+         (ids (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
+                       when (and (org-tasksync--created-p state id)
+                                 (not (org-tasksync--internal-id-p id))
+                                 (or (org-tasksync--in-state-scope-p state id)
+                                     (let ((e (gethash id entries)))
+                                       (and e (org-tasksync-entry-local-scope e)))))
+                       collect (list id (length (org-tasksync--ancestors state id))
+                                     (org-tasksync-node-created-op (org-tasksync--node state id))))))
     (mapcar #'car
             (sort ids (lambda (a b)
                         (cond ((/= (nth 1 a) (nth 1 b)) (< (nth 1 a) (nth 1 b)))
@@ -1820,22 +1919,25 @@ configuration does not expire on the other devices (protocol §3.3)."
   "Non-nil if ENTRY already shows ID as the merged state wants it.
 The values match when ENTRY has the merged values, or when CACHED says
 the merged values were written last time and ENTRY is what org read back."
-  (let ((state (org-tasksync--run-state run))
-        (node (org-tasksync--node (org-tasksync--run-state run) id))
-        (rendered (org-tasksync--rendered id)))
+  (let* ((state (org-tasksync--run-state run))
+         (node (org-tasksync--node (org-tasksync--run-state run) id))
+         (rendered (org-tasksync--rendered id))
+         (fields (org-tasksync--synced-fields entry node))
+         (body (member "body" fields)))
     (and (equal (org-tasksync-entry-parent entry) (org-tasksync-effective-parent state id))
          (equal (org-tasksync-entry-file entry) (org-tasksync-effective-file state id))
          (not (and (org-tasksync-node-get node "archived")
                    (eq org-tasksync-archive-method 'move)))
          (not (gethash id (org-tasksync--run-adopted run)))
-         (cl-every (lambda (c) (member (plist-get c :key) rendered))
-                   (org-tasksync--open-conflicts node))
-         (not (cl-some (lambda (key) (org-tasksync--resolved-p node key))
-                       (org-tasksync-entry-conflict-keys entry)))
+         (or (not body)
+             (and (cl-every (lambda (c) (member (plist-get c :key) rendered))
+                            (org-tasksync--open-conflicts node))
+                  (not (cl-some (lambda (key) (org-tasksync--resolved-p node key))
+                                (org-tasksync-entry-conflict-keys entry)))))
          (or cached
              (cl-every (lambda (f) (org-tasksync--same-in-org-p
                                     f (org-tasksync-node-get node f) (org-tasksync-entry-get entry f)))
-                       org-tasksync-fields)))))
+                       fields)))))
 
 (defun org-tasksync--read-back (buf id file)
   "The entry of ID as org reads it in BUF now, or `:written' if not found."
@@ -1998,7 +2100,7 @@ Return what `org-tasksync--apply-node' returns."
 (defun org-tasksync--apply (run)
   "Write the merged state into the org files and record it in the cache."
   (let ((state (org-tasksync--run-state run)))
-    (dolist (id (org-tasksync--ids-to-write state))
+    (dolist (id (org-tasksync--ids-to-write run))
       (pcase (org-tasksync--apply-node run id)
         (:unchanged)
         (:written (org-tasksync--record-base state id))
