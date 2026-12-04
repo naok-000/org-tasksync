@@ -39,6 +39,7 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           xcodebuild -version
       - name: Test
+        shell: bash  # -o pipefail, so a failure is not hidden by tee
         run: swift test --package-path ios/TaskSyncCore 2>&1 | tee swift-test.log
       - name: Review performance numbers
         if: always()

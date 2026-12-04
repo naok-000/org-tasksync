@@ -3,6 +3,7 @@ import XCTest
 
 /// Reproductions of issues found in review. `XCTExpectFailure` marks a problem
 /// that is not fixed yet, so the suite stays green while documenting it.
+@MainActor
 final class ReviewTests: XCTestCase {
     /// TaskDetailView commits the memo with `TaskActions.set(model.node(id), ...)`,
     /// so `base` is the body stamp at commit time, not when editing started.
