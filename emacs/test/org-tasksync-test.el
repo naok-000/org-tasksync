@@ -79,6 +79,7 @@
           (org-tags-column 0)
           (system-time-locale "C")
           (org-tasksync--log-cache (make-hash-table :test 'equal))
+          (org-tasksync--snapshot-cache (make-hash-table :test 'equal))
           (org-tasksync--writer-id nil)
           (org-tasksync--last-seq 0))
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
@@ -159,10 +160,20 @@
           (plist-put org-tasksync-test--iphone-seq (intern org-tasksync-test--base) seq))))
 
 (defun org-tasksync-test--own-log-files ()
-  (directory-files (org-tasksync--log-dir) t (concat "\\`" (regexp-quote (org-tasksync--writer)))))
+  (directory-files (org-tasksync--log-dir) t
+                   (concat "\\`" (regexp-quote (org-tasksync--writer)) "\\.[0-9-]+\\.jsonl\\'")))
+
+(defun org-tasksync-test--iphone-delete-covered ()
+  "Delete the iPhone's log files that snapshots include, as the app does."
+  (let ((covered (gethash org-tasksync-test--iphone-writer
+                          (org-tasksync-state-coverage (org-tasksync--snapshot-state)) 0)))
+    (dolist (f (directory-files (org-tasksync--log-dir) t "\\`iphone@.*\\.jsonl\\'"))
+      (let ((log (org-tasksync--read-log-file f org-tasksync-test--iphone-writer nil)))
+        (when (<= (org-tasksync--log-last-seq log) covered)
+          (delete-file f))))))
 
 (defun org-tasksync-test--state ()
-  (org-tasksync-reduce (org-tasksync--read-all-ops)))
+  (org-tasksync--merged-state))
 
 (defun org-tasksync-test--get (id field)
   (org-tasksync-node-get (org-tasksync--node (org-tasksync-test--state) id) field))
@@ -1134,6 +1145,286 @@
       (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))
       (should (= 4 (plist-get org-tasksync--last-report :unsupported))))))
 
+;;;; Snapshots
+
+(defun org-tasksync-test--summary (state)
+  "Everything STATE says, for comparing two ways of merging the same ops."
+  (let (rows)
+    (maphash
+     (lambda (id n)
+       (let ((key (lambda (op) (and op (list (org-tasksync--op-key op) (org-tasksync-op-op op))))))
+         (push (list id
+                     (funcall key (org-tasksync-node-created-op n))
+                     (org-tasksync-node-parent n) (org-tasksync-node-file n)
+                     (funcall key (org-tasksync-node-place-op n))
+                     (sort (cl-loop for f being the hash-keys of (org-tasksync-node-stamps n)
+                                    using (hash-values op)
+                                    collect (list f (org-tasksync-node-get n f) (funcall key op)))
+                           (lambda (a b) (string< (car a) (car b))))
+                     (funcall key (org-tasksync-node-body-create n))
+                     (sort (mapcar (lambda (c) (org-tasksync--op-key (plist-get c :op)))
+                                   (org-tasksync-node-candidates n))
+                           #'string<)
+                     (org-tasksync-node-conflicts n)
+                     (org-tasksync-effective-parent state id)
+                     (org-tasksync-effective-file state id)
+                     (org-tasksync-effectively-archived-p state id))
+               rows)))
+     (org-tasksync-state-nodes state))
+    (list (org-tasksync-state-max-ts state)
+          (sort rows (lambda (a b) (string< (car a) (car b)))))))
+
+(ert-deftest org-tasksync-test-compact-then-new-device ()
+  "A device that starts after compaction gets everything from the snapshot."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n本文\n* プロジェクト\n** TODO 子\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "一")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo") (value . "DONE")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (let ((before (org-tasksync-test--summary (org-tasksync-test--state))))
+          (should (= 1 (org-tasksync-compact)))
+          (should (file-exists-p (org-tasksync--snapshot-file (org-tasksync--writer))))
+          (should-not (org-tasksync-test--own-log-files))
+          (clrhash org-tasksync--log-cache)
+          (should (equal before (org-tasksync-test--summary (org-tasksync-test--state))))
+          ;; Compacting again with nothing new changes nothing.
+          (should (= 0 (org-tasksync-compact)))))
+      (org-tasksync-test--iphone-delete-covered)
+      (should-not (directory-files (org-tasksync--log-dir) nil "\\`iphone"))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* DONE 一\n\\(?:.*\n\\)*本文\n\\* プロジェクト\n\\(?:.*\n\\)*\\*\\* TODO 子"
+                                (org-tasksync-test--read-org "inbox.org"))))
+      ;; The Mac goes on numbering its ops after the deleted ones.
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "子") (insert "供"))
+        (org-tasksync-test--sync)
+        (should (= 5 (cl-loop for op in (org-tasksync--read-all-ops)
+                              maximize (org-tasksync-op-seq op))))))))
+
+(ert-deftest org-tasksync-test-late-ops-after-compaction ()
+  "Ops from a device that was offline, older than the snapshot, still merge,
+and a body it edited without seeing the newer one is kept as a conflict."
+  (org-tasksync-test--with-sandbox
+    (let (id create-op)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "一"))
+        (setq create-op (gethash "body" (org-tasksync-node-stamps
+                                         (org-tasksync--node (org-tasksync-test--state) id))))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "元の本文") (replace-match "Mac の本文"))
+        (org-tasksync-test--sync)
+        (org-tasksync-compact))
+      ;; The iPad edited right after seeing the create, but its log arrives only now.
+      (let ((ts (org-tasksync--ms-to-ts (1+ (org-tasksync--ts-to-ms (org-tasksync-op-ts create-op))))))
+        (write-region (concat (json-serialize
+                               `((v . 3) (op . "set") (id . ,id) (field . "body") (value . "iPad の本文")
+                                 (base . ,(org-tasksync--op-key create-op)) (ts . ,ts)
+                                 (dev . "ipad@offln01") (seq . 1)))
+                              "\n"
+                              (json-serialize
+                               `((v . 3) (op . "set") (id . ,id) (field . "priority") (value . "A")
+                                 (ts . ,ts) (dev . "ipad@offln01") (seq . 2)))
+                              "\n")
+                      nil (org-tasksync--log-file "ipad@offln01" ts) nil 'silent))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (let ((text (org-tasksync-test--read-org "inbox.org")))
+          (should (string-match-p "^\\* TODO \\[#A\\] 一" text))
+          (should (string-match-p "^Mac の本文$" text))
+          (should (string-match-p ":CONFLICT:\n- .*\\[ipad@offln01:1\\]\niPad の本文\n:END:" text)))))))
+
+(ert-deftest org-tasksync-test-unreadable-snapshot-stops-sync ()
+  "A snapshot this version cannot read stops the sync instead of being skipped."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO 二\n"))
+      (let ((logs (mapcar (lambda (f) (file-attribute-size (file-attributes f)))
+                          (org-tasksync-test--own-log-files))))
+        (dolist (case '("{\"v\":4,\"snapshot\":\"linux@abcdef\",\"covers\":{},\"max_ts\":\"\",\"nodes\":0}\n"
+                        "{\"v\":3,\"snapshot\":\"linux@abcdef\",\"covers\":{},\"max_ts\":\"\",\"nodes\":1}\n"
+                        "E1:AAAA\n"))
+          (write-region case nil (org-tasksync--snapshot-file "linux@abcdef") nil 'silent)
+          (should-error (org-tasksync-sync-local) :type 'user-error)
+          (should (equal logs (mapcar (lambda (f) (file-attribute-size (file-attributes f)))
+                                      (org-tasksync-test--own-log-files)))))))))
+
+(ert-deftest org-tasksync-test-compact-refuses-unreadable-lines ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (write-region "{\"v\":4,\"op\":\"create\",\"id\":\"n1\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@test01\",\"seq\":1}\n"
+                    nil (org-tasksync--log-file org-tasksync-test--iphone-writer "2026-12-01T00:00:00.000Z")
+                    nil 'silent)
+      (should-error (org-tasksync-compact) :type 'user-error)
+      (should-not (org-tasksync--snapshot-files)))))
+
+(ert-deftest org-tasksync-test-compaction-runs-by-itself ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (let ((org-tasksync-compact-threshold 3))
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (org-tasksync-sync-local)
+        (should-not (org-tasksync--snapshot-files))
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
+        (org-tasksync-sync-local)
+        (should (org-tasksync--snapshot-files))
+        (should-not (org-tasksync-test--own-log-files))
+        (should (= 0 (org-tasksync-sync-local)))))))
+
+(ert-deftest org-tasksync-test-snapshot-of-other-device-deletes-own-logs ()
+  "A device deletes its log files that another device's snapshot includes."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "linux"
+      (org-tasksync-test--write-org "inbox.org" "* TODO Linux のタスク\n")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (org-tasksync-compact))
+    (org-tasksync-test--as "linux"
+      (should (org-tasksync-test--own-log-files))
+      (org-tasksync-test--sync)
+      (should-not (org-tasksync-test--own-log-files))
+      (should (string-match-p "Linux のタスク" (org-tasksync-test--read-org "inbox.org"))))))
+
+(ert-deftest org-tasksync-test-encrypted-snapshot ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-encryption-key (base64-encode-string (make-string 32 ?k) t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-compact)
+        (let ((text (with-temp-buffer
+                      (insert-file-contents (org-tasksync--snapshot-file (org-tasksync--writer)))
+                      (buffer-string))))
+          (should-not (string-match-p "秘密\\|mac@" text))
+          (should (cl-every (lambda (l) (string-prefix-p "E1:" l)) (split-string text "\n" t)))))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 秘密" (org-tasksync-test--read-org "inbox.org")))))))
+
+;;;;; Randomized: snapshots and logs against replaying every op
+
+(defun org-tasksync-test--random-ops (count)
+  "COUNT random ops of four writers that see each other's ops now and then.
+One writer is mostly offline and its clock is behind, so that its ops
+arrive late and sort before ops that a snapshot already includes."
+  (let* ((writers (list (list :dev "mac@aaaaaa" :skew 0 :sync 6)
+                        (list :dev "linux@bbbbbb" :skew 3000 :sync 5)
+                        (list :dev "iphone@cccccc" :skew -2000 :sync 5)
+                        (list :dev "ipad@dddddd" :skew -600000 :sync 1)))
+         (seen (make-hash-table :test 'equal))  ; dev -> ops it has seen
+         (all nil)
+         (clock 1796000000000)
+         (pick (lambda (l) (and l (nth (random (length l)) l))))
+         (text (lambda () (funcall pick '("" "a" "b" "c" "本文")))))
+    (dotimes (_ count)
+      (cl-incf clock (random 2000))
+      (let* ((w (funcall pick writers))
+             (dev (plist-get w :dev)))
+        (when (< (random 10) (plist-get w :sync))
+          (puthash dev (copy-sequence all) seen))
+        (let* ((view (gethash dev seen))
+               (state (org-tasksync-reduce view))
+               (ids (hash-table-keys (org-tasksync-state-nodes state)))
+               (id (funcall pick ids))
+               (node (and id (org-tasksync--node state id)))
+               (seq (1+ (or (cl-loop for op in all when (equal (org-tasksync-op-dev op) dev)
+                                     maximize (org-tasksync-op-seq op))
+                            0)))
+               (ts (org-tasksync--ms-to-ts
+                    (max (+ clock (plist-get w :skew))
+                         (1+ (org-tasksync--ts-to-ms (org-tasksync-state-max-ts state))))))
+               (op (pcase (if id (random 9) 0)
+                     ((or 0 1)
+                      (org-tasksync-op--make
+                       :op "create" :id (if (and id (= 1 (random 4))) id (format "n%d" (random 1000)))
+                       :parent (funcall pick (cons nil ids))
+                       :file (funcall pick '("a.org" "b.org"))
+                       :fields (cl-loop for f in '("title" "body" "todo")
+                                        when (= 0 (random 2))
+                                        collect (cons f (if (equal f "todo") "TODO" (funcall text))))))
+                     (2 (org-tasksync-op--make :op "move" :id id :parent (funcall pick (cons nil ids))
+                                               :file (funcall pick '("a.org" "b.org"))))
+                     ((or 3 4 5)
+                      (org-tasksync-op--make
+                       :op "set" :id id :field "body" :value (funcall text)
+                       :base (pcase (random 4)
+                               (0 nil)
+                               (1 (let ((c (funcall pick (org-tasksync-node-candidates node))))
+                                    (and c (org-tasksync--op-key (plist-get c :op)))))
+                               (_ (org-tasksync--body-key node)))))
+                     (6 (org-tasksync-op--make :op "set" :id id :field "title" :value (funcall text)))
+                     (7 (org-tasksync-op--make :op "set" :id id :field "archived" :value (= 0 (random 2))))
+                     (8 (let ((c (funcall pick (org-tasksync-node-conflicts node))))
+                          (if c
+                              (org-tasksync-op--make :op "set" :id id
+                                                     :field (org-tasksync--conflict-field (plist-get c :key))
+                                                     :value "resolved")
+                            (org-tasksync-op--make :op "set" :id id :field "todo" :value "DONE")))))))
+          (setf (org-tasksync-op-ts op) ts
+                (org-tasksync-op-dev op) dev
+                (org-tasksync-op-seq op) seq)
+          ;; Through JSON, as another device would read it.
+          (push (org-tasksync--json-to-op (org-tasksync--parse-json (org-tasksync--op-to-json op))) all)
+          (puthash dev (cons (car all) (gethash dev seen)) seen))))
+    all))
+
+(defun org-tasksync-test--snapshot-round (ops dir)
+  "Merge OPS through random snapshots written to DIR and read back.
+Return the state, which must equal the state of replaying OPS."
+  (let ((snapshots nil)
+        (last (make-hash-table :test 'equal)))
+    (dolist (op ops)
+      (puthash (org-tasksync-op-dev op)
+               (max (org-tasksync-op-seq op) (gethash (org-tasksync-op-dev op) last 0))
+               last))
+    (dotimes (k (1+ (random 3)))
+      ;; Like a device that compacts after merging some of the snapshots.
+      (let* ((state (org-tasksync--join (cl-remove-if (lambda (_) (= 0 (random 2))) snapshots)))
+             (coverage (copy-hash-table (org-tasksync-state-coverage state)))
+             (writer (format "dev%d@snap%02d" k (random 100)))
+             (file (expand-file-name (concat writer ".snapshot.jsonl") dir))
+             (key (and (= 0 (random 8)) (make-string 32 ?k))))
+        (maphash (lambda (w max)
+                   (let ((c (gethash w coverage 0)))
+                     (puthash w (+ c (random (1+ (- max c)))) coverage)))
+                 last)
+        (org-tasksync-reduce (cl-remove-if-not (lambda (op) (org-tasksync--covered-p coverage op)) ops)
+                             state)
+        (setf (org-tasksync-state-coverage state) coverage)
+        (let ((coding-system-for-write 'utf-8-unix))
+          (write-region (org-tasksync--snapshot-text state writer key) nil file nil 'silent))
+        (push (org-tasksync--read-snapshot file writer key) snapshots)))
+    (org-tasksync-reduce ops (org-tasksync--join snapshots))))
+
+(defun org-tasksync-test--snapshot-fuzz (runs count)
+  "Return the seeds among RUNS whose snapshot merge differs from a full replay."
+  (let ((dir (make-temp-file "org-tasksync-snap" t))
+        (failed nil))
+    (unwind-protect
+        (dotimes (seed runs)
+          (random (format "snapshot-%d" seed))
+          (let* ((ops (org-tasksync-test--random-ops count))
+                 (want (org-tasksync-test--summary (org-tasksync-reduce ops)))
+                 (got (org-tasksync-test--summary (org-tasksync-test--snapshot-round ops dir))))
+            (unless (equal want got) (push seed failed))))
+      (delete-directory dir t))
+    (nreverse failed)))
+
+(ert-deftest org-tasksync-test-snapshot-merge-equals-replay ()
+  "Snapshots merged with logs and with each other give the state of
+replaying all ops, including late ops and body conflicts."
+  (should (equal nil (org-tasksync-test--snapshot-fuzz 150 50))))
+
 ;;;; Git transport
 
 (defun org-tasksync-test--git-wait ()
@@ -1184,7 +1475,22 @@
           (let ((org-tasksync-directory (expand-file-name "sync-linux" org-tasksync-test--base)))
             (should (org-tasksync-test--git-wait))
             (org-tasksync-test--sync)
-            (should (string-match-p "^\\* TODO 二つ目" (org-tasksync-test--read-org "inbox.org")))))))))
+            (should (string-match-p "^\\* TODO 二つ目" (org-tasksync-test--read-org "inbox.org")))))
+        ;; Compaction: the snapshot and the deletions reach the other clone.
+        (let (mac-files)
+          (org-tasksync-test--as "mac"
+            (let ((org-tasksync-directory (expand-file-name "sync-mac" org-tasksync-test--base)))
+              (setq mac-files (mapcar #'file-name-nondirectory (org-tasksync-test--own-log-files)))
+              (should (> (org-tasksync-compact) 0))
+              (should (org-tasksync-test--git-wait))))
+          (org-tasksync-test--as "linux"
+            (let ((org-tasksync-directory (expand-file-name "sync-linux" org-tasksync-test--base)))
+              (should (org-tasksync-test--git-wait))
+              (should (org-tasksync--snapshot-files))
+              (dolist (f mac-files)
+                (should-not (file-exists-p (expand-file-name f (org-tasksync--log-dir)))))
+              (should (= 0 (org-tasksync-sync-local)))
+              (should (string-match-p "^\\* DONE Git で運ぶ" (org-tasksync-test--read-org "inbox.org"))))))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

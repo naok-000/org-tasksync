@@ -42,8 +42,13 @@
 (defun org-tasksync-bench--report (label value unit)
   (message "BENCH %-38s %10.2f %s" label value unit))
 
+(defvar org-tasksync-compact-threshold)
+
 (defun org-tasksync-bench-run ()
-  (let ((inhibit-message t))
+  ;; A branch that compacts by itself would do it in the middle; here it
+  ;; happens only at the marked step, so that before and after show.
+  (let ((inhibit-message t)
+        (org-tasksync-compact-threshold nil))
     (org-tasksync-test--with-sandbox
       (org-tasksync-test--as "mac"
         (org-tasksync-bench--corpus)
@@ -80,12 +85,20 @@
           (org-tasksync-bench--report "sync after 20000 iPhone ops" (org-tasksync-bench--time #'org-tasksync-sync-local) "s")
           (clrhash org-tasksync--log-cache)
           (org-tasksync-bench--report "sync at startup (log re-read)" (org-tasksync-bench--time #'org-tasksync-sync-local) "s")
+          (org-tasksync-bench--report "log before compaction" (/ (org-tasksync-bench--log-bytes) 1024.0) "KiB")
           ;; A branch that compacts logs does it here, through its own entry point.
           (when (fboundp 'org-tasksync-compact)
             (org-tasksync-bench--report "compaction" (org-tasksync-bench--time #'org-tasksync-compact) "s")
             (clrhash org-tasksync--log-cache)
             (org-tasksync-bench--report "sync at startup after compaction"
-                                        (org-tasksync-bench--time #'org-tasksync-sync-local) "s"))
+                                        (org-tasksync-bench--time #'org-tasksync-sync-local) "s")
+            (org-tasksync-bench--report "log after compaction" (/ (org-tasksync-bench--log-bytes) 1024.0) "KiB")
+            ;; The iPhone deletes its own files once a snapshot includes them.
+            (when (fboundp 'org-tasksync-test--iphone-delete-covered)
+              (org-tasksync-test--iphone-delete-covered)
+              (clrhash org-tasksync--log-cache)
+              (org-tasksync-bench--report "sync at startup after iPhone deletes"
+                                          (org-tasksync-bench--time #'org-tasksync-sync-local) "s")))
           (org-tasksync-bench--report "log total" (/ (org-tasksync-bench--log-bytes) 1024.0) "KiB"))))))
 
 (provide 'org-tasksync-bench)

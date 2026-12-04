@@ -132,6 +132,13 @@ unapplied until it is saved.  The buffer of the selected window is not
 saved by the timers, since its user may be typing."
   :type 'boolean)
 
+(defcustom org-tasksync-compact-threshold 5000
+  "Operations not yet in a snapshot that make a sync compact the logs.
+Compacting writes a snapshot of the merged state and deletes this
+device's log files it includes; see `org-tasksync-compact'.  nil means
+compact only when asked."
+  :type '(choice (const nil) integer))
+
 (defcustom org-tasksync-bulk-limit 30
   "Most headings one sync records changes for without asking.
 More usually means the org files were replaced (a checkout, a restored
@@ -142,7 +149,11 @@ records nothing and asks; see `org-tasksync-accept-bulk-changes' and
 
 ;;;; Constants and global state
 
-(defconst org-tasksync-format-version 2)
+(defconst org-tasksync-format-version 3
+  "Version written into operations and snapshots.")
+
+(defconst org-tasksync-readable-versions '(2 3)
+  "Operation versions this package reads (protocol §2).")
 
 (defconst org-tasksync-fields
   '("title" "todo" "priority" "tags" "scheduled" "deadline"
@@ -364,7 +375,7 @@ It must be relative, stay inside the org directory and end in .org."
         ((and (floatp v) (= v (ffloor v))) (truncate v))))
 
 (defun org-tasksync--valid-op-p (obj)
-  "Non-nil if OBJ, from `org-tasksync--parse-json', is a v2 operation with
+  "Non-nil if OBJ, from `org-tasksync--parse-json', is an operation with
 values of the right types (protocol §2)."
   (let* ((get (lambda (k) (cdr (assq k obj))))
          (has (lambda (k) (assq k obj)))
@@ -375,7 +386,7 @@ values of the right types (protocol §2)."
          (file (funcall get 'file))
          (field (funcall get 'field))
          (fields (funcall get 'fields)))
-    (and (eql (org-tasksync--integral (funcall get 'v)) org-tasksync-format-version)
+    (and (memql (org-tasksync--integral (funcall get 'v)) org-tasksync-readable-versions)
          (stringp (funcall get 'id))
          (stringp (funcall get 'dev))
          seq (> seq 0)
@@ -395,7 +406,7 @@ values of the right types (protocol §2)."
 
 (defun org-tasksync--json-to-op (obj)
   "Convert OBJ, a JSON object from `org-tasksync--parse-json', into an op.
-Return the symbol `unsupported' when it is not a valid v2 operation."
+Return the symbol `unsupported' when it is not a valid operation."
   (if (not (org-tasksync--valid-op-p obj))
       'unsupported
     (let ((get (lambda (k) (let ((v (cdr (assq k obj)))) (and (not (eq v :null)) v))))
@@ -604,6 +615,7 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
   "What was parsed of one log file."
   (offset 0) (digest nil :documentation "SHA-1 of the first OFFSET bytes")
   key ops
+  (last-seq 0 :documentation "largest seq of the ops in the file")
   (undecryptable 0) (unsupported 0) (invalid 0))
 
 (defun org-tasksync--parse-line (line writer key log)
@@ -618,10 +630,22 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
            (cl-incf (org-tasksync--log-invalid log)) nil)
           (t op))))
 
-(defun org-tasksync--read-log-file (file writer key)
+(defun org-tasksync--last-line-op (writer key)
+  "The op on the last complete line of the current buffer, or nil."
+  (save-excursion
+    (goto-char (point-max))
+    (when (search-backward "\n" nil t)
+      (let* ((end (point))
+             (start (if (search-backward "\n" nil t) (1+ (point)) (point-min)))
+             (line (string-trim-right (decode-coding-string (buffer-substring start end) 'utf-8 t)
+                                      "\r")))
+        (org-tasksync--parse-line line writer key (org-tasksync--log-make))))))
+
+(defun org-tasksync--read-log-file (file writer key &optional covered)
   "Return the `org-tasksync--log' of FILE, parsing only what was appended.
 Logs are append-only, but if the part already parsed changed after all,
-the file is parsed again from the start."
+the file is parsed again from the start.  When the last line has a seq
+not above COVERED, snapshots include the whole file, which is not parsed."
   (with-temp-buffer
     (set-buffer-multibyte nil)
     (insert-file-contents-literally file)
@@ -633,7 +657,15 @@ the file is parsed again from the start."
                           (secure-hash 'sha1 (current-buffer) 1
                                        (1+ (org-tasksync--log-offset log)))))
         (setq log (org-tasksync--log-make :key key
-                                          :digest (secure-hash 'sha1 ""))))
+                                          :digest (secure-hash 'sha1 "")))
+        ;; Seqs grow along a file, so the last line tells.
+        (let ((op (and covered (> covered 0) (org-tasksync--last-line-op writer key))))
+          (when (and op (<= (org-tasksync-op-seq op) covered))
+            (goto-char (point-max))
+            (search-backward "\n")
+            (setf (org-tasksync--log-offset log) (point)
+                  (org-tasksync--log-last-seq log) (org-tasksync-op-seq op)
+                  (org-tasksync--log-digest log) (secure-hash 'sha1 (current-buffer) 1 (1+ (point)))))))
       ;; Only complete lines; a last line without "\n" is still being written.
       (goto-char (point-max))
       (when (and (search-backward "\n" nil t)
@@ -646,6 +678,8 @@ the file is parsed again from the start."
             (let ((line (string-trim-right line "\r")))
               (unless (string-empty-p line)
                 (when-let* ((op (org-tasksync--parse-line line writer key log)))
+                  (setf (org-tasksync--log-last-seq log)
+                        (max (org-tasksync--log-last-seq log) (org-tasksync-op-seq op)))
                   (push op new)))))
           (setf (org-tasksync--log-ops log) (nconc (org-tasksync--log-ops log) (nreverse new))
                 (org-tasksync--log-offset log) (1- end)
@@ -662,11 +696,13 @@ the file is parsed again from the start."
                when (string-match org-tasksync--log-file-re name)
                collect (cons (expand-file-name name dir) (match-string 1 name))))))
 
-(defun org-tasksync--read-logs ()
-  "Read all logs.  Return the list of their `org-tasksync--log'."
+(defun org-tasksync--read-logs (&optional coverage)
+  "Read all logs.  Return the list of their `org-tasksync--log'.
+Files whose ops snapshots with COVERAGE include are not parsed."
   (let ((key (org-tasksync--key)))
     (cl-loop for (file . writer) in (org-tasksync--log-files)
-             collect (org-tasksync--read-log-file file writer key))))
+             collect (org-tasksync--read-log-file file writer key
+                                                  (and coverage (gethash writer coverage))))))
 
 (defun org-tasksync--read-all-ops ()
   (cl-loop for log in (org-tasksync--read-logs) append (org-tasksync--log-ops log)))
@@ -695,6 +731,8 @@ the SIZE-BEFORE bytes before them were all parsed already."
     (when (and log (equal (org-tasksync--log-key log) key)
                (eql (org-tasksync--log-offset log) (or size-before 0)))
       (setf (org-tasksync--log-ops log) (append (org-tasksync--log-ops log) ops)
+            (org-tasksync--log-last-seq log) (apply #'max (org-tasksync--log-last-seq log)
+                                                    (mapcar #'org-tasksync-op-seq ops))
             (org-tasksync--log-offset log) (org-tasksync--file-size file)
             (org-tasksync--log-digest log) (with-temp-buffer
                                              (set-buffer-multibyte nil)
@@ -726,92 +764,176 @@ the SIZE-BEFORE bytes before them were all parsed already."
         (org-tasksync--note-appended file file-ops key size-before)))))
 
 ;;;; Merged state
+;;
+;; The state is a function of the set of operations, not of their order
+;; (protocol §5), so that a snapshot of it can be merged with operations
+;; and with other snapshots in any order.
 
 (cl-defstruct (org-tasksync-node (:constructor org-tasksync-node--make)
                                  (:copier nil))
   "Merged state of one heading."
-  id created parent file
+  id parent file
   (values (make-hash-table :test 'equal))
   (stamps (make-hash-table :test 'equal) :documentation "field -> op that set it")
-  conflicts
-  created-op)
+  (place-op nil :documentation "op that set PARENT and FILE")
+  (created-op nil :documentation "the earliest create")
+  (body-create nil :documentation "the earliest create with a body")
+  (candidates nil :documentation "plists (:value :op) of bodies no edit was based on")
+  (acks (make-hash-table :test 'equal) :documentation "keys used as `base' of body edits"))
 
 (cl-defstruct (org-tasksync-state (:constructor org-tasksync-state--make)
                                   (:copier nil))
-  "Result of merging all logs."
+  "Result of merging snapshots and logs."
   (nodes (make-hash-table :test 'equal))
   (max-ts "")
+  (coverage (make-hash-table :test 'equal)
+            :documentation "writer -> highest seq included through snapshots")
   (conflicting 0 :documentation "ops dropped: same (dev, seq), different content")
   (tree nil :documentation "id -> effective parent, computed on demand")
   (memo (make-hash-table :test 'equal) :documentation "(KIND . ID) -> derived value"))
+
+(defun org-tasksync-node-created (node)
+  (and (org-tasksync-node-created-op node) t))
 
 (defun org-tasksync-node-get (node field)
   (gethash field (org-tasksync-node-values node)
            (org-tasksync--normalize field nil)))
 
-(defun org-tasksync--set-field (node field value op &optional fill-only)
-  "Set FIELD of NODE to VALUE, as done by OP.
-With FILL-ONLY, only set it when no operation has set it yet."
-  (let ((values (org-tasksync-node-values node))
-        (stamps (org-tasksync-node-stamps node)))
-    (unless (and fill-only (gethash field stamps))
-      (when (equal field "body")
-        (let ((cur (gethash field values))
-              (cur-op (gethash field stamps)))
-          (when (and cur-op
-                     (stringp cur) (not (string-empty-p cur))
-                     (not (equal cur value))
-                     (not (equal (org-tasksync-op-base op) (org-tasksync--op-key cur-op))))
-            (setf (org-tasksync-node-conflicts node)
-                  (append (org-tasksync-node-conflicts node)
-                          (list (list :value cur :key (org-tasksync--op-key cur-op)
-                                      :dev (org-tasksync-op-dev cur-op)
-                                      :ts (org-tasksync-op-ts cur-op))))))))
-      (puthash field value values)
-      (puthash field op stamps))))
+(defun org-tasksync--create-p (op)
+  (equal (org-tasksync-op-op op) "create"))
 
-(defun org-tasksync-reduce (ops)
-  "Merge OPS (from all devices, any order, duplicates allowed) into a state."
-  (let ((seen (make-hash-table :test 'equal))
-        (state (org-tasksync-state--make))
+(defun org-tasksync--same-op-p (a b)
+  (and (eql (org-tasksync-op-seq a) (org-tasksync-op-seq b))
+       (equal (org-tasksync-op-dev a) (org-tasksync-op-dev b))))
+
+(defun org-tasksync--wins-p (new old)
+  "Non-nil if NEW replaces OLD as the op that sets a field (protocol §5).
+An edit beats a create; of two edits the later wins, of two creates the
+earlier, so that a create from an old copy cannot undo newer values."
+  (cond ((null old) t)
+        ((org-tasksync--same-op-p new old) nil)
+        ((org-tasksync--create-p new)
+         (and (org-tasksync--create-p old) (org-tasksync--op< new old)))
+        ((org-tasksync--create-p old) t)
+        (t (org-tasksync--op< old new))))
+
+(defun org-tasksync--covered-p (coverage op)
+  "Non-nil if a snapshot with COVERAGE already includes OP."
+  (<= (org-tasksync-op-seq op) (gethash (org-tasksync-op-dev op) coverage 0)))
+
+(defun org-tasksync--acked-p (node op)
+  (gethash (org-tasksync--op-key op) (org-tasksync-node-acks node)))
+
+(defun org-tasksync--drop-candidate (node key)
+  (setf (org-tasksync-node-candidates node)
+        (cl-remove key (org-tasksync-node-candidates node)
+                   :key (lambda (c) (org-tasksync--op-key (plist-get c :op))) :test #'equal)))
+
+(defun org-tasksync--body-effective-p (node op)
+  "Non-nil if OP counts as a body edit of NODE.
+Edits count, and of the creates only the earliest with a body."
+  (or (not (org-tasksync--create-p op))
+      (org-tasksync--same-op-p op (org-tasksync-node-body-create node))))
+
+(defun org-tasksync--maybe-candidate (node value op)
+  "Keep VALUE of OP as a body that may have been lost (protocol §5.3)."
+  (when (and (stringp value) (not (string-empty-p value))
+             (org-tasksync--body-effective-p node op)
+             (not (org-tasksync--acked-p node op)))
+    (push (list :value value :op op) (org-tasksync-node-candidates node))))
+
+(defun org-tasksync--set-body (node value op)
+  "Apply the body VALUE of OP to NODE (protocol §5.3)."
+  (let ((stamps (org-tasksync-node-stamps node))
+        (values (org-tasksync-node-values node)))
+    (if (org-tasksync--create-p op)
+        (let ((old (org-tasksync-node-body-create node)))
+          (when (or (null old) (org-tasksync--op< op old))
+            (setf (org-tasksync-node-body-create node) op)
+            (when old (org-tasksync--drop-candidate node (org-tasksync--op-key old)))))
+      (when-let* ((base (org-tasksync-op-base op)))
+        (puthash base t (org-tasksync-node-acks node))
+        (org-tasksync--drop-candidate node base)))
+    (when (org-tasksync--body-effective-p node op)
+      (let ((cur (gethash "body" stamps)))
+        (if (not (org-tasksync--wins-p op cur))
+            (org-tasksync--maybe-candidate node value op)
+          (when cur (org-tasksync--maybe-candidate node (gethash "body" values) cur))
+          (puthash "body" value values)
+          (puthash "body" op stamps))))))
+
+(defun org-tasksync--set-field (node field value op)
+  "Set FIELD of NODE to VALUE if OP wins over the op that set it so far."
+  (if (equal field "body")
+      (org-tasksync--set-body node value op)
+    (when (org-tasksync--wins-p op (gethash field (org-tasksync-node-stamps node)))
+      (puthash field value (org-tasksync-node-values node))
+      (puthash field op (org-tasksync-node-stamps node)))))
+
+(defun org-tasksync--set-place (node parent file op)
+  (when (org-tasksync--wins-p op (org-tasksync-node-place-op node))
+    (setf (org-tasksync-node-parent node) parent
+          (org-tasksync-node-file node) file
+          (org-tasksync-node-place-op node) op)))
+
+(defun org-tasksync--ensure-node (state id)
+  (let ((nodes (org-tasksync-state-nodes state)))
+    (or (gethash id nodes)
+        (puthash id (org-tasksync-node--make :id id) nodes))))
+
+(defun org-tasksync--apply-op (state op)
+  (let ((node (org-tasksync--ensure-node state (org-tasksync-op-id op))))
+    (when (string< (org-tasksync-state-max-ts state) (org-tasksync-op-ts op))
+      (setf (org-tasksync-state-max-ts state) (org-tasksync-op-ts op)))
+    (pcase (org-tasksync-op-op op)
+      ("create"
+       (let ((first (org-tasksync-node-created-op node)))
+         (when (or (null first) (org-tasksync--op< op first))
+           (setf (org-tasksync-node-created-op node) op)))
+       (org-tasksync--set-place node (org-tasksync-op-parent op) (org-tasksync-op-file op) op)
+       (dolist (f (org-tasksync-op-fields op))
+         (org-tasksync--set-field node (car f) (cdr f) op)))
+      ("set"
+       (org-tasksync--set-field node (org-tasksync-op-field op) (org-tasksync-op-value op) op))
+      ("move"
+       (org-tasksync--set-place node (org-tasksync-op-parent op) (org-tasksync-op-file op) op)))))
+
+(defun org-tasksync-reduce (ops &optional state)
+  "Merge OPS (from all devices, any order, duplicates allowed) into a state.
+With STATE, merge them into it: it is modified, and the ops its snapshots
+cover are skipped."
+  (let ((state (or state (org-tasksync-state--make)))
+        (seen (make-hash-table :test 'equal))
         (unique nil))
     ;; Identical copies count once; different ops under one key are a
     ;; writer's bug, and both are dropped so that every device agrees.
     (dolist (op ops)
-      (let* ((k (org-tasksync--op-key op))
-             (prev (gethash k seen 'none)))
-        (cond ((eq prev 'none) (puthash k op seen))
-              ((and prev (not (equal prev op)))
-               (puthash k nil seen)))))
+      (unless (org-tasksync--covered-p (org-tasksync-state-coverage state) op)
+        (let* ((k (org-tasksync--op-key op))
+               (prev (gethash k seen 'none)))
+          (cond ((eq prev 'none) (puthash k op seen))
+                ((and prev (not (equal prev op)))
+                 (puthash k nil seen))))))
     (maphash (lambda (_k op)
                (if op (push op unique) (cl-incf (org-tasksync-state-conflicting state))))
              seen)
+    ;; The result does not depend on the order; sorting only makes runs repeatable.
     (dolist (op (sort unique #'org-tasksync--op<))
-      (let* ((id (org-tasksync-op-id op))
-             (nodes (org-tasksync-state-nodes state))
-             (node (or (gethash id nodes)
-                       (puthash id (org-tasksync-node--make :id id) nodes))))
-        (setf (org-tasksync-state-max-ts state) (org-tasksync-op-ts op))
-        (pcase (org-tasksync-op-op op)
-          ("create"
-           ;; A later create only fills fields still unset (protocol §5): a
-           ;; device that started from an old copy of the org files must not
-           ;; override newer values with it.
-           (let ((again (org-tasksync-node-created node)))
-             (unless again
-               (setf (org-tasksync-node-created-op node) op
-                     (org-tasksync-node-created node) t
-                     (org-tasksync-node-parent node) (org-tasksync-op-parent op)
-                     (org-tasksync-node-file node) (org-tasksync-op-file op)))
-             (dolist (f (org-tasksync-op-fields op))
-               (org-tasksync--set-field node (car f) (cdr f) op again))))
-          ("set"
-           (org-tasksync--set-field node (org-tasksync-op-field op)
-                                    (org-tasksync-op-value op) op))
-          ("move"
-           (setf (org-tasksync-node-parent node) (org-tasksync-op-parent op)
-                 (org-tasksync-node-file node) (org-tasksync-op-file op))))))
+      (org-tasksync--apply-op state op))
+    (setf (org-tasksync-state-tree state) nil)
+    (clrhash (org-tasksync-state-memo state))
     state))
+
+(defun org-tasksync-node-conflicts (node)
+  "Bodies of NODE that lost to an edit not based on them, oldest first.
+Each is a plist (:value :key :dev :ts) (protocol §5.3)."
+  (let ((body (org-tasksync-node-get node "body")))
+    (cl-loop for c in (sort (copy-sequence (org-tasksync-node-candidates node))
+                            (lambda (a b) (org-tasksync--op< (plist-get a :op) (plist-get b :op))))
+             for op = (plist-get c :op)
+             unless (equal (plist-get c :value) body)
+             collect (list :value (plist-get c :value) :key (org-tasksync--op-key op)
+                           :dev (org-tasksync-op-dev op) :ts (org-tasksync-op-ts op)))))
 
 (defun org-tasksync--body-key (node)
   "Key of the op that set the body of NODE: the `base' of an edit of it."
@@ -888,6 +1010,380 @@ node with the smallest id of a cycle left by concurrent moves."
 
 (defun org-tasksync--config-id ()
   (concat org-tasksync-config-prefix (org-tasksync--writer)))
+
+;;;; Snapshots (protocol §9)
+
+(defconst org-tasksync--snapshot-file-re
+  "\\`\\([A-Za-z0-9_-]\\{1,64\\}@[a-z0-9]\\{6,16\\}\\)\\.snapshot\\.jsonl\\'"
+  "Snapshot file names: WRITER.snapshot.jsonl.")
+
+(defvar org-tasksync--snapshot-cache (make-hash-table :test 'equal)
+  "Snapshot file -> (DIGEST KEY . STATE) for the last read of it.")
+
+(defun org-tasksync--snapshot-file (writer)
+  (expand-file-name (concat writer ".snapshot.jsonl") (org-tasksync--log-dir)))
+
+(defun org-tasksync--snapshot-files ()
+  "List of (FILE . WRITER) for the snapshot files present."
+  (let ((dir (org-tasksync--log-dir)))
+    (when (file-directory-p dir)
+      (cl-loop with case-fold-search = nil
+               for name in (directory-files dir nil "\\.snapshot\\.jsonl\\'")
+               when (string-match org-tasksync--snapshot-file-re name)
+               collect (cons (expand-file-name name dir) (match-string 1 name))))))
+
+(defun org-tasksync--stamp-to-json (op)
+  (vector (org-tasksync-op-ts op) (org-tasksync-op-dev op) (org-tasksync-op-seq op)
+          (org-tasksync-op-op op)))
+
+(defun org-tasksync--json-to-stamp (v id)
+  "The op that stamp V, [TS DEV SEQ OP], stands for in heading ID, or nil."
+  (when (and (vectorp v) (= (length v) 4))
+    (let ((ts (aref v 0)) (dev (aref v 1)) (seq (org-tasksync--integral (aref v 2))) (op (aref v 3)))
+      (and (stringp ts) (string-match-p org-tasksync--ts-re ts)
+           (stringp dev) seq (> seq 0) (member op '("create" "set" "move"))
+           (org-tasksync-op--make :op op :id id :ts ts :dev dev :seq seq)))))
+
+(defun org-tasksync--key-covered-p (coverage key)
+  "Non-nil if COVERAGE includes the op whose key is KEY (\"DEV:SEQ\")."
+  (and (string-match "\\`\\(.*\\):\\([0-9]+\\)\\'" key)
+       (<= (string-to-number (match-string 2 key)) (gethash (match-string 1 key) coverage 0))))
+
+(defun org-tasksync--node-to-json (node coverage)
+  "One snapshot line for NODE, of a snapshot that covers COVERAGE."
+  (let* ((created (org-tasksync-node-created-op node))
+         (created-key (and created (org-tasksync--op-key created)))
+         (values (org-tasksync-node-values node))
+         (stamps (org-tasksync-node-stamps node))
+         (body-key (org-tasksync--body-key node))
+         ;; An ack only matters for an op that may still arrive, and for
+         ;; the current body, which may still lose.
+         (acks (sort (cl-loop for k being the hash-keys of (org-tasksync-node-acks node)
+                              when (or (equal k body-key)
+                                       (not (org-tasksync--key-covered-p coverage k)))
+                              collect k)
+                     #'string<))
+         ;; The stamp of the first create, which most fields keep, is left out.
+         (stamp (lambda (op) (if (equal (org-tasksync--op-key op) created-key)
+                                 []
+                               (org-tasksync--stamp-to-json op))))
+         (fields (cl-loop for f in (sort (hash-table-keys stamps) #'string<)
+                          collect (cons (intern f)
+                                        (vconcat (vector (org-tasksync--value-to-json
+                                                          f (gethash f values)))
+                                                 (funcall stamp (gethash f stamps)))))))
+    (json-serialize
+     `((id . ,(org-tasksync-node-id node))
+       ,@(when created `((created . ,(org-tasksync--stamp-to-json created))))
+       ,@(when-let* ((place (org-tasksync-node-place-op node)))
+           `((parent . ,(or (org-tasksync-node-parent node) :null))
+             (file . ,(or (org-tasksync-node-file node) :null))
+             (placed . ,(funcall stamp place))))
+       (fields . ,(or fields (make-hash-table)))
+       ,@(when-let* ((op (org-tasksync-node-body-create node)))
+           `((body_create . ,(funcall stamp op))))
+       ,@(when-let* ((cs (org-tasksync-node-candidates node)))
+           `((conflicts . ,(vconcat (mapcar (lambda (c)
+                                              (vconcat (vector (plist-get c :value))
+                                                       (funcall stamp (plist-get c :op))))
+                                            cs)))))
+       ,@(when acks `((acks . ,(vconcat acks))))))))
+
+(defun org-tasksync--json-to-node (obj)
+  "The node of snapshot line OBJ, from `org-tasksync--parse-json'.
+Return nil if OBJ is malformed."
+  (catch 'bad
+    (let* ((get (lambda (k) (cdr (assq k obj))))
+           (id (funcall get 'id))
+           (_ (unless (stringp id) (throw 'bad nil)))
+           (created (and (funcall get 'created)
+                         (or (org-tasksync--json-to-stamp (funcall get 'created) id) (throw 'bad nil))))
+           (stamp (lambda (v) (or (if (equal v []) created (org-tasksync--json-to-stamp v id))
+                                  (throw 'bad nil))))
+           (node (org-tasksync-node--make :id id)))
+      (setf (org-tasksync-node-created-op node) created)
+      (when (assq 'placed obj)
+        (let ((parent (funcall get 'parent)) (file (funcall get 'file)))
+          (unless (and (or (eq parent :null) (stringp parent))
+                       (or (eq file :null) (org-tasksync-valid-file-p file)))
+            (throw 'bad nil))
+          (setf (org-tasksync-node-parent node) (and (stringp parent) parent)
+                (org-tasksync-node-file node) (and (stringp file) file)
+                (org-tasksync-node-place-op node) (funcall stamp (funcall get 'placed)))))
+      (unless (listp (funcall get 'fields)) (throw 'bad nil))
+      (pcase-dolist (`(,sym . ,v) (funcall get 'fields))
+        (let ((f (symbol-name sym)))
+          (unless (and (vectorp v) (memql (length v) '(1 5))
+                       (org-tasksync--valid-value-p f (aref v 0)))
+            (throw 'bad nil))
+          (puthash f (org-tasksync--normalize f (aref v 0)) (org-tasksync-node-values node))
+          (puthash f (funcall stamp (cl-subseq v 1)) (org-tasksync-node-stamps node))))
+      (when (funcall get 'body_create)
+        (setf (org-tasksync-node-body-create node) (funcall stamp (funcall get 'body_create))))
+      (setf (org-tasksync-node-candidates node)
+            (cl-loop for c across (or (funcall get 'conflicts) [])
+                     unless (and (vectorp c) (memql (length c) '(1 5)) (stringp (aref c 0)))
+                     do (throw 'bad nil)
+                     collect (list :value (aref c 0) :op (funcall stamp (cl-subseq c 1)))))
+      (cl-loop for k across (or (funcall get 'acks) [])
+               do (if (stringp k) (puthash k t (org-tasksync-node-acks node)) (throw 'bad nil)))
+      node)))
+
+(defun org-tasksync--snapshot-text (state writer key)
+  "Text of WRITER's snapshot of STATE, with lines encrypted with KEY if non-nil."
+  (let* ((coverage (org-tasksync-state-coverage state))
+         (nodes (org-tasksync-state-nodes state))
+         (header (json-serialize
+                  `((v . ,org-tasksync-format-version)
+                    (snapshot . ,writer)
+                    (covers . ,(or (cl-loop for w in (sort (hash-table-keys coverage) #'string<)
+                                            for seq = (gethash w coverage)
+                                            when (> seq 0) collect (cons (intern w) seq))
+                                   (make-hash-table)))
+                    (max_ts . ,(org-tasksync-state-max-ts state))
+                    (nodes . ,(hash-table-count nodes))))))
+    (mapconcat (lambda (json) (concat (org-tasksync--encode-line json key) "\n"))
+               (cons header
+                     (mapcar (lambda (id) (org-tasksync--node-to-json (gethash id nodes) coverage))
+                             (sort (hash-table-keys nodes) #'string<)))
+               "")))
+
+(defun org-tasksync--write-snapshot (state)
+  "Write STATE as this device's snapshot, replacing the previous one at once."
+  (let* ((writer (org-tasksync--writer))
+         (file (org-tasksync--snapshot-file writer))
+         (tmp (expand-file-name (concat "." writer ".snapshot.tmp") (org-tasksync--log-dir)))
+         (coding-system-for-write 'utf-8-unix)
+         ;; Logs are deleted once this is in place: it must reach the disk.
+         (write-region-inhibit-fsync nil))
+    (write-region (org-tasksync--snapshot-text state writer (org-tasksync--key)) nil tmp nil 'silent)
+    (rename-file tmp file t)
+    file))
+
+(defun org-tasksync--read-snapshot (file writer key)
+  "Parse snapshot FILE of WRITER into a state with its coverage.
+Signal a `user-error' when it cannot be used: skipping it would lose the
+operations whose logs were deleted after it was written."
+  (let* ((fail (lambda (why)
+                 (user-error "org-tasksync: スナップショット %s を使えないため同期を止めました（%s）"
+                             (file-name-nondirectory file) why)))
+         (lines (with-temp-buffer
+                  (let ((coding-system-for-read 'utf-8-unix))
+                    (insert-file-contents file))
+                  (unless (or (bobp) (eq (char-before (point-max)) ?\n))
+                    (funcall fail "書き込みの途中です"))
+                  (split-string (buffer-string) "\n" t)))
+         (parse (lambda (line)
+                  (let ((json (org-tasksync--decode-line (string-trim-right line "\r") key)))
+                    (when (eq json 'undecryptable) (funcall fail "復号できません。鍵を確認してください"))
+                    (let ((obj (ignore-errors (org-tasksync--parse-json json))))
+                      (unless (and (consp obj) (consp (car obj))) (funcall fail "形式が不正です"))
+                      obj))))
+         (header (funcall parse (or (car lines) (funcall fail "空です"))))
+         (get (lambda (k) (cdr (assq k header))))
+         (state (org-tasksync-state--make)))
+    (unless (eql (org-tasksync--integral (funcall get 'v)) org-tasksync-format-version)
+      (funcall fail "このパッケージより新しい形式です。org-tasksync を更新してください"))
+    (unless (and (equal (funcall get 'snapshot) writer)
+                 (stringp (funcall get 'max_ts))
+                 (listp (funcall get 'covers))
+                 (cl-every (lambda (c) (and (org-tasksync--integral (cdr c))
+                                            (> (org-tasksync--integral (cdr c)) 0)))
+                           (funcall get 'covers)))
+      (funcall fail "形式が不正です"))
+    (unless (eql (org-tasksync--integral (funcall get 'nodes)) (length (cdr lines)))
+      (funcall fail "見出しの数が合いません"))
+    (pcase-dolist (`(,w . ,seq) (funcall get 'covers))
+      (puthash (symbol-name w) (org-tasksync--integral seq) (org-tasksync-state-coverage state)))
+    (setf (org-tasksync-state-max-ts state) (funcall get 'max_ts))
+    (dolist (line (cdr lines))
+      (let ((node (org-tasksync--json-to-node (funcall parse line))))
+        (unless node (funcall fail "形式が不正です"))
+        (puthash (org-tasksync-node-id node) node (org-tasksync-state-nodes state))))
+    state))
+
+(defun org-tasksync--read-snapshot-cached (file writer key)
+  (let ((digest (with-temp-buffer
+                  (set-buffer-multibyte nil)
+                  (insert-file-contents-literally file)
+                  (secure-hash 'sha1 (current-buffer))))
+        (cached (gethash file org-tasksync--snapshot-cache)))
+    (if (and cached (equal (car cached) digest) (equal (cadr cached) key))
+        (cddr cached)
+      (let ((state (org-tasksync--read-snapshot file writer key)))
+        (puthash file (cons digest (cons key state)) org-tasksync--snapshot-cache)
+        state))))
+
+(defun org-tasksync--copy-node (node)
+  (let ((copy (copy-sequence node)))
+    (setf (org-tasksync-node-values copy) (copy-hash-table (org-tasksync-node-values node))
+          (org-tasksync-node-stamps copy) (copy-hash-table (org-tasksync-node-stamps node))
+          (org-tasksync-node-acks copy) (copy-hash-table (org-tasksync-node-acks node)))
+    copy))
+
+(defun org-tasksync--body-pool (node)
+  "Bodies of NODE that may yet be lost: its candidates, and its body when no
+edit was based on it."
+  (let ((op (gethash "body" (org-tasksync-node-stamps node)))
+        (value (org-tasksync-node-get node "body")))
+    (if (and op (not (string-empty-p value)) (not (org-tasksync--acked-p node op)))
+        (cons (list :value value :op op) (org-tasksync-node-candidates node))
+      (org-tasksync-node-candidates node))))
+
+(defun org-tasksync--merge-node (node other coverage other-coverage)
+  "Merge OTHER into NODE.  COVERAGE and OTHER-COVERAGE are what their
+snapshots include: a body one side includes but no longer keeps as a
+candidate was found not to be lost there."
+  (let ((pool (org-tasksync--body-pool node))
+        (other-pool (org-tasksync--body-pool other))
+        (values (org-tasksync-node-values node))
+        (stamps (org-tasksync-node-stamps node)))
+    (maphash (lambda (f op)
+               (when (org-tasksync--wins-p op (gethash f stamps))
+                 (puthash f (gethash f (org-tasksync-node-values other)) values)
+                 (puthash f op stamps)))
+             (org-tasksync-node-stamps other))
+    (when-let* ((op (org-tasksync-node-place-op other)))
+      (org-tasksync--set-place node (org-tasksync-node-parent other) (org-tasksync-node-file other) op))
+    (dolist (slot '(created-op body-create))
+      (let ((a (cl-struct-slot-value 'org-tasksync-node slot node))
+            (b (cl-struct-slot-value 'org-tasksync-node slot other)))
+        (when (and b (or (null a) (org-tasksync--op< b a)))
+          (setf (cl-struct-slot-value 'org-tasksync-node slot node) b))))
+    (maphash (lambda (k _) (puthash k t (org-tasksync-node-acks node))) (org-tasksync-node-acks other))
+    (let ((body-key (org-tasksync--body-key node))
+          (key-in (lambda (key pool)
+                    (cl-find key pool :key (lambda (c) (org-tasksync--op-key (plist-get c :op)))
+                             :test #'equal)))
+          (result nil))
+      (pcase-dolist (`(,mine ,theirs ,their-coverage)
+                     (list (list pool other-pool other-coverage)
+                           (list other-pool pool coverage)))
+        (dolist (c mine)
+          (let* ((op (plist-get c :op))
+                 (key (org-tasksync--op-key op)))
+            (when (and (not (funcall key-in key result))
+                       (not (equal key body-key))
+                       (org-tasksync--body-effective-p node op)
+                       (not (org-tasksync--acked-p node op))
+                       (or (not (org-tasksync--covered-p their-coverage op))
+                           (funcall key-in key theirs)))
+              (push c result)))))
+      (setf (org-tasksync-node-candidates node) result))))
+
+(defun org-tasksync--dominated-p (a b)
+  "Non-nil if every op snapshot state A includes is in snapshot state B."
+  (let ((cb (org-tasksync-state-coverage b)))
+    (cl-loop for w being the hash-keys of (org-tasksync-state-coverage a)
+             using (hash-values seq)
+             always (<= seq (gethash w cb 0)))))
+
+(defun org-tasksync--join (states)
+  "A new state merging snapshot STATES, which are left unchanged."
+  (let ((result (org-tasksync-state--make))
+        (kept nil))
+    ;; A snapshot that includes no op beyond another one adds nothing.
+    (dolist (s states)
+      (unless (cl-some (lambda (k) (org-tasksync--dominated-p s k)) kept)
+        (setq kept (cons s (cl-remove-if (lambda (k) (org-tasksync--dominated-p k s)) kept)))))
+    (dolist (s kept)
+      (let ((coverage (org-tasksync-state-coverage result))
+            (nodes (org-tasksync-state-nodes result)))
+        (maphash (lambda (id node)
+                   (let ((mine (gethash id nodes)))
+                     (if mine
+                         (org-tasksync--merge-node mine node coverage (org-tasksync-state-coverage s))
+                       (puthash id (org-tasksync--copy-node node) nodes))))
+                 (org-tasksync-state-nodes s))
+        (let ((merged (copy-hash-table coverage)))
+          (maphash (lambda (w seq) (when (> seq (gethash w merged 0)) (puthash w seq merged)))
+                   (org-tasksync-state-coverage s))
+          (setf (org-tasksync-state-coverage result) merged))
+        (when (string< (org-tasksync-state-max-ts result) (org-tasksync-state-max-ts s))
+          (setf (org-tasksync-state-max-ts result) (org-tasksync-state-max-ts s)))))
+    result))
+
+(defun org-tasksync--snapshot-state ()
+  "A new state merging all snapshots present.
+Signal a `user-error' when one of them cannot be read."
+  (let ((key (org-tasksync--key))
+        (files (org-tasksync--snapshot-files)))
+    (dolist (f (hash-table-keys org-tasksync--snapshot-cache))
+      (unless (assoc f files) (remhash f org-tasksync--snapshot-cache)))
+    (org-tasksync--join
+     (cl-loop for (file . writer) in files
+              collect (org-tasksync--read-snapshot-cached file writer key)))))
+
+(defun org-tasksync--merged-state ()
+  "The merged state of all snapshots and logs on disk."
+  (let ((state (org-tasksync--snapshot-state)))
+    (org-tasksync-reduce (cl-loop for log in (org-tasksync--read-logs (org-tasksync-state-coverage state))
+                                  append (org-tasksync--log-ops log))
+                         state)))
+
+(defun org-tasksync--delete-covered-logs (coverage)
+  "Delete this device's log files whose operations COVERAGE includes.
+Return the files deleted.  The logs must have been read just before."
+  (let ((writer (org-tasksync--writer))
+        (deleted nil))
+    (pcase-dolist (`(,file . ,w) (org-tasksync--log-files))
+      (let ((log (gethash file org-tasksync--log-cache)))
+        (when (and (equal w writer) log
+                   (< 0 (org-tasksync--log-last-seq log) (1+ (gethash writer coverage 0)))
+                   (= 0 (org-tasksync--log-undecryptable log) (org-tasksync--log-unsupported log))
+                   (eql (org-tasksync--log-offset log) (org-tasksync--file-size file)))
+          (delete-file file)
+          (remhash file org-tasksync--log-cache)
+          (push file deleted))))
+    deleted))
+
+(defun org-tasksync-compact ()
+  "Write a snapshot of all logs and delete this device's log files it includes.
+Other devices delete their own included files when they next sync.
+Return the number of files deleted."
+  (interactive)
+  (unless org-tasksync-directory
+    (user-error "Set `org-tasksync-directory' first"))
+  (org-tasksync--device-name)
+  (unless org-tasksync--bases (org-tasksync--load-bases))
+  (let* ((state (org-tasksync--snapshot-state))
+         (old (org-tasksync-state-coverage state))
+         (logs (org-tasksync--read-logs old))
+         (unreadable (cl-loop for log in logs
+                              sum (+ (org-tasksync--log-undecryptable log)
+                                     (org-tasksync--log-unsupported log)))))
+    ;; Such lines may be readable by a device with another key or a newer
+    ;; version; a snapshot would make everyone skip them for good.
+    (when (> unreadable 0)
+      (user-error "org-tasksync: 読めない行が %d 行あるため、スナップショットを作りません" unreadable))
+    (let ((ops (cl-loop for log in logs append (org-tasksync--log-ops log)))
+          (coverage (copy-hash-table old))
+          (seqs (make-hash-table :test 'equal)))
+      ;; Each writer is included up to the first missing seq, so that an op
+      ;; still on its way is not taken as included.
+      (dolist (op ops)
+        (unless (org-tasksync--covered-p old op)
+          (puthash (org-tasksync-op-seq op) t
+                   (or (gethash (org-tasksync-op-dev op) seqs)
+                       (puthash (org-tasksync-op-dev op) (make-hash-table) seqs)))))
+      (maphash (lambda (w table)
+                 (let ((c (gethash w coverage 0)))
+                   (while (gethash (1+ c) table) (cl-incf c))
+                   (when (> c 0) (puthash w c coverage))))
+               seqs)
+      (unless (or (equal (hash-table-count coverage) 0)
+                  (and (equal (hash-table-count coverage) (hash-table-count old))
+                       (cl-loop for w being the hash-keys of coverage using (hash-values c)
+                                always (eql c (gethash w old)))
+                       (file-exists-p (org-tasksync--snapshot-file (org-tasksync--writer)))))
+        (org-tasksync-reduce (cl-remove-if-not (lambda (op) (org-tasksync--covered-p coverage op)) ops)
+                             state)
+        (setf (org-tasksync-state-coverage state) coverage)
+        (org-tasksync--write-snapshot state))
+      (let ((n (length (org-tasksync--delete-covered-logs coverage))))
+        (when (called-interactively-p 'interactive)
+          (message "org-tasksync: スナップショットを書き、ログのファイル %d 個を消しました" n))
+        n))))
 
 ;;;; Timestamps
 
@@ -1766,15 +2262,18 @@ configuration does not expire on the other devices (protocol §3.3)."
                                                       (org-tasksync--node state id)))
             (org-tasksync--vanished-ops run))))
 
-(defun org-tasksync--stamp-ops (ops all-ops max-ts)
-  "Give OPS this device's writer id, sequence numbers and timestamps."
+(defun org-tasksync--stamp-ops (ops all-ops state)
+  "Give OPS this device's writer id, sequence numbers and timestamps.
+ALL-OPS are the ops in the logs and STATE their merged state."
   (let* ((writer (org-tasksync--writer))
          (seq (max org-tasksync--last-seq
+                   (gethash writer (org-tasksync-state-coverage state) 0)
                    (or (cl-loop for op in all-ops
                                 when (equal (org-tasksync-op-dev op) writer)
                                 maximize (org-tasksync-op-seq op))
                        0)))
-         (ms (max (org-tasksync--now-ms) (1+ (org-tasksync--ts-to-ms max-ts)))))
+         (ms (max (org-tasksync--now-ms)
+                  (1+ (org-tasksync--ts-to-ms (org-tasksync-state-max-ts state))))))
     (dolist (op ops)
       (setf (org-tasksync-op-seq op) (cl-incf seq)
             (org-tasksync-op-dev op) writer
@@ -2025,10 +2524,14 @@ Return the number of local changes recorded."
   (unless org-tasksync--bases (org-tasksync--load-bases))
   (let* ((org-tasksync--applying t)
          ;; Step 1.
-         (logs (org-tasksync--read-logs))
+         (snapshots (org-tasksync--snapshot-state))
+         (coverage (org-tasksync-state-coverage snapshots))
+         (logs (org-tasksync--read-logs coverage))
          (all-ops (cl-loop for log in logs append (org-tasksync--log-ops log)))
-         (run (org-tasksync--run-make :state (org-tasksync-reduce all-ops)))
+         (uncovered (cl-count-if-not (lambda (op) (org-tasksync--covered-p coverage op)) all-ops))
+         (run (org-tasksync--run-make :state (org-tasksync-reduce all-ops snapshots)))
          local-ops)
+    (org-tasksync--delete-covered-logs coverage)
     ;; Org checks the structure around folded text after each change and
     ;; can fail on the edits made here (a folded heading at the start of a
     ;; buffer signals beginning-of-buffer); those checks are for typing.
@@ -2039,10 +2542,9 @@ Return the number of local changes recorded."
       (setq local-ops nil)
       (setf (org-tasksync--run-held run) t))
     (when local-ops
-      (org-tasksync--stamp-ops local-ops all-ops
-                               (org-tasksync-state-max-ts (org-tasksync--run-state run)))
+      (org-tasksync--stamp-ops local-ops all-ops (org-tasksync--run-state run))
       (org-tasksync--append-ops local-ops)
-      (setf (org-tasksync--run-state run) (org-tasksync-reduce (append all-ops local-ops))))
+      (org-tasksync-reduce local-ops (org-tasksync--run-state run)))
     ;; Held changes stay in the org files until the user decides.
     (unless (org-tasksync--run-held run)
       (org-fold-core-ignore-fragility-checks
@@ -2060,6 +2562,11 @@ Return the number of local changes recorded."
        "このパッケージより新しい形式で書かれたログの行があり、それらを読み飛ばしています。org-tasksync を更新してください。"))
     (when (or org-tasksync-verbose (called-interactively-p 'interactive))
       (message "org-tasksync: %s" (org-tasksync--report-summary)))
+    (when (and org-tasksync-compact-threshold
+               (>= (+ uncovered (length local-ops)) org-tasksync-compact-threshold))
+      (condition-case err
+          (org-tasksync-compact)
+        (user-error (org-tasksync--warn-once 'compact (error-message-string err)))))
     (length local-ops)))
 
 (defun org-tasksync--hold-bulk-p (ops)
@@ -2147,8 +2654,7 @@ Bodies that differ are kept in CONFLICT drawers."
 
 (defconst org-tasksync--git-script "
 set -u
-set -- log/\"$ORG_TASKSYNC_WRITER\".*.jsonl
-[ -e \"$1\" ] && git add -- \"$@\"
+git add -A -- \"log/$ORG_TASKSYNC_WRITER.*\" 2>/dev/null || :
 git diff --cached --quiet || git commit -q -m \"org-tasksync: $ORG_TASKSYNC_WRITER\" || exit 1
 for i in 1 2 3; do
   if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
@@ -2267,8 +2773,12 @@ exit 1
 (defun org-tasksync-status ()
   "Show the synchronization status."
   (interactive)
-  (let* ((ops (org-tasksync--read-all-ops))
+  (let* ((snapshots (org-tasksync--snapshot-state))
+         (ops (cl-loop for log in (org-tasksync--read-logs (org-tasksync-state-coverage snapshots))
+                       append (org-tasksync--log-ops log)))
          (writers (make-hash-table :test 'equal)))
+    (maphash (lambda (w seq) (puthash w (cons seq "（スナップショット）") writers))
+             (org-tasksync-state-coverage snapshots))
     (dolist (op ops)
       (let ((cur (gethash (org-tasksync-op-dev op) writers)))
         (when (or (not cur) (> (org-tasksync-op-seq op) (car cur)))

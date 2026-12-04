@@ -103,6 +103,11 @@
   },
   {
    "writer": "iphone@bbbbbb",
+   "line": "{\"v\":3,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
+   "result": "op"
+  },
+  {
+   "writer": "iphone@bbbbbb",
    "line": "{\"v\":2,\"op\":\"create\",\"id\":\"t1\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"parent\":null,\"file\":\"inbox.org\",\"fields\":{\"title\":\"x\"}}",
    "result": "op"
   },
@@ -118,7 +123,7 @@
   },
   {
    "writer": "iphone@bbbbbb",
-   "line": "{\"v\":3,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
+   "line": "{\"v\":4,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
    "result": "unsupported"
   },
   {

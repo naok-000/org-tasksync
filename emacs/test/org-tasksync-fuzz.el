@@ -90,7 +90,7 @@
 
 (defun org-tasksync-fuzz--emacs-step ()
   (let ((h (org-tasksync-fuzz--random-heading))
-        (action (random 11)))
+        (action (random 12)))
     (pcase (if h action 0)
       ((or 0 1)
        (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
@@ -167,7 +167,10 @@
          (org-tasksync-fuzz--at-heading h (org-toggle-archive-tag))
          (org-tasksync-fuzz--maybe-save (car h)))
       (10 (org-tasksync-fuzz--note "sync %s" org-tasksync-device)
-          (org-tasksync-sync-local)))))
+          (org-tasksync-sync-local))
+      (11 (org-tasksync-fuzz--note "sync and compact %s" org-tasksync-device)
+          (org-tasksync-sync-local)
+          (org-tasksync-compact)))))
 
 ;;;; iPhone actions (written to its log as the app would, from the merged state)
 
@@ -182,7 +185,7 @@
                                 nodes))
          (n (org-tasksync-fuzz--pick visible))
          (id (and n (org-tasksync-node-id n))))
-    (pcase (if n (random 7) 0)
+    (pcase (if n (random 8) 0)
       (0 (let ((new (org-tasksync-fuzz--new-id))
                (parent (and n (= 0 (random 2)) id)))
            (org-tasksync-fuzz--note "iphone create %s under %s" new parent)
@@ -211,6 +214,8 @@
                          "inbox.org"))))))
       (5 (org-tasksync-fuzz--note "iphone archive %s" id)
          (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t))))
+      (7 (org-tasksync-fuzz--note "iphone deletes its files snapshots include")
+         (org-tasksync-test--iphone-delete-covered))
       (6 (let ((a (org-tasksync-fuzz--pick (cl-remove-if-not (lambda (n) (org-tasksync-node-get n "archived"))
                                                              nodes))))
            (when a
@@ -285,6 +290,14 @@
         (let ((n (org-tasksync-sync-local)))
           (unless (= n 0)
             (push (format "%s recorded %d op(s) after everything had synced" dev n) problems)))))
+    ;; Compacting everything must not change what anyone shows.
+    (org-tasksync-test--as (car devices) (org-tasksync-compact))
+    (org-tasksync-test--iphone-delete-covered)
+    (dolist (dev devices)
+      (org-tasksync-test--as dev
+        (let ((n (org-tasksync-sync-local)))
+          (unless (= n 0)
+            (push (format "%s recorded %d op(s) after compaction" dev n) problems)))))
     (let ((expected (org-tasksync-fuzz--expected (org-tasksync-test--state))))
       (dolist (dev devices)
         (org-tasksync-test--as dev
