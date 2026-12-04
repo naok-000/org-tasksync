@@ -212,9 +212,35 @@ COMPACT encrypted, by hand: sync at startup after            2.17 s
 `git diff --stat review/findings`の要約は次のとおりである。
 
 ```
-DIFFSTAT_PLACEHOLDER
+ docs/decisions/exp-compact-snapshot.md                       | 246 ++++++++++++
+ docs/protocol.md                                             | 104 ++++-
+ docs/setup.md                                                |   8 +-
+ emacs/org-tasksync.el                                        | 668 +++++++++++++++++++++++++++----
+ emacs/test/org-tasksync-bench.el                             |  17 +-
+ emacs/test/org-tasksync-compact-bench.el                     |  75 ++++
+ emacs/test/org-tasksync-fuzz.el                              |  19 +-
+ emacs/test/org-tasksync-interop.el                           |  16 +
+ emacs/test/org-tasksync-test.el                              | 425 ++++++++++++++++++--
+ ios/TaskSyncCore/Sources/TaskSyncCore/Op.swift               |  39 +-
+ ios/TaskSyncCore/Sources/TaskSyncCore/Reducer.swift          | 113 ++++--
+ ios/TaskSyncCore/Sources/TaskSyncCore/Snapshot.swift         | 194 +++++++++
+ ios/TaskSyncCore/Sources/TaskSyncCore/TaskStore.swift        |  80 +++-
+ ios/TaskSyncCore/Sources/TaskSyncCore/Transport.swift        |  31 +-
+ ios/TaskSyncCore/Sources/TaskSyncCore/Writer.swift           |   6 +
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/FormatTests.swift   |   4 +-
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/InteropTests.swift  |  10 +
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/ReducerTests.swift  |  25 +-
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/SnapshotTests.swift | 164 ++++++++
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/StoreTests.swift    |  77 +++-
+ ios/TaskSyncCore/Tests/TaskSyncCoreTests/TestSupport.swift   |  85 +++-
+ scripts/interop.sh                                           |   1 +
+ testdata/format.json                                         |   7 +-
+ testdata/reduce.json                                         |  18 +
+ testdata/snapshot.json                                       | 121 ++++++
+ 25 files changed, 2345 insertions(+), 208 deletions(-)
 ```
 
+- 増えた行の内訳は、実装がEmacs約670行、Swift約460行、テストと共有ベクターが約1000行、文書が約360行である。
 - Emacsは約670行増えた。半分はスナップショットの読み書きと合わせる処理、残りはマージの規則の書き換えと同期への組み込みである。
 - Swiftは`Snapshot.swift`の約190行が新しく、マージの規則とストアで約200行が変わった。
 - 増えた概念:
