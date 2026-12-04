@@ -22,6 +22,7 @@ final class ReducerTests: XCTestCase {
                     case "effective_parent": XCTAssertEqual(state.effectiveParent(of: id), value.stringValue, msg)
                     case "effective_file": XCTAssertEqual(state.effectiveFile(of: id), value.stringValue, msg)
                     case "effective_archived": XCTAssertEqual(state.isEffectivelyArchived(id), value.boolValue, msg)
+                    case "in_scope": XCTAssertEqual(state.isInScope(id), value.boolValue, msg)
                     case "conflicts":
                         XCTAssertEqual(node.conflicts.map(\.value),
                                        value.arrayValue!.compactMap { $0.stringValue }, msg)
@@ -43,6 +44,7 @@ final class ReducerTests: XCTestCase {
             let b = Reducer.reduce((ops + ops).shuffled())
             XCTAssertEqual(a.nodes, b.nodes)
             XCTAssertEqual(a.effectiveParents, b.effectiveParents)
+            XCTAssertEqual(a.inScope, b.inScope)
         }
     }
 
@@ -68,5 +70,17 @@ final class ReducerTests: XCTestCase {
         kw = Reducer.reduce([mac, linux, later]).keywords
         XCTAssertEqual(kw.all, ["TODO", "NEXT", "WAIT", "DONE", "CANCELLED"])
         XCTAssertEqual(Reducer.reduce([Op]()).keywords, .default)
+    }
+
+    /// The app shows tasks that are not archived and their ancestors; notes and headings
+    /// that lost their keyword are hidden.
+    func testVisibleNodesAreTasksInContext() throws {
+        let c = try testdata("reduce.json")["cases"]!.arrayValue!
+            .first { $0.objectValue!["name"]!.stringValue!.hasPrefix("同期の範囲") }!
+        let ops = try JSONDecoder().decode([Op].self, from: JSONEncoder().encode(c.objectValue!["ops"]!))
+        let state = Reducer.reduce(ops)
+        XCTAssertEqual(Set(state.visibleNodes.map(\.id)), ["sp", "sm", "st"])
+        XCTAssertEqual(state.archivedNodes.map(\.id), ["sa"])
+        XCTAssertEqual(state.children(of: "sp").map(\.id), ["sm"])
     }
 }

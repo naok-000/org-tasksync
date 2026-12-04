@@ -1211,7 +1211,8 @@ the first one."
   "Give a new ID to all but one heading of each of IDS used twice in BUFFERS.
 Copying a subtree in org copies its IDs.  IDs are decided from the top
 level down, so that the children of a heading that got a new ID get new
-IDs too.  Return the number of headings that got a new ID."
+IDs too.  A copy with no TODO keyword in its subtree loses its ID
+instead.  Return the number of headings changed."
   (let ((renamed (make-hash-table :test 'equal))
         (fixed 0)
         dups)
@@ -1224,14 +1225,29 @@ IDs too.  Return the number of headings that got a new ID."
       (let ((keep (org-tasksync--place-to-keep id places renamed)))
         (dolist (p places)
           (unless (eq p keep)
-            (let ((new (org-tasksync--new-id)))
-              (with-current-buffer (org-tasksync--place-buffer p)
-                (org-with-wide-buffer
-                 (goto-char (org-tasksync--place-marker p))
-                 (org-entry-put nil "ID" new)))
-              (puthash new t renamed)
-              (cl-incf fixed))))))
+            (with-current-buffer (org-tasksync--place-buffer p)
+              (org-with-wide-buffer
+               (goto-char (org-tasksync--place-marker p))
+               (if (not (org-tasksync--subtree-has-task-p))
+                   ;; A copy of a heading synced as an ancestor, with no
+                   ;; task below it, is a note.
+                   (org-entry-delete nil "ID")
+                 (let ((new (org-tasksync--new-id)))
+                   (org-entry-put nil "ID" new)
+                   (puthash new t renamed)))))
+            (cl-incf fixed)))))
     fixed))
+
+(defun org-tasksync--subtree-has-task-p ()
+  "Non-nil if the heading at point or one below it has a TODO keyword."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-end-of-subtree t t) (point)))
+          found)
+      (while (and (not found) (< (point) end))
+        (setq found (org-get-todo-state))
+        (unless (outline-next-heading) (goto-char end)))
+      found)))
 
 ;;;; Writing org entries
 

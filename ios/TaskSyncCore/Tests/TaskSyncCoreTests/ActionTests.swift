@@ -67,7 +67,8 @@ final class ActionTests: XCTestCase {
         let phone = TaskStore(directory: nil, device: "iphone")
         try phone.record([
             OpDraft(op: .create, id: "P", parent: nil, file: "a.org", fields: ["title": .string("P")]),
-            OpDraft(op: .create, id: "K", parent: "P", file: "a.org", fields: ["title": .string("K")]),
+            OpDraft(op: .create, id: "K", parent: "P", file: "a.org",
+                    fields: ["title": .string("K"), "todo": .string("TODO")]),
             OpDraft(op: .create, id: "Q", parent: nil, file: "b.org", fields: ["title": .string("Q")]),
         ])
         try phone.record(TaskActions.move(phone.state.nodes["P"]!, under: phone.state.nodes["Q"]!, in: phone.state))

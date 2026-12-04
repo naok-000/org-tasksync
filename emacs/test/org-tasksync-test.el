@@ -231,6 +231,8 @@
                       ("file" (should (equal v (org-tasksync-node-file node))))
                       ("effective_parent" (should (equal v (org-tasksync-effective-parent state id))))
                       ("effective_file" (should (equal v (org-tasksync-effective-file state id))))
+                      ("in_scope"
+                       (should (eq (and v t) (and (org-tasksync--in-state-scope-p state id) t))))
                       ("effective_archived"
                        (should (eq (and v t) (and (org-tasksync-effectively-archived-p state id) t))))
                       ("conflicts"
@@ -1133,6 +1135,204 @@
       (org-tasksync-test--sync)
       (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))
       (should (= 4 (plist-get org-tasksync--last-report :unsupported))))))
+
+;;;; Scope: TODO headings and their ancestors
+
+(defun org-tasksync-test--ops-for (id)
+  (cl-remove-if-not (lambda (op) (equal (org-tasksync-op-id op) id))
+                    (org-tasksync--read-all-ops)))
+
+(defun org-tasksync-test--heading-ids ()
+  "Titles of the headings of all org files of the current device that have an ID."
+  (let (titles)
+    (dolist (f (directory-files org-directory t "\\.org\\'"))
+      (with-current-buffer (find-file-noselect f)
+        (org-tasksync--do-headings
+          (when (org-entry-get nil "ID") (push (nth 4 (org-heading-components)) titles)))))
+    (sort titles #'string<)))
+
+(ert-deftest org-tasksync-test-only-tasks-and-ancestors-get-ids ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org
+       "work.org"
+       "* 会議メモ\n議事録\n* 案件 :work:\n本文は送らない\n** メモ\n** 段階\n*** TODO 見積もり\n詳細\n**** 調べたこと\n* DONE 終わった\n")
+      (org-tasksync-test--sync)
+      (should (equal (org-tasksync-test--heading-ids) (sort (list "案件" "段階" "見積もり" "終わった") #'string<)))
+      (let* ((state (org-tasksync-test--state))
+             (parent (org-tasksync-test--id-of "work.org" "案件"))
+             (create (car (org-tasksync-test--ops-for parent))))
+        ;; An ancestor carries its title only, not its body or tags.
+        (should (equal (mapcar #'car (org-tasksync-op-fields create)) org-tasksync-context-fields))
+        (should (equal "案件" (org-tasksync-node-get (org-tasksync--node state parent) "title")))
+        (should (= 4 (cl-count-if (lambda (n) (org-tasksync-node-created n))
+                                  (hash-table-values (org-tasksync-state-nodes state)))))
+        (should-not (cl-some (lambda (op) (string-match-p "議事録\\|本文は送らない\\|調べたこと"
+                                                          (prin1-to-string op)))
+                             (org-tasksync--read-all-ops))))
+      ;; Editing notes records nothing.
+      (org-tasksync-test--edit "work.org"
+        (re-search-forward "議事録") (insert "、追記")
+        (re-search-forward "本文は送らない") (insert "、追記")
+        (re-search-forward "調べたこと") (insert "、追記"))
+      (should (= 0 (org-tasksync-test--sync))))
+    (org-tasksync-test--as "linux"
+      (org-tasksync-test--sync)
+      (should (string-match-p "\\`\\* 案件\n:PROPERTIES:\n:ID: .*\n:END:\n\\*\\* 段階\n"
+                              (replace-regexp-in-string "ID: +" "ID: " (org-tasksync-test--read-org "work.org")))))))
+
+(ert-deftest org-tasksync-test-notes-only-file-is-untouched ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (let ((text "* 読書メモ\n本文\n** 第1章\n:PROPERTIES:\n:CUSTOM_ID: ch1\n:END:\n要約\n* 日記\n"))
+        (org-tasksync-test--write-org "notes.org" text)
+        (set-file-times (org-tasksync-test--file "notes.org") '(0 0))
+        (org-tasksync-test--sync)
+        (should (equal text (org-tasksync-test--read-org "notes.org")))
+        (should (time-equal-p 0 (file-attribute-modification-time
+                                 (file-attributes (org-tasksync-test--file "notes.org")))))
+        ;; Only this device's TODO keywords are in the log.
+        (should (equal '("set") (mapcar #'org-tasksync-op-op (org-tasksync--read-all-ops))))))))
+
+(ert-deftest org-tasksync-test-notes-with-ids-are-left-alone ()
+  "IDs given by other tools (org-roam, links) do not bring a note into scope."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (let ((text "* ノート\n:PROPERTIES:\n:ID:       roam-1\n:END:\n* 写し\n:PROPERTIES:\n:ID:       roam-1\n:END:\n"))
+        (org-tasksync-test--write-org "roam.org" text)
+        (org-tasksync-test--sync)
+        (should (equal text (org-tasksync-test--read-org "roam.org")))
+        (should-not (org-tasksync-test--ops-for "roam-1"))))))
+
+(ert-deftest org-tasksync-test-losing-keyword-is-not-deletion ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 調べもの\nメモ\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "調べもの")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "調べもの") (org-todo 'none))
+        (should (= 1 (org-tasksync-test--sync)))
+        (let ((last (car (last (org-tasksync-test--ops-for id)))))
+          (should (equal '("set" "todo" nil)
+                         (list (org-tasksync-op-op last) (org-tasksync-op-field last)
+                               (org-tasksync-op-value last)))))
+        (should-not (org-tasksync-test--get id "archived"))
+        (should-not (org-tasksync--in-state-scope-p (org-tasksync-test--state) id)))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        ;; The heading stays, as a note, with its ID.
+        (should (string-match-p "^\\* 調べもの\n:PROPERTIES:\n:ID: +.*\n:END:\nメモ\n?\\'"
+                                (org-tasksync-test--read-org "inbox.org")))
+        ;; From now on it is a note: edits and deletion are not recorded.
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "メモ") (insert "、追記"))
+        (should (= 0 (org-tasksync-test--sync)))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "調べもの") (org-cut-subtree))
+        (should (= 0 (org-tasksync-test--sync))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* 調べもの" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-note-becomes-task ()
+  "A note that gets a keyword is created with its body, and its ancestors join."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* 趣味\n** 庭\n草が伸びた\n")
+      (org-tasksync-test--sync)
+      (should-not (org-tasksync-test--heading-ids))
+      (org-tasksync-test--edit "inbox.org" (re-search-forward "庭") (org-todo "TODO"))
+      (should (= 2 (org-tasksync-test--sync)))
+      (let ((id (org-tasksync-test--id-of "inbox.org" "庭")))
+        (should (equal "草が伸びた" (org-tasksync-test--get id "body")))
+        (should (equal (org-tasksync-test--id-of "inbox.org" "趣味")
+                       (org-tasksync-effective-parent (org-tasksync-test--state) id)))))))
+
+(ert-deftest org-tasksync-test-ancestor-made-task-elsewhere-sends-its-body ()
+  "An ancestor's body and tags were never synced: when another device gives
+it a keyword, they are sent rather than replaced by empty values."
+  (org-tasksync-test--with-sandbox
+    (let (p)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* [#A] 案件 :work:\n経緯のメモ\n** TODO 作業\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "案件")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "todo") (value . "TODO")))
+      (org-tasksync-test--as "mac"
+        (should (= 3 (org-tasksync-test--sync)))
+        (should (string-match-p "^\\* TODO \\[#A\\] 案件 :work:\n:PROPERTIES:\n.*\n:END:\n経緯のメモ\n"
+                                (org-tasksync-test--read-org "inbox.org")))
+        (should (equal "経緯のメモ" (org-tasksync-test--get p "body")))
+        (should (equal '("work") (org-tasksync-test--get p "tags")))
+        (should (equal "A" (org-tasksync-test--get p "priority")))))))
+
+(ert-deftest org-tasksync-test-ancestor-title-change-keeps-local-fields ()
+  (org-tasksync-test--with-sandbox
+    (let (p)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* [#B] 案件 :work:\nメモ\n** TODO 作業\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "案件")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "title") (value . "新しい名前")))
+      (org-tasksync-test--as "mac"
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (string-match-p "^\\* \\[#B\\] 新しい名前 :work:\n:PROPERTIES:\n.*\n:END:\nメモ\n"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-refile-task-under-note ()
+  (org-tasksync-test--with-sandbox
+    (let (task)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 申請\n")
+        (org-tasksync-test--write-org "notes.org" "* 資料\n** 手続き\n書類の一覧\n")
+        (org-tasksync-test--sync)
+        (setq task (org-tasksync-test--id-of "inbox.org" "申請"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "申請") (org-cut-subtree))
+        (org-tasksync-test--edit "notes.org"
+          (goto-char (point-max)) (org-paste-subtree 3))
+        (org-tasksync-test--sync)
+        (let ((state (org-tasksync-test--state))
+              (parent (org-tasksync-test--id-of "notes.org" "手続き")))
+          (should (equal parent (org-tasksync-effective-parent state task)))
+          (should (equal "notes.org" (org-tasksync-effective-file state task)))
+          (should (equal "" (org-tasksync-test--get parent "body")))))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-match-p "\\`\\* 資料\n\\(?:.*\n\\)*\\*\\* 手続き\n\\(?:.*\n\\)*\\*\\*\\* TODO 申請"
+                                (org-tasksync-test--read-org "notes.org")))
+        (should-not (string-match-p "書類の一覧" (org-tasksync-test--read-org "notes.org")))))))
+
+(ert-deftest org-tasksync-test-notes-under-task-move-with-it ()
+  "A note below a task is not synced, but stays below the task when it moves."
+  (org-tasksync-test--with-sandbox
+    (let (task q)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 旅行\n** 持ち物メモ\n傘\n* TODO 別件\n")
+        (org-tasksync-test--sync)
+        (setq task (org-tasksync-test--id-of "inbox.org" "旅行")
+              q (org-tasksync-test--id-of "inbox.org" "別件")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,task) (parent . ,q) (file . "inbox.org")))
+      (org-tasksync-test--as "mac"
+        (should (= 0 (org-tasksync-test--sync)))
+        (should (string-match-p "^\\* TODO 別件\n\\(?:.*\n\\)*\\*\\* TODO 旅行\n\\(?:.*\n\\)*\\*\\*\\* 持ち物メモ\n傘"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-copied-ancestor-without-task-loses-its-id ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* 案件\n** TODO 作業\n")
+      (org-tasksync-test--sync)
+      (let ((p (org-tasksync-test--id-of "inbox.org" "案件"))
+            (n (hash-table-count (org-tasksync-state-nodes (org-tasksync-test--state)))))
+        ;; Copy the subtree, then make the copy's task a note.
+        (org-tasksync-test--edit "inbox.org"
+          (org-copy-subtree) (goto-char (point-max)) (org-paste-subtree 1)
+          (re-search-forward "作業") (org-todo 'none))
+        (org-tasksync-test--sync)
+        (should (equal p (org-tasksync-test--id-of "inbox.org" "案件")))
+        (should (= 2 (length (org-tasksync-test--heading-ids))))
+        (should (= n (hash-table-count (org-tasksync-state-nodes (org-tasksync-test--state)))))))))
 
 ;;;; Git transport
 

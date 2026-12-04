@@ -54,7 +54,7 @@
   (org-tasksync-interop--as-mac
     (org-tasksync-interop--write "inbox.org" "* TODO 牛乳を買う\n元のメモ\n* TODO 古いタスク\n")
     (org-tasksync-interop--write "home.org" "* 家事\n** TODO ゴミ出し\nSCHEDULED: <2026-11-27 Fri +1w>\n")
-    (org-tasksync-interop--write "work.org" "* 仕事\n")
+    (org-tasksync-interop--write "work.org" "* 仕事\n** TODO 報告書\n")
     (should (> (org-tasksync-sync-local) 0))))
 
 (ert-deftest org-tasksync-interop-step-2 ()

@@ -146,6 +146,9 @@ public struct TaskState: Sendable {
     public var conflictingOps = 0
     /// id -> effective parent (§3.1). Filled by `Reducer.reduce`.
     public private(set) var effectiveParents: [String: String] = [:]
+    /// Ids in the sync scope (§3.4): headings with a TODO keyword and their ancestors.
+    /// Filled by `Reducer.reduce`.
+    public private(set) var inScope: Set<String> = []
 
     public init() {}
 
@@ -191,7 +194,17 @@ public struct TaskState: Sendable {
             result[node.id] = p
         }
         effectiveParents = result
+        var scope: Set<String> = []
+        for node in nodes.values where node.created && !TaskState.isInternal(node.id) && node.todo != nil {
+            // The ancestors of an id in scope are in scope already.
+            for id in [node.id] + ancestors(of: node.id) {
+                if !scope.insert(id).inserted { break }
+            }
+        }
+        inScope = scope
     }
+
+    public func isInScope(_ id: String) -> Bool { inScope.contains(id) }
 
     public func effectiveParent(of id: String) -> String? { effectiveParents[id] }
 
@@ -216,14 +229,22 @@ public struct TaskState: Sendable {
         ([id] + ancestors(of: id)).contains { nodes[$0]?.archived == true }
     }
 
-    /// Visible headings (created, not archived, not internal).
+    /// Visible headings: tasks that are not archived, and their ancestors, which show
+    /// the tasks in context. Headings without a TODO keyword and without such a task
+    /// below them are notes, which Emacs no longer syncs (§3.4).
     public var visibleNodes: [TaskNode] {
-        nodes.values.filter { $0.created && !TaskState.isInternal($0.id) && !isEffectivelyArchived($0.id) }
+        var ids: Set<String> = []
+        for id in inScope where nodes[id]?.todo != nil && !isEffectivelyArchived(id) {
+            for a in [id] + ancestors(of: id) {
+                if !ids.insert(a).inserted { break }
+            }
+        }
+        return ids.compactMap { nodes[$0] }
     }
 
-    /// Headings archived themselves (not just through an ancestor), newest first.
+    /// Headings in scope archived themselves (not just through an ancestor), newest first.
     public var archivedNodes: [TaskNode] {
-        nodes.values.filter { $0.created && !TaskState.isInternal($0.id) && $0.archived }
+        nodes.values.filter { inScope.contains($0.id) && $0.archived }
             .sorted { ($0.stamps["archived"]?.ts ?? "") > ($1.stamps["archived"]?.ts ?? "") }
     }
 

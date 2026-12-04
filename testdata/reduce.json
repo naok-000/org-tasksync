@@ -130,6 +130,21 @@
         {"v":2,"op":"set","id":"ca","field":"archived","value":true,"ts":"2026-11-28T10:04:00.000Z","dev":"linux@cccccc","seq":2}
       ],
       "expect": {"ca": {"effective_parent": null, "effective_file": "b.org", "effective_archived": true}, "cb": {"effective_parent": "ca", "effective_file": "b.org", "effective_archived": true}, "cc": {"effective_parent": "cb", "effective_file": "b.org", "effective_archived": true}}
+    },
+    {
+      "name": "同期の範囲は TODO の見出しとその祖先。アーカイブは範囲に関係しない",
+      "ops": [
+        {"v":2,"op":"create","id":"sp","parent":null,"file":"work.org","fields":{"title":"案件","todo":null,"archived":false},"ts":"2026-11-28T10:00:00.000Z","dev":"mac@aaaaaa","seq":1},
+        {"v":2,"op":"create","id":"sm","parent":"sp","file":"work.org","fields":{"title":"中間","todo":null,"archived":false},"ts":"2026-11-28T10:00:00.001Z","dev":"mac@aaaaaa","seq":2},
+        {"v":2,"op":"create","id":"st","parent":"sm","file":"work.org","fields":{"title":"作業","todo":"TODO"},"ts":"2026-11-28T10:00:00.002Z","dev":"mac@aaaaaa","seq":3},
+        {"v":2,"op":"create","id":"sn","parent":"sp","file":"work.org","fields":{"title":"古いメモ","todo":null},"ts":"2026-11-28T10:00:00.003Z","dev":"mac@aaaaaa","seq":4},
+        {"v":2,"op":"create","id":"sd","parent":null,"file":"inbox.org","fields":{"title":"やめたタスク","todo":"TODO"},"ts":"2026-11-28T10:00:00.004Z","dev":"mac@aaaaaa","seq":5},
+        {"v":2,"op":"set","id":"sd","field":"todo","value":null,"ts":"2026-11-28T10:01:00.000Z","dev":"iphone@bbbbbb","seq":1},
+        {"v":2,"op":"create","id":"sq","parent":null,"file":"inbox.org","fields":{"title":"親","todo":null},"ts":"2026-11-28T10:00:00.005Z","dev":"mac@aaaaaa","seq":6},
+        {"v":2,"op":"create","id":"sa","parent":"sq","file":"inbox.org","fields":{"title":"済み","todo":"DONE","archived":true},"ts":"2026-11-28T10:00:00.006Z","dev":"mac@aaaaaa","seq":7},
+        {"v":2,"op":"set","id":"#config/mac@aaaaaa","field":"keywords","value":{"active":["TODO"],"done":["DONE"]},"ts":"2026-11-28T10:00:00.007Z","dev":"mac@aaaaaa","seq":8}
+      ],
+      "expect": {"sp": {"in_scope": true}, "sm": {"in_scope": true}, "st": {"in_scope": true}, "sn": {"in_scope": false}, "sd": {"in_scope": false, "todo": null}, "sq": {"in_scope": true}, "sa": {"in_scope": true}, "#config/mac@aaaaaa": {"in_scope": false}}
     }
   ]
 }

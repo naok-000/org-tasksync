@@ -30,15 +30,20 @@ struct TaskDetailView: View {
     }
 
     private func form(_ node: TaskNode) -> some View {
-        Form {
+        // A heading without a keyword is shown only as the context of the tasks below
+        // it; Emacs syncs its title alone (protocol §3.4), so nothing else is edited here.
+        let isTask = node.todo != nil
+        return Form {
             Section {
                 TextField("タイトル", text: $title)
                     .focused($focus, equals: .title)
                     .submitLabel(.done)
                     .onSubmit { commit(.title) }
-                TextField("メモ", text: $bodyText, axis: .vertical)
-                    .lineLimit(3...12)
-                    .focused($focus, equals: .body)
+                if isTask {
+                    TextField("メモ", text: $bodyText, axis: .vertical)
+                        .lineLimit(3...12)
+                        .focused($focus, equals: .body)
+                }
             }
 
             Section {
@@ -46,37 +51,49 @@ struct TaskDetailView: View {
                     get: { node.todo },
                     set: { model.set(node, "todo", .optionalString($0)) }
                 )) {
-                    Text("なし").tag(String?.none)
+                    // Removing the keyword would turn the task into a note, which
+                    // leaves the app; that is done in Emacs.
+                    if !isTask { Text("なし").tag(String?.none) }
                     ForEach(stateChoices(node), id: \.self) { kw in
                         Text(kw).tag(String?.some(kw))
                     }
                 }
-                Picker("優先度", selection: Binding(
-                    get: { node.priority },
-                    set: { model.set(node, "priority", .optionalString($0)) }
-                )) {
-                    Text("なし").tag(String?.none)
-                    ForEach(priorityChoices(node), id: \.self) { p in
-                        Text(p).tag(String?.some(p))
+                if isTask {
+                    Picker("優先度", selection: Binding(
+                        get: { node.priority },
+                        set: { model.set(node, "priority", .optionalString($0)) }
+                    )) {
+                        Text("なし").tag(String?.none)
+                        ForEach(priorityChoices(node), id: \.self) { p in
+                            Text(p).tag(String?.some(p))
+                        }
+                    }
+                }
+            } footer: {
+                if !isTask {
+                    Text("下のタスクをまとめる見出しです。メモやタグは Emacs にだけあります。状態を選ぶとタスクになります。")
+                }
+            }
+
+            if isTask {
+                Section("日付") {
+                    OptionalDateRow(label: "予定", timestamp: dateBinding(node, "scheduled"))
+                    OptionalDateRow(label: "期限", timestamp: dateBinding(node, "deadline"))
+                    if node.scheduled != nil || node.deadline != nil {
+                        RepeatEditor(repeater: repeatBinding(node))
                     }
                 }
             }
 
-            Section("日付") {
-                OptionalDateRow(label: "予定", timestamp: dateBinding(node, "scheduled"))
-                OptionalDateRow(label: "期限", timestamp: dateBinding(node, "deadline"))
-                if node.scheduled != nil || node.deadline != nil {
-                    RepeatEditor(repeater: repeatBinding(node))
-                }
-            }
-
             Section {
-                TextField("タグ（スペース区切り）", text: $tagsText)
-                    .focused($focus, equals: .tags)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit { commit(.tags) }
+                if isTask {
+                    TextField("タグ（スペース区切り）", text: $tagsText)
+                        .focused($focus, equals: .tags)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { commit(.tags) }
+                }
                 NavigationLink {
                     ParentPicker(selection: Binding(
                         get: { model.state.effectiveParent(of: node.id) },

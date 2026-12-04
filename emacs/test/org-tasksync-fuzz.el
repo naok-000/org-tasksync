@@ -8,6 +8,10 @@
 ;;     --eval '(org-tasksync-fuzz-run 50 40)'      ; 50 seeds, 40 steps each
 ;;
 ;; A failing seed is printed; rerun it alone with (org-tasksync-fuzz-run-seed SEED 40).
+;;
+;; Only headings with a TODO keyword and their ancestors are synced.  Emacs
+;; also adds plain note headings; those must never get an ID, and the
+;; devices need not agree on them.
 
 ;;; Code:
 
@@ -44,9 +48,16 @@
               org-tasksync-fuzz--spontaneous)))))
 
 (defun org-tasksync-fuzz--after-sync (&rest _)
-  "Forget the edits a sync has seen (all of them when no buffer was skipped)."
+  "Forget the edits a sync has seen (all of them when no buffer was skipped).
+Edits of a heading without a TODO keyword are not all synced: they are
+sent once it gets one, so they are kept."
   (unless (plist-get org-tasksync--last-report :deferred)
-    (setf (alist-get org-tasksync-device org-tasksync-fuzz--touched nil nil #'equal) nil)))
+    (let ((state (org-tasksync-test--state)))
+      (setf (alist-get org-tasksync-device org-tasksync-fuzz--touched nil nil #'equal)
+            (cl-remove-if (lambda (id)
+                            (let ((n (org-tasksync--node state id)))
+                              (and n (org-tasksync-node-get n "todo"))))
+                          (alist-get org-tasksync-device org-tasksync-fuzz--touched nil nil #'equal))))))
 
 (defun org-tasksync-fuzz--note (fmt &rest args)
   (push (apply #'format fmt args) org-tasksync-fuzz--log))
@@ -95,19 +106,19 @@
       ((or 0 1)
        (let ((file (org-tasksync-fuzz--pick org-tasksync-fuzz--files))
              (parent (and h (= action 1) h))
-             (title (org-tasksync-fuzz--text)))
+             (title (concat (if (= 0 (random 3)) "" "TODO ") (org-tasksync-fuzz--text))))
          (org-tasksync-fuzz--note "add %s under %s in %s" title (cdr parent) file)
          (if parent
              (org-tasksync-fuzz--at-heading parent
                (let ((level (org-current-level)))
                  (org-end-of-subtree t t)
                  (unless (bolp) (insert "\n"))
-                 (insert (make-string (1+ level) ?*) " TODO " title "\n"))
+                 (insert (make-string (1+ level) ?*) " " title "\n"))
                (org-tasksync-fuzz--maybe-save (car parent)))
            (with-current-buffer (org-tasksync-fuzz--buffer file)
              (goto-char (point-max))
              (unless (bolp) (insert "\n"))
-             (insert "* TODO " title "\n")
+             (insert "* " title "\n")
              (org-tasksync-fuzz--maybe-save file)))))
       (2 (let ((title (org-tasksync-fuzz--text)))
            (org-tasksync-fuzz--note "retitle %s -> %s" (cdr h) title)
@@ -177,9 +188,12 @@
                  (lambda (n) (and (org-tasksync-node-created n)
                                   (not (org-tasksync--internal-id-p (org-tasksync-node-id n)))))
                  (hash-table-values (org-tasksync-state-nodes state))))
-         (visible (cl-remove-if (lambda (n) (org-tasksync-effectively-archived-p
-                                             state (org-tasksync-node-id n)))
-                                nodes))
+         ;; What the app shows: headings in scope, not archived.
+         (visible (cl-remove-if-not (lambda (n) (and (org-tasksync--in-state-scope-p
+                                                      state (org-tasksync-node-id n))
+                                                     (not (org-tasksync-effectively-archived-p
+                                                           state (org-tasksync-node-id n)))))
+                                    nodes))
          (n (org-tasksync-fuzz--pick visible))
          (id (and n (org-tasksync-node-id n))))
     (pcase (if n (random 7) 0)
@@ -197,9 +211,11 @@
          (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo")
                                       (value . ,(org-tasksync-fuzz--pick '("TODO" "DONE" "CANCELLED"))))))
       (3 (org-tasksync-fuzz--note "iphone body %s" id)
-         (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body")
-                                      (value . ,(org-tasksync-fuzz--text))
-                                      (base . ,(or (org-tasksync--body-key n) :null)))))
+         ;; The app edits the body of tasks only.
+         (when (org-tasksync-node-get n "todo")
+           (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body")
+                                       (value . ,(org-tasksync-fuzz--text))
+                                       (base . ,(or (org-tasksync--body-key n) :null))))))
       (4 (let ((parent (org-tasksync-fuzz--pick
                         (cl-remove-if (lambda (p) (member (org-tasksync-node-id p)
                                                           (cons id (org-tasksync-fuzz--descendants state id))))
@@ -241,35 +257,50 @@
       (with-current-buffer (org-tasksync-fuzz--buffer f)
         (when (buffer-modified-p) (save-buffer))))))
 
-(defun org-tasksync-fuzz--snapshot ()
-  "Visible headings of the current device: id -> (parent file fields...)."
-  (let ((table (make-hash-table :test 'equal)) (dups nil))
+(defconst org-tasksync-fuzz--compared '("title" "todo" "tags" "deadline" "body" "archived"))
+
+(defun org-tasksync-fuzz--values (get fields)
+  "Values GET returns for the compared fields; `unsynced' for those not in FIELDS."
+  (mapcar (lambda (fld) (if (member fld fields)
+                            (org-tasksync--org-form fld (funcall get fld))
+                          'unsynced))
+          org-tasksync-fuzz--compared))
+
+(defun org-tasksync-fuzz--snapshot (state)
+  "Headings of the current device in scope: id -> (parent file fields...).
+Return (TABLE DUPLICATES NOTES-WITH-IDS)."
+  (let ((table (make-hash-table :test 'equal)) dups notes)
     (dolist (f org-tasksync-fuzz--files)
       (when (file-exists-p (org-tasksync-test--file f))
         (with-current-buffer (org-tasksync-fuzz--buffer f)
           (revert-buffer t t t)
           (dolist (e (org-tasksync--parse-buffer f))
-            (let ((id (org-tasksync-entry-id e)))
-              (when (gethash id table) (push id dups))
-              (puthash id (append (list (org-tasksync-entry-parent e) f)
-                                  (mapcar (lambda (fld) (org-tasksync--org-form
-                                                         fld (org-tasksync-entry-get e fld)))
-                                          '("title" "todo" "tags" "deadline" "body" "archived")))
-                       table))))))
-    (cons table dups)))
+            (let ((id (org-tasksync-entry-id e))
+                  (node (org-tasksync--node state (org-tasksync-entry-id e))))
+              (cond
+               ((org-tasksync--entry-in-scope-p state e)
+                (when (gethash id table) (push id dups))
+                (puthash id (append (list (org-tasksync-entry-parent e) f)
+                                    (org-tasksync-fuzz--values
+                                     (lambda (fld) (org-tasksync-entry-get e fld))
+                                     (org-tasksync--synced-fields e node)))
+                         table))
+               ;; A heading that left the scope keeps its ID; a note never gets one.
+               ((not (and node (org-tasksync-node-created node)))
+                (push id notes))))))))
+    (list table dups notes)))
 
 (defun org-tasksync-fuzz--expected (state)
-  "What a device must show: id -> (parent file fields...) for visible nodes."
+  "What a device must show: id -> (parent file fields...) for visible nodes in scope."
   (let ((table (make-hash-table :test 'equal)))
     (maphash (lambda (id n)
-               (when (and (org-tasksync-node-created n)
-                          (not (org-tasksync--internal-id-p id))
+               (when (and (org-tasksync--in-state-scope-p state id)
                           (not (org-tasksync-effectively-archived-p state id)))
                  (puthash id (append (list (org-tasksync-effective-parent state id)
                                            (org-tasksync-effective-file state id))
-                                     (mapcar (lambda (fld) (org-tasksync--org-form
-                                                            fld (org-tasksync-node-get n fld)))
-                                             '("title" "todo" "tags" "deadline" "body" "archived")))
+                                     (org-tasksync-fuzz--values
+                                      (lambda (fld) (org-tasksync-node-get n fld))
+                                      (org-tasksync--synced-fields nil n)))
                           table)))
              (org-tasksync-state-nodes state))
     table))
@@ -285,11 +316,13 @@
         (let ((n (org-tasksync-sync-local)))
           (unless (= n 0)
             (push (format "%s recorded %d op(s) after everything had synced" dev n) problems)))))
-    (let ((expected (org-tasksync-fuzz--expected (org-tasksync-test--state))))
+    (let* ((state (org-tasksync-test--state))
+           (expected (org-tasksync-fuzz--expected state)))
       (dolist (dev devices)
         (org-tasksync-test--as dev
-          (pcase-let ((`(,shown . ,dups) (org-tasksync-fuzz--snapshot)))
+          (pcase-let ((`(,shown ,dups ,notes) (org-tasksync-fuzz--snapshot state)))
             (when dups (push (format "%s: duplicate ids %S" dev dups) problems))
+            (when notes (push (format "%s: notes got ids %S" dev notes) problems))
             (maphash (lambda (id want)
                        (let ((got (gethash id shown)))
                          (unless (equal got want)
@@ -297,8 +330,8 @@
                      expected)
             (maphash (lambda (id got)
                        ;; Archived headings may stay (ARCHIVE tag); others must be expected.
-                       (unless (or (gethash id expected) (nth 7 got)
-                                   (org-tasksync-effectively-archived-p (org-tasksync-test--state) id))
+                       (unless (or (gethash id expected) (eq (nth 7 got) t)
+                                   (org-tasksync-effectively-archived-p state id))
                          (push (format "%s: unexpected heading %s %S" dev id got) problems)))
                      shown)))))
     (nreverse problems)))
