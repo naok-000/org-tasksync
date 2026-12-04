@@ -336,8 +336,12 @@ keyword: adding the keyword back would not look like an edit."
                      expected)
             (maphash (lambda (id got)
                        ;; Archived headings may stay (ARCHIVE tag); others must be expected.
+                       ;; A heading without a keyword may be here only for an archived task
+                       ;; below it that waits for its archived parent.
                        (unless (or (gethash id expected) (eq (nth 7 got) t)
-                                   (org-tasksync-effectively-archived-p state id))
+                                   (org-tasksync-effectively-archived-p state id)
+                                   (and (null (nth 3 got))
+                                        (not (org-tasksync--in-state-scope-p state id))))
                          (push (format "%s: unexpected heading %s %S" dev id got) problems)))
                      shown)))))
     (nreverse problems)))

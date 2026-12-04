@@ -1902,15 +1902,21 @@ configuration does not expire on the other devices (protocol §3.3)."
 (defun org-tasksync--ids-to-write (run)
   "Created headings in scope, parents before children, siblings in creation order.
 Headings in scope when RUN looked for local edits are written too, even
-when they have left the scope since: the merged state may have removed
-a keyword they still show, and the cache must record that they lost it,
-or adding it back later would look like no edit."
+when they have left the scope since, and so are headings the cache still
+records with a keyword (a skipped buffer kept them from being written):
+the merged state may have removed a keyword they still show, and the
+cache must record that they lost it, or adding it back later would look
+like no edit."
   (let* ((state (org-tasksync--run-state run))
+         (entries (org-tasksync--run-entries run))
          (ids (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
                        when (and (org-tasksync--created-p state id)
                                  (not (org-tasksync--internal-id-p id))
                                  (or (org-tasksync--in-state-scope-p state id)
-                                     (gethash id (org-tasksync--run-compared run))))
+                                     (gethash id (org-tasksync--run-compared run))
+                                     (let ((base (gethash id org-tasksync--bases)))
+                                       (and base (gethash id entries)
+                                            (org-tasksync-base-get base "todo")))))
                        collect (list id (length (org-tasksync--ancestors state id))
                                      (org-tasksync-node-created-op (org-tasksync--node state id))))))
     (mapcar #'car
@@ -2127,7 +2133,14 @@ Return what `org-tasksync--apply-node' returns."
         (:unchanged)
         (:written (org-tasksync--record-base state id))
         (:hidden (org-tasksync--record-base state id :hidden))
-        ('nil (cl-incf (org-tasksync--run-waiting run)))
+        ('nil
+         (let ((entry (gethash id (org-tasksync--run-entries run))))
+           (if (and entry (not (org-tasksync--in-state-scope-p state id)))
+               ;; Out of scope, its place no longer matters (its parent may
+               ;; be a note deleted here); only its lost keyword must be
+               ;; recorded.
+               (org-tasksync--record-base state id entry)
+             (cl-incf (org-tasksync--run-waiting run)))))
         (shown (org-tasksync--record-base state id shown))))))
 
 (defun org-tasksync--save-touched (run)
