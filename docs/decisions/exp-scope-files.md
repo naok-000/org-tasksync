@@ -239,7 +239,7 @@ BENCH 1 of 3 files: no-op sync (median of 5)       0.22 s
 - `scripts/interop.sh`：成功。Emacsが最初に書くファイルに行を足した。
 - Swift：34件成功、2件はLinuxでは飛ばす暗号のテスト。Swiftのコードは変えていない。
 - バイトコンパイル：警告なし。
-- CI：push後のEmacs 29/30、macOSのSwift、iOSのビルド、暗号化ありのinteropの結果は、末尾に書く。
+- CI：Emacs 29.4と30.1のERTとランダムな試験、macOSのSwift、iOSのビルド、暗号化ありのinteropがすべて成功した。最初のpushでは、Emacs 29.4のランダムな試験で1シードが失敗した。上の「見出しの木の読み方」の直しで通った。
 
 ## 複雑さ
 
