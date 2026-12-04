@@ -1048,8 +1048,10 @@ The opt-in line is added unless CONTENT has one."
   (org-tasksync-test--with-sandbox
     (let ((notes "#+TITLE: メモ\n* 読書メモ\n本文\n** TODO 返す本\n"))
       (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "a.org" "* TODO 同期するタスク\n")
         (org-tasksync-test--write-org "notes.org" notes t)
+        (org-tasksync-sync-local)
+        (should (plist-get org-tasksync--last-report :no-files))
+        (org-tasksync-test--write-org "a.org" "* TODO 同期するタスク\n")
         ;; An unsynced buffer with unsaved changes holds nothing back either.
         (org-tasksync-test--write-org "draft.org" "* 下書き\n" t)
         (with-current-buffer (find-file-noselect (org-tasksync-test--file "draft.org"))
@@ -1064,7 +1066,11 @@ The opt-in line is added unless CONTENT has one."
           (should-not (string-match-p ":ID:" (buffer-string))))
         (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
           (should (org-tasksync--synced-buffer-p)))
-        (should (string-match-p ":ID:" (org-tasksync-test--read-org "a.org")))))))
+        (should (string-match-p ":ID:" (org-tasksync-test--read-org "a.org"))))
+      ;; A new device with no org file yet has files to sync: those in the logs.
+      (org-tasksync-test--as "linux"
+        (org-tasksync-sync-local)
+        (should-not (plist-get org-tasksync--last-report :no-files))))))
 
 (ert-deftest org-tasksync-test-iphone-tasks-go-to-inbox ()
   "Top-level tasks from the iPhone go to inbox.org, created opted in if absent."
