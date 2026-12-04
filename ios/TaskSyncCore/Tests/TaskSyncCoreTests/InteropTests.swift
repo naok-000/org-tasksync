@@ -68,5 +68,18 @@ final class InteropTests: XCTestCase {
         XCTAssertEqual(try node(store, "ゴミ出し").scheduled, "2026-12-04 +1w")
         XCTAssertEqual(try node(store, "Mac で足したタスク").parent, work.id)
         XCTAssertNil(store.state.visibleNodes.first { $0.title == "古いタスク" })
+        // The Mac compacted its log: its first body edit is a stub now.
+        XCTAssertEqual(try node(store, "Mac で足したタスク").body, "清書")
+        XCTAssertTrue(store.allOps.contains { $0.isStub && $0.dev.hasPrefix("mac@") })
+
+        // Toggle a state a few times, then compact and send the rewritten file.
+        for kw in ["TODO", "DONE", "TODO"] {
+            try store.record(TaskActions.set(try node(store, "牛乳を買う"), "todo", .string(kw)))
+        }
+        let before = store.state.nodes
+        XCTAssertEqual(try store.compact(), 3)
+        XCTAssertEqual(store.state.nodes, before)
+        try await store.sync(using: transport)
+        XCTAssertTrue(store.pendingOps.isEmpty)
     }
 }

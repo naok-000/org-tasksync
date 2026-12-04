@@ -203,6 +203,7 @@ Kept in the state file.")
   "Plist describing the last sync, shown by `org-tasksync-status'.")
 (defvar org-tasksync--git-process nil)
 (defvar org-tasksync--timer nil)
+(defvar org-tasksync-mode)
 (defvar org-tasksync--idle-timer nil)
 
 (defvar-local org-tasksync--parsed nil
@@ -2296,13 +2297,15 @@ ones it stubs as stubs.  Update LOG to match.  Return non-nil if FILE changed."
               (org-tasksync--log-holes log) new-holes)
         t))))
 
-(defun org-tasksync--own-logs ()
-  "List of (FILE . LOG) for this writer's log files, read up to date."
+(defun org-tasksync--own-logs (&optional cached)
+  "List of (FILE . LOG) for this writer's log files, read up to date.
+With CACHED, use what was parsed already when there is something."
   (let ((writer (org-tasksync--writer))
         (key (org-tasksync--key)))
     (cl-loop for (file . w) in (org-tasksync--log-files)
              when (equal w writer)
-             collect (cons file (org-tasksync--read-log-file file w key)))))
+             collect (cons file (or (and cached (gethash file org-tasksync--log-cache))
+                                    (org-tasksync--read-log-file file w key))))))
 
 (defun org-tasksync--compact ()
   "Compact this writer's log files.  Return (OPS BYTES-BEFORE BYTES-AFTER),
@@ -2326,7 +2329,7 @@ OPS being the number of ops dropped or stubbed."
   (when (and org-tasksync-compact-min-lines
              ;; A pull --rebase may be rewriting the files.
              (not (process-live-p org-tasksync--git-process)))
-    (let ((lines (cl-loop for (_ . log) in (org-tasksync--own-logs)
+    (let ((lines (cl-loop for (_ . log) in (org-tasksync--own-logs t)
                           sum (org-tasksync--log-lines log))))
       (when (and (>= lines org-tasksync-compact-min-lines)
                  (>= lines (* 2 org-tasksync--compact-mark)))
@@ -2334,7 +2337,7 @@ OPS being the number of ops dropped or stubbed."
 
 (defun org-tasksync-compact ()
   "Rewrite this device's log files without the operations that no longer
-change the merged state (protocol §9).  The next sync sends them."
+change the merged state (protocol §9), and sync when `org-tasksync-mode' is on."
   (interactive)
   (unless org-tasksync-directory
     (user-error "Set `org-tasksync-directory' first"))
@@ -2344,6 +2347,7 @@ change the merged state (protocol §9).  The next sync sends them."
   (pcase-let ((`(,n ,before ,after) (org-tasksync--compact)))
     (message "org-tasksync: 操作 %d 件を除き、ログを %d KiB から %d KiB にしました"
              n (/ before 1024) (/ after 1024))
+    (when (and org-tasksync-mode (> n 0)) (org-tasksync-sync))
     n))
 
 ;;;; Git transport

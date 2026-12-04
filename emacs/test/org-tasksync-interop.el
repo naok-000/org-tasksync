@@ -112,7 +112,33 @@ Before syncing it edits the memo the iPhone also edited: a conflict."
       (insert "** TODO Mac で足したタスク\n")
       (save-buffer))
     (should (= 3 (org-tasksync-sync-local)))
-    (should (= 0 (org-tasksync-sync-local)))))
+    (should (= 0 (org-tasksync-sync-local)))
+    ;; Two body edits, then compaction makes the first a stub.
+    (dolist (text '("下書き" "清書"))
+      (with-current-buffer (find-file-noselect (org-tasksync-interop--file "work.org"))
+        (goto-char (point-min))
+        (re-search-forward "Mac で足したタスク")
+        (org-end-of-meta-data t)
+        (delete-region (point) (save-excursion (outline-next-heading) (point)))
+        (insert text "\n")
+        (save-buffer))
+      (should (= 1 (org-tasksync-sync-local))))
+    (let ((before (org-tasksync-interop--read "work.org")))
+      (should (= 1 (org-tasksync-compact)))
+      (clrhash org-tasksync--log-cache)
+      (should (= 0 (org-tasksync-sync-local)))
+      (should (equal before (org-tasksync-interop--read "work.org"))))))
+
+(ert-deftest org-tasksync-interop-step-4 ()
+  "The Mac reads the iPhone's compacted file."
+  (skip-unless (equal (getenv "INTEROP_STEP") "4"))
+  (org-tasksync-interop--as-mac
+    (should (= 0 (org-tasksync-sync-local)))
+    (should (= 0 (+ (plist-get org-tasksync--last-report :undecryptable)
+                    (plist-get org-tasksync--last-report :unsupported)
+                    (plist-get org-tasksync--last-report :invalid))))
+    (should (string-match-p "^\\* TODO 牛乳を買う" (org-tasksync-interop--read "inbox.org")))
+    (should (string-match-p "Mac で足したタスク\n\\(?:.*\n\\)*清書" (org-tasksync-interop--read "work.org")))))
 
 (provide 'org-tasksync-interop)
 ;;; org-tasksync-interop.el ends here

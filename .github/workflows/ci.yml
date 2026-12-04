@@ -29,6 +29,9 @@ jobs:
       - name: Randomized multi-device runs
         run: emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-fuzz.el --eval '(org-tasksync-fuzz-run 40 40)' 2>&1 | grep -E '^(===|fuzz:)|recorded|want|got|error' ; test ${PIPESTATUS[0]} -eq 0
         shell: bash
+      - name: Randomized compaction runs
+        run: emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-compact-fuzz.el --eval '(org-tasksync-compact-fuzz-run 40 150)' 2>&1 | grep -E '^(===|compact-fuzz:)|want|got|lost|added|differs|error' ; test ${PIPESTATUS[0]} -eq 0
+        shell: bash
 
   swift-core:
     name: TaskSyncCore (swift test)
