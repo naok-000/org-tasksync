@@ -1870,7 +1870,8 @@ the merged values were written last time and ENTRY is what org read back."
   "The first of BUFFERS, or else of the buffers RUN changed, with a heading ID.
 A moved ancestor may have carried the heading to one of the latter."
   (cl-find-if (lambda (b) (with-current-buffer b (org-tasksync--goto-id id)))
-              (delete-dups (append buffers (org-tasksync--run-touched run)))))
+              ;; The final nil copies the touched list, which `delete-dups' would modify.
+              (delete-dups (append buffers (org-tasksync--run-touched run) nil))))
 
 (defun org-tasksync--move-into-place (run id entry target parent)
   "Make the heading of ID a child of PARENT (nil: top level) in buffer TARGET.

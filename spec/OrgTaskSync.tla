@@ -15,8 +15,9 @@
 (*    the same file.  Sibling order and text are not modeled.              *)
 (*  - Shown(v) is what Org reads back after `v' was written; it may differ *)
 (*    from `v' (a title starting with a TODO keyword, for example).        *)
-(*  - Timestamps are Lamport clocks (the HLC with a clock that never runs  *)
-(*    ahead); ties are broken by writer, then seq, as in protocol §5.      *)
+(*  - Timestamps follow the HLC of protocol §5.1 with whole ticks: one    *)
+(*    more than the largest seen, or, with ClockJump, possibly two (a      *)
+(*    clock running ahead).  Ties are broken by writer, then seq.          *)
 (*  - The archive method is `tag'; archive files, the git transport,       *)
 (*    encryption, keywords, duplicate IDs, missing files and the bulk      *)
 (*    limit are left out.                                                  *)
@@ -26,12 +27,14 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS
     NHeads,          \* heading ids are 1..NHeads
     InitTree,        \* initial parent of each heading created at start (0: top), or -1
+    InitFile,        \* initial file of each heading created at start
     MaxUser,         \* user actions (Emacs and iPhone) in one behavior
     MaxSync,         \* Emacs syncs in one behavior
     Weird,           \* TRUE: Org reads the value "w" back as "b"
     PhoneUnarchive,  \* TRUE: the iPhone may also unarchive
     BatchDelivery,   \* TRUE: deliver the whole remaining log at once
-    CheckSettle      \* TRUE: check convergence from every reachable state
+    CheckSettle,     \* TRUE: check convergence from every reachable state
+    ClockJump        \* TRUE: a writer's clock may run one tick ahead
 
 Emacs   == {"A", "B"}
 Phone   == "P"
@@ -45,13 +48,14 @@ Inbox   == "F1"
 Vals    == {"a", "b", "w"}
 Shown(v) == IF Weird /\ v = "w" THEN "b" ELSE v
 Kinds   == {"val", "arch", "place", "create"}
+Jumps   == IF ClockJump THEN {0, 1} ELSE {0}
 
 -----------------------------------------------------------------------------
 (* Operations (protocol §3) *)
 
 Op(kind, id, field, v, a, parent, file) ==
     [kind |-> kind, id |-> id, field |-> field, v |-> v, a |-> a,
-     parent |-> parent, file |-> file, ts |-> 0, dev |-> "A", seq |-> 0]
+     parent |-> parent, file |-> file, ts |-> 0, dev |-> "A", seq |-> 0, key |-> 0]
 CreateOp(h, r)   == Op("create", h, "all", r.val, r.arch, r.parent, r.file)
 SetValOp(h, v)   == Op("set", h, "val", v, FALSE, Nil, Inbox)
 SetArchOp(h, a)  == Op("set", h, "arch", "-", a, Nil, Inbox)
@@ -62,12 +66,12 @@ KindOf(o) == IF o.kind = "create" THEN "create"
              ELSE IF o.kind = "move" THEN "place"
              ELSE o.field
 
-\* `org-tasksync--op<'
-Less(x, y) == \/ x.ts < y.ts
-              \/ x.ts = y.ts /\ Rank[x.dev] < Rank[y.dev]
-              \/ x.ts = y.ts /\ x.dev = y.dev /\ x.seq < y.seq
-MaxOp(S) == CHOOSE o \in S : \A p \in S : p = o \/ Less(p, o)
-MinOp(S) == CHOOSE o \in S : \A p \in S : p = o \/ Less(o, p)
+\* `org-tasksync--op<' compares (ts, dev, seq); Key encodes that order in
+\* one number (seq stays below 1000 here), stored in each op when stamped.
+Key(ts, dev, seq) == (ts * 4 + Rank[dev]) * 1000 + seq
+Less(x, y) == x.key < y.key
+MaxOp(S) == CHOOSE o \in S : \A p \in S : p.key <= o.key
+MinOp(S) == CHOOSE o \in S : \A p \in S : o.key <= p.key
 MaxNat(S) == CHOOSE n \in S : \A m \in S : m <= n
 MinNat(S) == CHOOSE n \in S : \A m \in S : n <= m
 Range(s) == {s[i] : i \in 1..Len(s)}
@@ -83,12 +87,12 @@ Cat(f, n) == IF n = 0 THEN <<>> ELSE Cat(f, n - 1) \o f[n]
 \* setting it and the first create; later creates only fill unset fields,
 \* and every create here carries every field, so they never win.
 Node(ops, h) ==
-    LET mine == {o \in ops : o.id = h}
-        cr   == {o \in mine : o.kind = "create"}
+    LET mine == TLCEval({o \in ops : o.id = h})
+        cr   == TLCEval({o \in mine : o.kind = "create"})
         c1   == IF cr = {} THEN {} ELSE {MinOp(cr)}
-        vs   == {o \in mine : o.kind = "set" /\ o.field = "val"} \cup c1
-        as   == {o \in mine : o.kind = "set" /\ o.field = "arch"} \cup c1
-        ps   == {o \in mine : o.kind = "move"} \cup c1
+        vs   == TLCEval({o \in mine : o.kind = "set" /\ o.field = "val"} \cup c1)
+        as   == TLCEval({o \in mine : o.kind = "set" /\ o.field = "arch"} \cup c1)
+        ps   == TLCEval({o \in mine : o.kind = "move"} \cup c1)
     IN [created |-> cr # {},
         first   |-> IF cr = {} THEN NoOp ELSE MinOp(cr),
         val     |-> IF vs = {} THEN "-" ELSE MaxOp(vs).v,
@@ -190,9 +194,11 @@ G == [log |-> log, got |-> got, org |-> org, cache |-> cache, dirty |-> dirty]
 
 Got(g, d, w) == IF d = w THEN Len(g.log[w]) ELSE g.got[d][w]
 Seen(g, d) == TLCEval(UNION {{g.log[w][i] : i \in 1..Got(g, d, w)} : w \in Writers})
-MaxTs(ops) == IF ops = {} THEN 0 ELSE MaxNat({o.ts : o \in ops})
+MaxTs(ops) == IF ops = {} THEN 0 ELSE MaxNat(TLCEval({o.ts : o \in ops}))
 Stamp(tmpl, w, ts0, seq0) ==
-    TLCEval([i \in 1..Len(tmpl) |-> [tmpl[i] EXCEPT !.ts = ts0 + i, !.dev = w, !.seq = seq0 + i]])
+    TLCEval([i \in 1..Len(tmpl) |->
+               [tmpl[i] EXCEPT !.ts = ts0 + i, !.dev = w, !.seq = seq0 + i,
+                               !.key = Key(ts0 + i, w, seq0 + i)]])
 
 -----------------------------------------------------------------------------
 (* Step 3: local edits (`org-tasksync--local-ops') *)
@@ -329,7 +335,7 @@ SortIds(S, M, X) ==
 -----------------------------------------------------------------------------
 (* The whole sync, `org-tasksync-sync-local', as a function of the system *)
 
-SyncF(g, e) ==
+SyncF(g, e, jump) ==
     LET ops  == Seen(g, e)
         M    == Merge(ops)
         X    == Derive(M)
@@ -340,7 +346,7 @@ SyncF(g, e) ==
         ent  == TLCEval({h \in Heads : O[h].in /\ O[h].file \notin D})
         tmpl == Cat([h \in Heads |-> IF h \in ent THEN DiffOps(h, M, X, O, C) ELSE <<>>], NHeads)
                 \o VanishedOps(M, C, D, ent)
-        new  == Stamp(tmpl, e, MaxTs(ops), Len(g.log[e]))
+        new  == Stamp(tmpl, e, MaxTs(ops) + jump, Len(g.log[e]))
         M2   == Merge(ops \cup Range(new))
         X2   == Derive(M2)
         ctx  == [M |-> M2, X |-> X2, ent |-> ent, E |-> O, C |-> C, D |-> D]
@@ -388,8 +394,8 @@ LostEdits(r, e) ==
 SaveAll(g)    == [g EXCEPT !.dirty = [e \in Emacs |-> {}]]
 DeliverAll(g) == [g EXCEPT !.got = [d \in Writers |-> [w \in Writers |-> Len(g.log[w])]]]
 Round(g, order) ==
-    LET g1 == DeliverAll(SyncF(DeliverAll(g), order[1]).g)
-    IN DeliverAll(SyncF(g1, order[2]).g)
+    LET g1 == DeliverAll(SyncF(DeliverAll(g), order[1], 0).g)
+    IN DeliverAll(SyncF(g1, order[2], 0).g)
 
 AllOps(g) == UNION {Range(g.log[w]) : w \in Writers}
 
@@ -405,8 +411,8 @@ Disagree(g, e) ==
 
 SettleProblems(order) ==
     LET g2 == Round(Round(SaveAll(G), order), order)
-        r1 == SyncF(g2, order[1])
-        r2 == SyncF(DeliverAll(r1.g), order[2])
+        r1 == SyncF(g2, order[1], 0)
+        r2 == SyncF(DeliverAll(r1.g), order[2], 0)
     IN [disagree |-> [e \in Emacs |-> Disagree(g2, e)],
         third    |-> Len(r1.new) + Len(r2.new)]
 
@@ -428,11 +434,11 @@ InitOps ==
     LET hs == SortIds(InitHeads, [h \in Heads |-> [first |-> NoOp]],
                       [depth |-> [h \in Heads |-> 0]])
     IN [i \in 1..Len(hs) |->
-          [CreateOp(hs[i], [val |-> "a", arch |-> FALSE, parent |-> InitTree[hs[i]], file |-> Inbox])
-           EXCEPT !.ts = i, !.seq = i]]
-InitOrg == [h \in Heads |-> IF h \in InitHeads THEN Heading(Inbox, InitTree[h], "a", FALSE) ELSE Absent]
+          [CreateOp(hs[i], [val |-> "a", arch |-> FALSE, parent |-> InitTree[hs[i]], file |-> InitFile[hs[i]]])
+           EXCEPT !.ts = i, !.seq = i, !.key = Key(i, "A", i)]]
+InitOrg == [h \in Heads |-> IF h \in InitHeads THEN Heading(InitFile[h], InitTree[h], "a", FALSE) ELSE Absent]
 InitCache == [h \in Heads |-> IF h \in InitHeads
-                              THEN Base(InitTree[h], Inbox, InitOrg[h], [val |-> "a", arch |-> FALSE])
+                              THEN Base(InitTree[h], InitFile[h], InitOrg[h], [val |-> "a", arch |-> FALSE])
                               ELSE NoBase]
 
 Init ==
@@ -496,31 +502,31 @@ Save(e, f) ==
     /\ act' = <<"save", e, f>>
     /\ UNCHANGED <<log, got, org, cache, touched, snap, nUser, nSync, problem>>
 
+\* `\E x \in {v}' has TLC compute v once; a LET would be computed again at
+\* each use in an action.
 Sync(e) ==
-    LET r  == SyncF(G, e)
-        D  == r.D
-        O2 == r.g.org[e]
-        sp == Spurious(r, e)
-        le == LostEdits(r, e)
-    IN
     /\ nSync < MaxSync
-    /\ log' = r.g.log
-    /\ org' = r.g.org
-    /\ cache' = r.g.cache
-    /\ touched' = [touched EXCEPT ![e] =
+    /\ \E j \in Jumps : \E r \in {SyncF(G, e, j)} :
+       LET D  == r.D
+           O2 == r.g.org[e]
+       IN \E sp \in {Spurious(r, e)} : \E le \in {LostEdits(r, e)} :
+       /\ log' = r.g.log
+       /\ org' = r.g.org
+       /\ cache' = r.g.cache
+       /\ touched' = [touched EXCEPT ![e] =
                      IF D = {} THEN {} ELSE {t \in @ : t[1] \notin r.ent}]
-    /\ snap' = [snap EXCEPT ![e] =
+       /\ snap' = [snap EXCEPT ![e] =
                   [h \in Heads |-> IF \/ O2[h].in /\ O2[h].file \notin D
                                       \/ ~O2[h].in /\ D = {}
                                    THEN O2[h] ELSE @[h]]]
-    /\ nSync' = nSync + 1
-    /\ act' = <<"sync", e, r.new>>
-    /\ problem' = IF problem # "" THEN problem
+       /\ nSync' = nSync + 1
+       /\ act' = <<"sync", e, r.new>>
+       /\ problem' = IF problem # "" THEN problem
                   ELSE IF r.lost # {} THEN "sync dropped headings"
                   ELSE IF sp # {} THEN "spurious operation"
                   ELSE IF le # {} THEN "lost edit"
                   ELSE ""
-    /\ UNCHANGED <<got, dirty, nUser>>
+       /\ UNCHANGED <<got, dirty, nUser>>
 
 Deliver(d, w) ==
     /\ d # w
@@ -531,10 +537,10 @@ Deliver(d, w) ==
 
 \* The iPhone writes ops from the merged state it has received.
 PhoneStep(tmpl) ==
-    LET ops == Seen(G, Phone) IN
     /\ nUser < MaxUser
-    /\ log' = [log EXCEPT ![Phone] = @ \o Stamp(tmpl, Phone, MaxTs(ops), Len(log[Phone]))]
-    /\ act' = <<"phone", Stamp(tmpl, Phone, MaxTs(ops), Len(log[Phone]))>>
+    /\ \E j \in Jumps : \E new \in {Stamp(tmpl, Phone, MaxTs(Seen(G, Phone)) + j, Len(log[Phone]))} :
+         /\ log' = [log EXCEPT ![Phone] = @ \o new]
+         /\ act' = <<"phone", new>>
     /\ nUser' = nUser + 1
     /\ UNCHANGED <<got, org, cache, dirty, touched, snap, nSync, problem>>
 
@@ -546,7 +552,7 @@ PhoneUnder(ep, x, h, n) ==
     IF x = h THEN TRUE ELSE IF n = 0 \/ x = Nil THEN FALSE ELSE PhoneUnder(ep, ep[x], h, n - 1)
 
 PhoneAction ==
-    LET V == PhoneView IN
+    \E V \in {PhoneView} :
     \/ \E h \in Heads, v \in Vals :
          Visible(V, h) /\ v # V.M[h].val /\ PhoneStep(<<SetValOp(h, v)>>)
     \/ \E h \in Heads :
