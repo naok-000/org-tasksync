@@ -56,7 +56,7 @@
 | `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
 | `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync--record-hidden`、`org-tasksync-cached` |
 | `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |
-| `Shown` | `org-tasksync--read-entry`での読み返し |
+| `ReadBack` | `org-tasksync--read-entry`での読み返し |
 | `EditVal`、`ToggleArchive`、`Refile`、`Delete`、`Add`、`Save` | ユーザーの操作。`org-tasksync-fuzz--emacs-step`と同じ種類 |
 | `PhoneAction` | iPhoneアプリの操作。`org-tasksync-fuzz--iphone-step`と同じ種類 |
 | `Deliver` | ログの転送。`git pull`やSyncthing |

@@ -13,8 +13,8 @@
 (*    (the `archived' field, shown in Org as the ARCHIVE tag).             *)
 (*  - Org files are forests: a heading has a file and a parent heading in  *)
 (*    the same file.  Sibling order and text are not modeled.              *)
-(*  - Shown(v) is what Org reads back after `v' was written; it may differ *)
-(*    from `v' (a title starting with a TODO keyword, for example).        *)
+(*  - ReadBack(v) is what Org reads back after `v' was written; it may    *)
+(*    differ from `v' (a title starting with a TODO keyword, for example). *)
 (*  - Timestamps follow the HLC of protocol §5.1 with whole ticks: one    *)
 (*    more than the largest seen, or, with ClockJump, possibly two (a      *)
 (*    clock running ahead).  Ties are broken by writer, then seq.          *)
@@ -30,7 +30,7 @@ CONSTANTS
     InitFile,        \* initial file of each heading created at start
     MaxUser,         \* user actions (Emacs and iPhone) in one behavior
     MaxSync,         \* Emacs syncs in one behavior
-    Weird,           \* TRUE: Org reads the value "w" back as "b"
+    ReadBackDiffers, \* TRUE: Org reads the value "w" back as "b"
     PhoneUnarchive,  \* TRUE: the iPhone may also unarchive
     BatchDelivery,   \* TRUE: deliver the whole remaining log at once
     CheckSettle,     \* TRUE: check convergence from every reachable state
@@ -46,7 +46,7 @@ Nil     == 0
 Files   == {"F1", "F2"}
 Inbox   == "F1"
 Vals    == {"a", "b", "w"}
-Shown(v) == IF Weird /\ v = "w" THEN "b" ELSE v
+ReadBack(v) == IF ReadBackDiffers /\ v = "w" THEN "b" ELSE v
 Kinds   == {"val", "arch", "place", "create"}
 Jumps   == IF ClockJump THEN {0, 1} ELSE {0}
 
@@ -161,7 +161,7 @@ DelSub(O, h) == LET sub == Sub(O, h) IN TLCEval([x \in Heads |-> IF x \in sub TH
 \* is rewritten when one of its fields differs from OLD, what was read.
 WriteFields(O, h, n, old) ==
     IF n.val # old.val \/ n.arch # old.arch
-    THEN [O EXCEPT ![h].val = Shown(n.val), ![h].arch = n.arch]
+    THEN [O EXCEPT ![h].val = ReadBack(n.val), ![h].arch = n.arch]
     ELSE O
 
 -----------------------------------------------------------------------------
@@ -235,7 +235,6 @@ VanishedOps(M, X, C, D, ent) ==
     IF D # {} THEN <<>>
     ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
                                          /\ M[h].created /\ ~M[h].arch
-                                         /\ X.ef[h] = C[h].file
                                          /\ ~MovedAway(C, ent, C[h].parent, {}, NHeads)})
              \* The top of a vanished subtree; a parent archived in the merged
              \* state and gone from the files took the heading with it.
@@ -314,7 +313,7 @@ InsertAbsent(c, st, h) ==
             O3      == WriteFields(O2, h, n, O2[h])
         IN IF inPlace \/ fits THEN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv) ELSE st
     ELSE IF ep = Nil \/ (O[ep].in /\ O[ep].file = ef) THEN
-        LET O3 == [O EXCEPT ![h] = Heading(ef, ep, Shown(n.val), n.arch)]
+        LET O3 == [O EXCEPT ![h] = Heading(ef, ep, ReadBack(n.val), n.arch)]
         IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
     ELSE st
 
@@ -433,7 +432,7 @@ Disagree(g, e) ==
         O == g.org[e]
     IN {h \in Heads :
           IF M[h].created /\ ~X.earch[h]
-          THEN O[h] # Heading(X.ef[h], X.ep[h], Shown(M[h].val), M[h].arch)
+          THEN O[h] # Heading(X.ef[h], X.ep[h], ReadBack(M[h].val), M[h].arch)
           ELSE O[h].in /\ ~O[h].arch /\ ~X.earch[h]}
 
 SettleProblems(order) ==
@@ -497,8 +496,8 @@ UserStep(e, O2, files, marks, a) ==
 
 EditVal(e, h, v) ==
     LET O == org[e] IN
-    /\ O[h].in /\ Shown(v) # O[h].val
-    /\ UserStep(e, [O EXCEPT ![h].val = Shown(v)], {O[h].file}, {<<h, "val">>}, <<"edit", e, h, Shown(v)>>)
+    /\ O[h].in /\ ReadBack(v) # O[h].val
+    /\ UserStep(e, [O EXCEPT ![h].val = ReadBack(v)], {O[h].file}, {<<h, "val">>}, <<"edit", e, h, ReadBack(v)>>)
 
 ToggleArchive(e, h) ==
     LET O == org[e] IN
