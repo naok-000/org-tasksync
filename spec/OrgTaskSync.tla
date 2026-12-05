@@ -229,18 +229,22 @@ MovedAway(C, ent, p, seen, n) ==
     ELSE IF C[p].readBack.arch /\ p \notin ent THEN TRUE
     ELSE MovedAway(C, ent, C[p].parent, seen \cup {p}, n - 1)
 
-\* `org-tasksync--vanished-ops'.  The prior place of the cache is always
-\* empty here: it only survives a sync that stopped before saving.
+\* `org-tasksync--vanished-ops' with `--vanished-p'.  The prior place of the
+\* cache is always empty here: it only survives a sync that stopped before
+\* saving.  Archive files, and so the edits read from them, are not modeled.
 VanishedOps(M, X, C, D, ent) ==
     IF D # {} THEN <<>>
     ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
-                                         /\ M[h].created /\ ~M[h].arch
-                                         /\ ~MovedAway(C, ent, C[h].parent, {}, NHeads)})
-             \* The top of a vanished subtree; a parent archived in the merged
-             \* state and gone from the files took the heading with it.
-             Top(h) == LET p == C[h].parent
-                       IN p \notin V /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
-         IN Cat([h \in Heads |-> IF h \in V /\ Top(h)
+                                         /\ M[h].created})
+             \* Archived already, moved away inside an archived subtree, under a
+             \* vanished parent, or under a parent archived in the merged state
+             \* and gone from the files: no archive operation.
+             Archive(h) == LET p == C[h].parent
+                           IN /\ ~M[h].arch
+                              /\ ~MovedAway(C, ent, p, {}, NHeads)
+                              /\ p \notin V
+                              /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
+         IN Cat([h \in Heads |-> IF h \in V /\ Archive(h)
                                  THEN <<SetArchOp(h, TRUE)>> ELSE <<>>], NHeads)
 
 -----------------------------------------------------------------------------
