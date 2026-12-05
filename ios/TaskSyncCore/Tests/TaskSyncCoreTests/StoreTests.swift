@@ -104,8 +104,8 @@ final class StoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)  // inside put() to the old destination
         phone.resetRemote()
         try await running.value
-        // A line in a PUT to the old destination does not go to the new one.
-        XCTAssertEqual(phone.pendingOps.count, 0)
+        // A PUT to the old destination that was not confirmed may have stored nothing.
+        XCTAssertEqual(phone.pendingOps.count, 1)
     }
 
     /// A PUT to the old destination rejected after the destination changed
@@ -118,7 +118,65 @@ final class StoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)  // inside put() to the old destination
         phone.resetRemote()
         do { try await running.value } catch {}
+        XCTAssertEqual(phone.pendingOps.map(\.dev), [phone.writer])
+        try await phone.sync(using: MemoryTransport())
         XCTAssertTrue(phone.pendingOps.isEmpty)
+    }
+
+    /// A line in a PUT answered with 502 may not be stored anywhere, so a
+    /// destination change keeps it for the new destination.
+    func testUnconfirmedLineGoesToTheNewDestination() async throws {
+        let old = RejectingPut(status: 502)
+        let new = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        do { try await phone.sync(using: old) } catch {}
+        phone.resetRemote()
+        try await phone.sync(using: new)
+        let files = try await new.list()
+        XCTAssertEqual(files.map(\.writer), [phone.writer])
+        XCTAssertNotNil(phone.state.nodes["a"])
+    }
+
+    /// While encryption is on without a valid key, lines are neither encoded
+    /// as plaintext nor sent, also across a destination change.
+    func testNoPlaintextWhileEncryptionIsRequiredWithoutAKey() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.encryptionRequired = true
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        phone.cipher = nil
+        XCTAssertThrowsError(try phone.record([TaskActions.create(title: "秘密2", todo: "TODO", id: "b")]))
+        phone.resetRemote()
+        XCTAssertEqual(phone.pendingOps.count, 1)
+        XCTAssertFalse(phone.ownLines.contains { $0.contains("秘密") })
+        do {
+            try await phone.sync(using: remote)
+            XCTFail("expected invalidKey")
+        } catch CipherError.invalidKey {}
+        let sent = try await remote.list()
+        XCTAssertTrue(sent.isEmpty)
+        phone.cipher = KeyedCipher(key: 1)
+        try await phone.sync(using: remote)
+        let content = await remote.content(of: try await remote.list()[0].name)!
+        XCTAssertTrue(content.hasPrefix("E1:"))
+    }
+
+    /// Lines left unencoded for want of a key are encoded once encryption is
+    /// turned off.
+    func testUnencodedLinesAreEncodedWhenEncryptionIsTurnedOff() async throws {
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.encryptionRequired = true
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        phone.cipher = nil
+        phone.resetRemote()
+        phone.encryptionRequired = false
+        let remote = MemoryTransport()
+        try await phone.sync(using: remote)
+        let content = await remote.content(of: try await remote.list()[0].name)!
+        XCTAssertEqual(LineCodec.parse(content, writer: phone.writer, cipher: nil).ops.map(\.id), ["a"])
     }
 
     /// After a destination change, only the lines never sent go to the new
@@ -219,6 +277,19 @@ final class StoreTests: XCTestCase {
         try phone.record([TaskActions.create(title: "iPhone", todo: "TODO", id: "p")])
         try await phone.sync(using: remote)
         XCTAssertTrue(phone.pendingOps.isEmpty)
+    }
+
+    /// A wrong key does not fail a sync with nothing to send.
+    func testWrongKeyDoesNotFailASyncWithNothingToSend() async throws {
+        let remote = MemoryTransport()
+        let mac = TaskStore(directory: nil, device: "mac")
+        mac.cipher = KeyedCipher(key: 1)
+        try mac.record([TaskActions.create(title: "Mac", todo: "TODO", id: "m")])
+        try await mac.sync(using: remote)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 2)
+        try await phone.sync(using: remote)
+        XCTAssertNotNil(phone.lastSync)
     }
 
     /// Lines under an old key next to readable ones do not stop the push.

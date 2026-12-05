@@ -7,12 +7,14 @@ public enum CipherError: LocalizedError {
     case unavailable
     case invalidKey
     case authenticationFailed
-    /// The key opens none of the other writers' encrypted lines.
+    /// The key opens none of the other writers' encrypted lines: a wrong key,
+    /// or a new key the other devices do not use yet.
     case wrongKey
 
     public var errorDescription: String? {
         switch self {
-        case .wrongKey: return "暗号化の鍵が他の端末と違うため、送信を止めました。同期の画面で鍵を確認してください"
+        case .invalidKey: return "暗号化の鍵が正しくありません。同期の画面で鍵を設定してください"
+        case .wrongKey: return "この鍵では他の端末の行を開けないため、送信を止めました。鍵が違うか、他の端末がまだ使っていない新しい鍵です。同期の画面で鍵を確認してください"
         default: return nil
         }
     }

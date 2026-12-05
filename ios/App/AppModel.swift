@@ -199,6 +199,7 @@ final class AppModel {
     }
 
     private func applyCipher() {
+        store.encryptionRequired = settings.encryption
         store.cipher = settings.encryption ? (try? ChaChaPolyCipher(base64Key: encryptionKey)) : nil
     }
 
