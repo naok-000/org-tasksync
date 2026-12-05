@@ -2,7 +2,7 @@
 
 ## 結論
 
-Emacsの同期の手順を、2台のEmacsと1台のiPhoneがログを交換する小さなモデルとしてTLA+で書き、モデル検査器TLCで、小さな構成で起こりうる操作の順序をすべて調べた。TLCは本物の不具合を2つ見つけ、どちらもERTのテストで再現してから`emacs/org-tasksync.el`を直した。1つは、子を親の下から出し、その親を別のファイルへ移した変更を、他のEmacsが1回の同期で反映できない不具合である。もう1つは、保存していないファイルへ見出しを移している間にiPhoneでアーカイブされると、保存した後にアーカイブを取り消す操作を送る不具合である。直した後の小さな構成では、3つの性質がすべての状態で成り立つ。性質は、ユーザーが変えていない見出しの操作を書かないこと、ユーザーの変更を失わないこと、全端末が同期し終えたら同じ状態になることである。ただし、モデルが扱うのは値1つとアーカイブの印、見出し3つ、ファイル2つで、本文の競合やアーカイブファイルは扱わない。ランダムテストの代わりにはならず、ランダムテストと組み合わせて使うものである。
+Emacsの同期の手順を、2台のEmacsと1台のiPhoneがログを交換する小さなモデルとしてTLA+で書き、モデル検査器TLCで、小さな構成で起こりうる操作の順序をすべて調べた。TLCは本物の不具合を3つ見つけ、どれもERTのテストで再現してから`emacs/org-tasksync.el`を直した。1つ目は、子を親の下から出し、その親を別のファイルへ移した変更を、他のEmacsが1回の同期で反映できない不具合である。2つ目は、保存していないファイルへ見出しを移している間にiPhoneでアーカイブされると、保存した後にアーカイブを取り消す操作を送る不具合である。3つ目は、同時の移動で親子関係が循環し、その解き方のせいで見出しがたまたま移した先に見えていると、手元の移動を書かない不具合である。直した後の構成では、4つの性質がすべての状態で成り立つ。性質は、ユーザーが変えていない見出しの操作を書かないこと、ユーザーの変更を失わないこと、見出しを失わないこと、全端末が同期し終えたら同じ状態になることである。ただし、モデルが扱うのは値1つとアーカイブの印、見出し3つ、ファイル2つで、本文の競合やアーカイブファイルは扱わない。ランダムテストの代わりにはならず、ランダムテストと組み合わせて使うものである。
 
 ## 設計
 
@@ -53,18 +53,18 @@ TLCは、初期状態から、許された一歩をどう並べても到達で�
 | `Key`、`Less` | `org-tasksync--op<` |
 | `EffParent`、`Walk` | `org-tasksync--tree`、`org-tasksync-effective-parent` |
 | `Derive` | `org-tasksync-effective-file`、`org-tasksync-effectively-archived-p`、`org-tasksync--ancestors` |
-| `Stamp`、`MaxTs` | `org-tasksync--stamp-ops` |
+| `Stamp`、`MaxTs` | `org-tasksync--number-ops` |
 | `SyncF` | `org-tasksync-sync-local` |
-| `SyncF`の`ent` | `org-tasksync--collect`、`org-tasksync--read-file` |
-| `DiffOps` | `org-tasksync--diff-entry`、`org-tasksync--field-ops`、`org-tasksync--move-ops` |
+| `SyncF`の`ent` | `org-tasksync--collect`、`org-tasksync--take-file` |
+| `DiffOps` | `org-tasksync--diff-entry`、`org-tasksync--field-ops`、`org-tasksync--move-ops`、`org-tasksync--merged-place-p` |
 | `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--moved-away-with-ancestor-p` |
 | `SortIds`、`Before` | `org-tasksync--ids-to-write` |
 | `ApplyAll` | `org-tasksync--apply` |
-| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--base-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p` |
+| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p` |
 | `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--read-back` |
 | `PlaceAbsent` | `org-tasksync--place-absent`、`org-tasksync--insert-new` |
 | `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
-| `Record`、`Base`、`NoBase` | `org-tasksync--record-base`、`org-tasksync-base` |
+| `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync-cached` |
 | `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |
 | `Shown` | `org-tasksync--read-entry`での読み返し |
 | `EditVal`、`ToggleArchive`、`Refile`、`Delete`、`Add`、`Save` | ユーザーの操作。`org-tasksync-fuzz--emacs-step`と同じ種類 |
@@ -76,22 +76,23 @@ TLCは、初期状態から、許された一歩をどう並べても到達で�
 - Orgのパーサー。本文の文字列、兄弟の順序、ドロワー、タグの並びは表さない。読み返しの違いは`Shown`の1種類だけである。
 - 本文の競合、`:CONFLICT:`ドロワー、`base`。
 - キャッシュがない見出しで、手元の本文を退避する処理。新しい端末やキャッシュを消した端末に当たる。
-- アーカイブファイル。`org-tasksync-archive-method`が`move`の場合、`org-archive-subtree`で移した見出し、それを戻す`org-tasksync--bring-back`。
+- アーカイブファイル。`org-tasksync-archive-method`が`move`の場合、`org-archive-subtree`で移した見出し、それを戻す`org-tasksync--bring-back`、アーカイブファイルで編集された値を読む`org-tasksync--archived-edit-ops`。ファイルの中のアーカイブ用の見出しの下にある見出しを読み飛ばすことも扱わない。
 - 消えたファイル、重複したID、`org-tasksync-bulk-limit`、TODOキーワードの設定。
 - 暗号化、Git、ファイル名と月の分け方、壊れた行。
-- 同期の途中での停止。同期は一歩で終わる。
+- 同期の途中での停止。同期は一歩で終わる。2つのファイルを保存する間に止まった同期が残した重複を消す`org-tasksync--remove-move-leftovers`も扱わない。
 - iPhoneアプリのコード。iPhoneは、届いた状態から正しい操作を書くものとした。
 
 ## VISIONとの関係
 
-VISIONの2の1、どこで操作しても最終的に全端末で同じ状態になることを、小さな構成で網羅的に確かめた。見つけた2つの不具合は、どちらもこの目標を損なうものだった。弱くなる目標はない。
+VISIONの2の1、どこで操作しても最終的に全端末で同じ状態になることを、小さな構成で網羅的に確かめた。見つけた3つの不具合は、どれもこの目標を損なうものだった。弱くなる目標はない。
 
 ## 利用者から見た変化
 
-セットアップと日々の操作は変わらない。ログの形式も変わらないので、既存のデータはそのまま使える。直した2つの不具合では、次のように変わる。
+セットアップと日々の操作は変わらない。ログの形式も変わらないので、既存のデータはそのまま使える。直した3つの不具合では、次のように変わる。
 
 - あるEmacsで、子の見出しを親の下から出し、親を別のファイルへ移した。他のEmacsは、今までは1回目の同期で子を親と一緒に別のファイルへ運んでしまい、正しい場所に置くまでにもう1回の同期が要った。今は1回の同期で正しい場所に置く。
 - Emacsで見出しを別のファイルへ移し、移した先のファイルを保存しない間に、iPhoneでその見出しをアーカイブした。今までは、保存した後の同期でアーカイブを取り消す操作を送り、iPhoneのアーカイブが消えた。今は移動だけを送り、アーカイブは残る。
+- Emacsで見出しを移した同じころに、iPhoneが別の移動をして、2つの見出しの親子関係が循環した。今までは、循環の解き方でその見出しがEmacsで移した先に見えていると、Emacsは移動を書かなかった。後で循環が解けると、見出しはiPhoneの移動に従った。今はEmacsの移動を書く。
 
 ## 測定
 
@@ -102,13 +103,14 @@ VISIONの2の1、どこで操作しても最終的に全端末で同じ状態に
 | 構成 | 初期状態 | 上限 | 生成した状態 | 異なる状態 | 最長の手数 | 時間 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `MCSmall` | F1に見出し1、その下に見出し2。見出し3は誰でも作れる | ユーザーの操作2回、同期3回 | 530,155 | 184,275 | 14 | 1分39秒 |
+| `MCSmall`で`ClockJump`を`TRUE`にしたもの | 同上 | 同上 | 2,270,601 | 583,781 | 14 | 5分52秒 |
 | `MCWide` | F1に見出し1、その下に見出し2、F2に見出し3 | ユーザーの操作3回、同期3回 | TBD | TBD | TBD | TBD |
 
-どちらの構成でも、Orgが`w`を`b`と読み返すこと、iPhoneのアーカイブの取り消し、ログの残り全部を一度に配ることを含む。CIの`tla`ジョブでの時間はTBDである。
+どの構成でも、Orgが`w`を`b`と読み返すこと、iPhoneのアーカイブの取り消し、ログの残り全部を一度に配ることを含む。3つとも、3つの不具合の修正を入れた後のモデルで、違反は見つからなかった。CIの`tla`ジョブは`MCSmall`を調べ、GitHubのランナーで2分40秒かかった。
 
 ### 見つかった反例
 
-TLCが示した反例は5つである。そのうち2つは本物の不具合で、2つは性質の書き方が強すぎた。もう1つは、性質ではなくモデルの書き間違いによるものだった。
+TLCが示した反例は6つである。そのうち3つは本物の不具合で、2つは性質の書き方が強すぎた。もう1つは、性質ではなくモデルの書き間違いによるものだった。
 
 1. 子が親と一緒に別のファイルへ運ばれる。本物の不具合で、直した。
    - 反例：AのユーザーがF1で、見出し2を見出し1の下から最上位へ出し、見出し1をF2へ移して同期した。Bは次の同期で、まず見出し1をF2へ移した。このとき、Bのファイルではまだ見出し1の下にある見出し2も、一緒にF2へ運ばれた。続いて見出し2をF1の最上位へ置こうとしたが、`org-tasksync--move-into-place`は見出し2を、置く先のF1と、読んだときのF1しか探さず、見つけられなかった。見出し2は次の同期まで見出し1の下に残った。
@@ -119,11 +121,15 @@ TLCが示した反例は5つである。そのうち2つは本物の不具合で
    - 判断：見出し1を消すことはアーカイブの操作になり、アーカイブは同期の時点の子孫に及ぶ。別の端末が先に子を外へ移していれば、子は残る。これはプロトコルの決まりどおりの結果で、変更が失われたのではない。性質2を、消した部分木の一番上がアーカイブされていればよい、と書き直した。
 3. 未保存のファイルへ移した見出しのアーカイブが取り消される。本物の不具合で、直した。手順は次の節に書いた。
    - 再現：`org-tasksync-test-archive-while-moved-into-unsaved-file`
-   - 修正：`org-tasksync--apply-node`で、未保存のファイルがある間は、保存したファイルから消えた見出しを、アーカイブされていても`:hidden`と記録せず、次の同期を待つようにした。この判定は、それまで`org-tasksync--place-absent`だけにあり、アーカイブされた見出しの分岐はその前で終わっていた。
+   - 修正：`org-tasksync--apply-node`で、未保存のファイルがある間は、保存したファイルから消えた見出しを、アーカイブされていても`hidden`と記録せず、次の同期を待つようにした。この判定は、それまで`org-tasksync--place-absent`だけにあり、アーカイブされた見出しの分岐はその前で終わっていた。
 4. 同時の移動の循環で、片方の移動が効かない。性質が強すぎた。`MCWide`で見つかった。
    - 反例：Aのユーザーが見出し1を見出し3の下へ移した。同じころ、iPhoneが見出し3を見出し1の下へ移した。Aの同期は見出し1の移動を書いたが、マージした状態では見出し1と見出し3の親が循環し、IDの小さい見出し1の親が無視された。見出し1は最上位に置かれ、Aのユーザーの移動は効かなかった。
    - 判断：プロトコル§3.1の、循環の中でIDが最も小さい見出しの親を無視する決まりどおりの結果である。移動の操作はログに残り、どの端末でも同じ解き方になる。性質2を、移動はマージした状態の親の記録が新しい親になっていればよい、と書き直した。
-5. TLCの評価の誤り。モデルの書き間違いで、性質の反例ではない。最初のモデルでは、行動の中の`q = Nil \/ ...`をTLCが別々の分岐として評価し、`q`が`Nil`のときに`O[q]`を読んで止まった。`IF`に書き換えた。
+5. 循環の解き方で、手元の移動が書かれない。本物の不具合で、`review/findings`で直した。`MCWide`で、異なる状態を7,074,569個調べたところで見つかった。
+   - 反例：Aのユーザーが見出し3を見出し1の下へ移して同期した。続いて見出し1を、下の見出し2と見出し3ごとF2の最上位へ移した。同じころ、Aの移動をまだ受け取っていないiPhoneが、見出し1を見出し3の下へ移した。Aがこれを受け取って同期すると、マージした状態では見出し1と見出し3の親が循環し、IDの小さい見出し1の親が無視される。見出し1はF2の最上位、つまりAのユーザーが移した先に見える。`org-tasksync--move-ops`は、読んだ場所を実効の親とファイルと比べていたので、移動を書かなかった。マージした状態の見出し1の親は見出し3のままなので、後で誰かが見出し3を別の所へ移すと、見出し1はそれについて行き、Aのユーザーの移動は失われる。
+   - 再現：`org-tasksync-test-move-hidden-by-broken-cycle`。この枝ではコードを直さず、`review/findings`の担当に報告した。
+   - 修正：`review/findings`で、`org-tasksync--move-ops`が`org-tasksync--merged-place-p`を使うようにした。実効の親ではなく、マージした状態の親の記録と比べる。ただし、作成済みでない親への記録は、実効の親と同じく場所とみなさない。モデルの`DiffOps`も同じように直した。
+6. TLCの評価の誤り。モデルの書き間違いで、性質の反例ではない。最初のモデルでは、行動の中の`q = Nil \/ ...`をTLCが別々の分岐として評価し、`q`が`Nil`のときに`O[q]`を読んで止まった。`IF`に書き換えた。
 
 このほか、反例1の修正の最初の版には、別の不具合があった。`delete-dups`が、その同期で書き換えたバッファのリストを壊し、そのバッファを保存しなかった。モデルはリストの扱いを表さないのでTLCは見つけられず、ランダムテストが150通りのうち1通りで見つけた。
 
@@ -153,7 +159,7 @@ TLCが示した8手の反例を、端末の操作として書く。AをMac、B�
 | キャッシュの値を、読み返した値ではなく書いた値と比べる | 性質1に反する。6手 | TBD |
 | 未保存のファイルがあっても、消えた見出しをアーカイブする | 性質2に反する。4手 | TBD |
 | 親を置けない見出しの場所を、今の場所ではなくマージした場所で記録する | 見つからない | TBD |
-| `:hidden`の記録で、アーカイブの印を付けない | 見つからない | TBD |
+| `hidden`の記録で、アーカイブの印を付けない | 見つからない | TBD |
 
 見つからなかった2つは、親を別の未保存のファイルに置いたまま子を動かすような、`MCSmall`の操作2回では作れない場面で問題になる。
 
@@ -171,7 +177,19 @@ TLCが確かめたのは、上の大きさの中で起こりうるすべての�
 
 ## 複雑さ
 
-`git diff --stat review/findings`の要約はTBDである。
+この枝の分岐元`6251315`からの`git diff --stat`は、11ファイル、1116行の追加、15行の削除である。内訳は次のとおりである。
+
+| ファイル | 追加 | 削除 |
+| --- | --- | --- |
+| `spec/OrgTaskSync.tla` | 594 | 0 |
+| `spec/trace.py` | 168 | 0 |
+| `spec/check.sh`と構成の4ファイル | 70 | 0 |
+| `docs/decisions/exp-formal.md` | 191 | 0 |
+| `emacs/org-tasksync.el` | 22 | 15 |
+| `emacs/test/org-tasksync-test.el` | 55 | 0 |
+| `.github/workflows/ci.yml` | 16 | 0 |
+
+反例5の修正は`review/findings`にあり、この表に含まない。
 
 - 増えたもの：`spec/`の6ファイルと、CIの`tla`ジョブ。
 - `emacs/org-tasksync.el`の変更は、関数1つの追加と、条件の移動だけである。
