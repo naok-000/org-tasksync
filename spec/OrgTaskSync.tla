@@ -372,7 +372,10 @@ TopDeleted(s, del, h, n) ==
 \* sync, the merged state has the change.  A deletion counts once no file
 \* has unsaved changes (deletions are not recorded before that, by design),
 \* and is recorded as the archiving of the top of the deleted subtree: a
-\* heading moved out of it on another device meanwhile stays.
+\* heading moved out of it on another device meanwhile stays.  A move is
+\* kept when the merged parent link is the new one, even if the effective
+\* parent differs: a cycle of concurrent moves is broken by ignoring one
+\* link (protocol §3.1).
 LostEdits(r, e) ==
     LET s   == snap[e]
         O   == r.O
@@ -380,8 +383,7 @@ LostEdits(r, e) ==
     IN {h \in r.ent :
           \/ s[h].in /\ O[h].val # s[h].val /\ r.M2[h].val # O[h].val
           \/ s[h].in /\ O[h].arch # s[h].arch /\ r.M2[h].arch # O[h].arch
-          \/ s[h].in /\ ~SamePlace(O[h], s[h])
-             /\ ~(r.X2.ep[h] = O[h].parent /\ (O[h].parent # Nil \/ r.X2.ef[h] = O[h].file))
+          \/ s[h].in /\ ~SamePlace(O[h], s[h]) /\ ~SamePlace(r.M2[h], O[h])
           \/ ~s[h].in /\ ~r.M2[h].created}
        \cup
        {h \in del : ~r.X2.earch[TopDeleted(s, del, h, NHeads)]}
