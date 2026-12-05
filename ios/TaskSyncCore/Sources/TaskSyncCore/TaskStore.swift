@@ -39,21 +39,6 @@ public final class TaskStore {
         /// Largest op timestamp seen, so that a log file with fewer lines than
         /// before, as after a branch reset, cannot move the clock back (§5.1).
         var lastTs: String?
-        /// Lines of each own file in a PUT whose reply has not arrived, as written
-        /// by builds before `OwnLine.everPut`. Read once to set `everPut`.
-        var inFlight: [String: Int]?
-
-        /// Sets `everPut` on the lines that stores without it count as sent.
-        mutating func migrateInFlight() {
-            var put = pushed.mapValues(\.lines).merging(inFlight ?? [:], uniquingKeysWith: max)
-            for i in own.indices {
-                if let n = put[own[i].file], n > 0 {
-                    put[own[i].file] = n - 1
-                    own[i].everPut = true
-                }
-            }
-            inFlight = nil
-        }
     }
 
     /// What is known about one writer (one install of a device).
@@ -130,7 +115,6 @@ public final class TaskStore {
            let loaded = try? JSONDecoder().decode(Persisted.self, from: raw),
            loaded.version == Persisted.currentVersion {
             data = loaded
-            data.migrateInFlight()
         } else {
             data = Persisted(writer: Writer.make(device: device))
         }
