@@ -2454,6 +2454,32 @@ Lines of an old key next to lines it opens do not stop it."
         (should (string-match-p "\\`[^甲]*乙[^甲]*\\'" (org-tasksync-test--read-org "a.org")))
         (should (string-match-p "\\`[^乙]*甲[^乙]*\\'" (org-tasksync-test--read-org "b.org")))))))
 
+
+(ert-deftest org-tasksync-test-place-before-a-crash-while-create-is-missing ()
+  "A heading still at its place from before a stopped move is not moved there
+again while the log of its create is missing."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        ;; Emacs stops after the first cache save, before saving the org files.
+        (cl-letf (((symbol-function 'save-buffer) (lambda (&rest _) (error "Crash"))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (dolist (buf (buffer-list))
+          (when (buffer-file-name buf) (with-current-buffer buf (set-buffer-modified-p nil)) (kill-buffer buf)))
+        (mapc #'delete-file (org-tasksync-test--own-log-files))
+        (clrhash org-tasksync--log-cache)
+        (org-tasksync-sync-local)
+        (should-not (cl-some (lambda (op) (and (equal (org-tasksync-op-op op) "move")
+                                               (equal (org-tasksync-op-dev op) (org-tasksync--writer))))
+                             (org-tasksync--read-all-ops)))))))
+
 (ert-deftest org-tasksync-test-crash-before-the-newline-of-a-log-line ()
   "A whole line that a crash left without its newline is not completed later."
   (org-tasksync-test--with-sandbox

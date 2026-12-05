@@ -1,7 +1,8 @@
 import Foundation
 
-/// The fields of a heading (§3.2).  Switching over it makes the compiler list
-/// every place a new field needs handling.
+/// The fields of a heading (§3.2).  A new case stops the switches over it
+/// without a default from compiling; `TaskActions.create` and the views are
+/// updated by hand.
 public enum Field: String, CaseIterable, Sendable {
     case title, todo, priority, tags, scheduled, deadline, body, properties, archived
 }
