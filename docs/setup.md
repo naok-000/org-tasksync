@@ -140,7 +140,7 @@ GitHub の Settings → Developer settings → Fine-grained personal access toke
 
 ## 4. Syncthing で運ぶ場合（任意）
 
-Mac と Linux の間を Syncthing で運ぶ場合は、`org-tasksync-directory` を Syncthing の共有フォルダにし、`org-tasksync-transport` を `nil` にします。iPhone も使う場合は、どれか 1 台の Emacs だけが `git` で GitHub と同期し、残りの端末はその共有フォルダを Syncthing で受け取る、という構成にできます。ただし、すべての端末を Git に統一する方が単純です。
+Emacs だけを使う場合は、`org-tasksync-directory` を Syncthing の共有フォルダにし、`org-tasksync-transport` を `nil` にできます。iPhone も使う場合は、すべての Emacs を Git で同期してください。Git で同期する Emacs は自分のログのファイルだけをコミットするので、Syncthing だけで受け取った他の Emacs のログは iPhone に届きません。
 
 ## 5. 困ったとき
 

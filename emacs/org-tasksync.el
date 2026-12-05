@@ -1132,15 +1132,43 @@ the end of the buffer."
   (cl-remove-if (lambda (c) (org-tasksync--resolved-p node (plist-get c :key)))
                 (org-tasksync-node-conflicts node)))
 
+(defun org-tasksync--own-archive-region ()
+  "(BEG . END) of the heading `org-archive-subtree' moves subtrees under,
+when `org-archive-location' is in the current buffer's file, else nil."
+  (ignore-errors
+    (pcase-let ((`(,file . ,heading) (org-archive--compute-location org-archive-location)))
+      (when (and buffer-file-name heading (not (string-empty-p heading))
+                 (equal (expand-file-name file) (expand-file-name buffer-file-name)))
+        (org-with-wide-buffer
+         (goto-char (point-min))
+         ;; The search `org-archive-subtree' makes for the heading
+         (when (re-search-forward
+                (concat "^" (regexp-quote heading) "\\([ \t]+:\\(" org-tag-re ":\\)+\\)?[ \t]*$")
+                nil t)
+           (beginning-of-line)
+           (cons (point) (save-excursion (org-tasksync--end-of-subtree) (point)))))))))
+
+(defun org-tasksync--in-own-archive-p ()
+  "Non-nil if point is under the heading of `org-tasksync--own-archive-region'."
+  (let ((region (org-tasksync--own-archive-region)))
+    (and region (<= (car region) (point)) (< (point) (cdr region)))))
+
 (defmacro org-tasksync--do-headings (&rest body)
-  "Run BODY at the beginning of every heading of the current buffer."
+  "Run BODY at the beginning of every heading of the current buffer.
+Headings archived inside this file, under the heading of
+`org-tasksync--own-archive-region', count as in an archive file and are
+skipped."
   (declare (indent 0))
-  `(org-with-wide-buffer
-    (goto-char (point-min))
-    (while (re-search-forward org-outline-regexp-bol nil t)
-      (save-excursion
-        (beginning-of-line)
-        (when (org-at-heading-p) ,@body)))))
+  (let ((archive (make-symbol "archive")))
+    `(org-with-wide-buffer
+      (let ((,archive (org-tasksync--own-archive-region)))
+        (goto-char (point-min))
+        (while (re-search-forward org-outline-regexp-bol nil t)
+          (save-excursion
+            (beginning-of-line)
+            (when (and (org-at-heading-p)
+                       (not (and ,archive (<= (car ,archive) (point)) (< (point) (cdr ,archive)))))
+              ,@body)))))))
 
 (defun org-tasksync--parse-buffer (relfile)
   "Return the entries of the current buffer, in document order.
@@ -1219,6 +1247,68 @@ the first one."
     (or (and (= (length matching) 1) (car matching))
         (cl-find-if-not (lambda (p) (gethash (org-tasksync--place-parent p) renamed)) places)
         (car places))))
+
+(defun org-tasksync--subtree-ids ()
+  "IDs of the heading at point and of the headings below it, in order."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
+          ids)
+      (while (and (< (point) end) (not (eobp)))
+        (when-let* ((id (org-entry-get nil "ID"))) (push id ids))
+        (outline-next-heading))
+      (nreverse ids))))
+
+(defun org-tasksync--place-entry (place)
+  "The entry at PLACE, with the IDs of its subtree in the `subtree' field."
+  (with-current-buffer (org-tasksync--place-buffer place)
+    (org-with-wide-buffer
+     (goto-char (org-tasksync--place-marker place))
+     (let ((entry (org-tasksync--read-entry (org-tasksync--place-file place))))
+       (puthash 'subtree (org-tasksync--subtree-ids) (org-tasksync-entry-values entry))
+       entry))))
+
+(defun org-tasksync--move-leftover (state places-by-id)
+  "A place that a sync interrupted while moving a heading left behind, or nil.
+Writing a heading moved by another device cuts it from one buffer and
+inserts it into another; Emacs stopping after saving only the second
+leaves two copies.  The leftover is the copy where the cache says the
+heading was, when the other copy is where the merged state wants it and
+both copies, with their subtrees, read the same."
+  (catch 'found
+    (maphash
+     (lambda (id places)
+       (let ((cached (gethash id org-tasksync--cache)))
+         (when (and (= (length places) 2) cached (org-tasksync--created-p state id))
+           (let* ((at (lambda (parent file)
+                        (cl-remove-if-not
+                         (lambda (p) (and (equal (org-tasksync--place-parent p) parent)
+                                          (or parent (equal (org-tasksync--place-file p) file))))
+                         places)))
+                  (merged (funcall at (org-tasksync-effective-parent state id)
+                                   (org-tasksync-effective-file state id)))
+                  (old (funcall at (org-tasksync-cached-parent cached)
+                                (org-tasksync-cached-file cached))))
+             (when (and (= (length merged) 1) (= (length old) 1)
+                        (not (eq (car merged) (car old)))
+                        (let ((a (org-tasksync--place-entry (car merged)))
+                              (b (org-tasksync--place-entry (car old))))
+                          (cl-every (lambda (f) (equal (gethash f (org-tasksync-entry-values a))
+                                                       (gethash f (org-tasksync-entry-values b))))
+                                    (cons 'subtree org-tasksync-fields))))
+               (throw 'found (car old)))))))
+     places-by-id)
+    nil))
+
+(defun org-tasksync--remove-move-leftovers (state buffers)
+  "Delete the copies of moved headings that an interrupted sync left behind.
+BUFFERS is a list of (BUFFER . RELFILE)."
+  (let (place)
+    (while (setq place (org-tasksync--move-leftover state (org-tasksync--id-places buffers)))
+      (with-current-buffer (org-tasksync--place-buffer place)
+        (org-with-wide-buffer
+         (goto-char (org-tasksync--place-marker place))
+         (org-tasksync--cut-subtree))))))
 
 (defun org-tasksync--fix-duplicate-ids (buffers)
   "Give a new ID to all but one heading of each ID used twice in BUFFERS.
@@ -1435,7 +1525,8 @@ Return the level for the new heading, or nil when PARENT-ID is not here."
   (widen)
   (cond
    ((null parent-id)
-    (goto-char (point-max))
+    ;; Before an archive heading at the end, or the heading would be archived
+    (goto-char (or (car (org-tasksync--own-archive-region)) (point-max)))
     (unless (bolp) (insert "\n"))
     1)
    ((org-tasksync--goto-id parent-id)
@@ -1718,6 +1809,8 @@ files are then written again from the logs."
                      (let ((id (org-tasksync-entry-id e)))
                        (prog1 (gethash id seen) (puthash id t seen))))
                    (org-tasksync--entries-of run))
+      (org-tasksync--remove-move-leftovers (org-tasksync--run-state run)
+                                           (org-tasksync--run-buffers run))
       (setf (org-tasksync--run-duplicates run)
             (org-tasksync--fix-duplicate-ids (org-tasksync--run-buffers run)))
       (dolist (b (org-tasksync--run-buffers run))
@@ -1755,14 +1848,15 @@ files are then written again from the logs."
 (defun org-tasksync--make-op (kind id &rest props)
   (apply #'org-tasksync-op--make :op kind :id id props))
 
-(defun org-tasksync--field-ops (id entry cached node)
-  "`set' operations for the fields of ENTRY edited since CACHED was written.
-A field counts as edited when it differs from what org read back after
-writing, and from the merged state (otherwise the edit is known already)."
-  (cl-loop for f in org-tasksync-fields
+(defun org-tasksync--field-ops (id entry cached node &optional fields)
+  "`set' operations for the FIELDS of ENTRY edited since CACHED was written.
+FIELDS defaults to `org-tasksync-fields'.  A field counts as edited when
+it differs from what org read back after writing, and from NODE, the
+merged state, when there is one (otherwise the edit is known already)."
+  (cl-loop for f in (or fields org-tasksync-fields)
            for v = (org-tasksync-entry-get entry f)
            unless (or (org-tasksync--same-in-org-p f v (org-tasksync-cached-get cached f))
-                      (org-tasksync--same-in-org-p f v (org-tasksync-node-get node f)))
+                      (and node (org-tasksync--same-in-org-p f v (org-tasksync-node-get node f))))
            collect (org-tasksync--make-op
                     "set" id :field f :value v
                     :base (and (equal f "body") (org-tasksync-cached-body-key cached)))))
@@ -1784,9 +1878,20 @@ writing, and from the merged state (otherwise the edit is known already)."
          ;; The file only matters for headings without a parent (§3.1).
          (at (lambda (p f) (and (equal parent p) (or parent (equal file f))))))
     (unless (or (funcall at (org-tasksync-cached-parent cached) (org-tasksync-cached-file cached))
-                (funcall at (org-tasksync-effective-parent state id)
-                         (org-tasksync-effective-file state id)))
+                (org-tasksync--merged-place-p state id at))
       (list (org-tasksync--make-op "move" id :parent parent :file file)))))
+
+(defun org-tasksync--merged-place-p (state id at)
+  "Non-nil if the merged state already puts ID where AT says it is.
+AT is a function of a parent and a file.  This uses the parent link of the
+merged state, not the effective parent: a heading that a broken cycle
+shows at the top level is not at the top level in the merged state, and a
+move there must still be recorded.  A link to a parent not created yet is
+not a place, as in the effective parent."
+  (let* ((node (org-tasksync--node state id))
+         (link (org-tasksync-node-parent node)))
+    (funcall at (and link (org-tasksync--created-p state link) link)
+             (or (org-tasksync-node-file node) org-tasksync-inbox-file))))
 
 (defun org-tasksync--diff-entry (run entry cached node)
   "Operations for the local edits of ENTRY.
@@ -1794,6 +1899,16 @@ CACHED is what this device last wrote for the same id (or nil) and NODE
 the merged state of the id (or nil)."
   (let ((id (org-tasksync-entry-id entry)))
     (cond
+     ;; Written before, but its create is missing from the logs read now (a
+     ;; shorter copy of a log): a second create would lose to the first one
+     ;; once it is back, so edits go as set and move operations.
+     ((and cached (not (and node (org-tasksync-node-created node))))
+      (append (org-tasksync--field-ops id entry cached nil)
+              (unless (and (equal (org-tasksync-entry-parent entry) (org-tasksync-cached-parent cached))
+                             (or (org-tasksync-entry-parent entry)
+                                 (equal (org-tasksync-entry-file entry) (org-tasksync-cached-file cached))))
+                (list (org-tasksync--make-op "move" id :parent (org-tasksync-entry-parent entry)
+                                             :file (org-tasksync-entry-file entry))))))
      ((not (and node (org-tasksync-node-created node)))
       (list (org-tasksync--make-op
              "create" id
@@ -1840,12 +1955,13 @@ while a buffer has unsaved changes: a heading cut from one file may be
 waiting there to be saved."
   (unless (org-tasksync--run-deferred run)
     (let ((state (org-tasksync--run-state run))
-          (gone (append (mapcar #'cdr (org-tasksync--run-buffers run))
-                        (org-tasksync--run-missing run)))
+          ;; Files in which a heading that was not read has vanished
+          (checked-files (append (mapcar #'cdr (org-tasksync--run-buffers run))
+                                 (org-tasksync--run-missing run)))
           vanished)
       (maphash (lambda (id cached)
                  (when (and (not (gethash id (org-tasksync--run-entries run)))
-                            (member (org-tasksync-cached-file cached) gone)
+                            (member (org-tasksync-cached-file cached) checked-files)
                             (not (org-tasksync-cached-get cached "archived"))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
@@ -1854,10 +1970,26 @@ waiting there to be saved."
                                   id (org-tasksync--run-entries run))))
                    (push id vanished)))
                org-tasksync--cache)
-      ;; Archiving the topmost heading is enough: it covers its subtree.
-      (cl-loop for id in vanished
-               unless (member (org-tasksync-cached-parent (gethash id org-tasksync--cache)) vanished)
-               collect (org-tasksync--make-op "set" id :field "archived" :value t)))))
+      (append
+       (cl-loop for id in vanished append (org-tasksync--archived-edit-ops run id))
+       ;; Archiving the topmost heading is enough: it covers its subtree.
+       (cl-loop for id in vanished
+                unless (member (org-tasksync-cached-parent (gethash id org-tasksync--cache)) vanished)
+                collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
+
+(defun org-tasksync--archived-edit-ops (run id)
+  "Edits made to ID before `org-archive-subtree' moved it to an archive file.
+The archive adds ARCHIVE_* properties, so properties are not compared."
+  (when-let* ((buf (org-tasksync--find-in-archives
+                    id (mapcar (lambda (b) (org-tasksync--absolute (cdr b)))
+                               (org-tasksync--run-buffers run)))))
+    (with-current-buffer buf
+      (org-with-wide-buffer
+       (org-tasksync--goto-id id)
+       (org-tasksync--field-ops id (org-tasksync--read-entry (org-tasksync--relative buffer-file-name))
+                                (gethash id org-tasksync--cache)
+                                (org-tasksync--node (org-tasksync--run-state run) id)
+                                (remove "properties" (remove "archived" org-tasksync-fields)))))))
 
 (defconst org-tasksync--config-refresh-ms (* 30 24 3600 1000)
   "Age after which this device writes its keywords again.
@@ -2102,7 +2234,8 @@ Return an `org-tasksync--outcome'."
              (placed
               (cond
                ;; Carried here already, inside an ancestor brought back.
-               ((with-current-buffer target (org-tasksync--goto-id id))
+               ((with-current-buffer target
+                  (and (org-tasksync--goto-id id) (not (org-tasksync--in-own-archive-p))))
                 (with-current-buffer target
                   (org-tasksync--write-entry node (org-tasksync--read-entry file)
                                              (org-tasksync--conflict-drawers id)))
@@ -2181,6 +2314,13 @@ only this device has it."
                      (org-tasksync-cached-file cached) (org-tasksync-entry-file entry))))))))))
 
 (defun org-tasksync--save-touched (run)
+  "Save the buffers RUN changed, and drop their undo history.
+Undoing a change written from another device would record its reversal as
+a local edit on the next save, and send it to every device."
+  (dolist (buf (delete-dups (org-tasksync--run-touched run)))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (unless (eq buffer-undo-list t) (setq buffer-undo-list nil)))))
   (dolist (buf (delete-dups (org-tasksync--run-touched run)))
     (when (and (buffer-live-p buf) (buffer-modified-p buf) (buffer-file-name buf))
       (with-current-buffer buf
@@ -2331,9 +2471,11 @@ Bodies that differ are kept in CONFLICT drawers."
 
 (defconst org-tasksync--git-script "
 set -u
-# Only this writer's files are committed.  With none yet, the glob stays as is.
-set -- log/\"$ORG_TASKSYNC_WRITER\".*.jsonl
-[ -e \"$1\" ] && git add -- \"$@\"
+# Only this device's files are committed, including those of an earlier
+# writer id of this device whose lines were not pushed yet.  With none, the
+# glob stays as is.
+set -- log/\"$ORG_TASKSYNC_DEVICE\"@*.jsonl
+if [ -e \"$1\" ]; then git add -- \"$@\" || exit 1; fi
 git diff --cached --quiet || git commit -q -m \"org-tasksync: $ORG_TASKSYNC_WRITER\" || exit 1
 # Another device can push between our pull and our push: try again.
 for i in 1 2 3; do
@@ -2358,6 +2500,7 @@ exit 1
       (funcall callback nil)
     (let* ((default-directory (file-name-as-directory (expand-file-name org-tasksync-directory)))
            (process-environment (append (list (concat "ORG_TASKSYNC_WRITER=" (org-tasksync--writer))
+                                              (concat "ORG_TASKSYNC_DEVICE=" (org-tasksync--device-name))
                                               (concat "GIT=" org-tasksync-git-program)
                                               "GIT_TERMINAL_PROMPT=0")
                                         process-environment))
