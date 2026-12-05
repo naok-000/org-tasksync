@@ -204,7 +204,7 @@ Stamp(tmpl, w, ts0, seq0) ==
 (* Step 3: local edits (`org-tasksync--local-ops') *)
 
 \* `org-tasksync--diff-entry' with `--field-ops' and `--move-ops'.
-DiffOps(h, M, X, O, C) ==
+DiffOps(h, M, O, C) ==
     IF ~M[h].created THEN <<CreateOp(h, O[h])>>
     ELSE IF ~C[h].has THEN <<>>
     ELSE
@@ -213,7 +213,10 @@ DiffOps(h, M, X, O, C) ==
           fv == IF e.val = b.readBack.val \/ e.val = M[h].val THEN <<>> ELSE <<SetValOp(h, e.val)>>
           fa == IF e.arch = b.readBack.arch \/ e.arch = M[h].arch THEN <<>> ELSE <<SetArchOp(h, e.arch)>>
           At(p, f) == e.parent = p /\ (p # Nil \/ e.file = f)
-          mv == IF At(b.parent, b.file) \/ At(X.ep[h], X.ef[h]) THEN <<>>
+          \* `org-tasksync--merged-place-p': the merged parent link, not the
+          \* effective parent; a link to a parent not created is no place.
+          link == IF M[h].parent # Nil /\ M[M[h].parent].created THEN M[h].parent ELSE Nil
+          mv == IF At(b.parent, b.file) \/ At(link, M[h].file) THEN <<>>
                 ELSE <<MoveOp(h, e.parent, e.file)>>
       IN fv \o fa \o mv
 
@@ -338,13 +341,12 @@ SortIds(S, M, X) ==
 SyncF(g, e, jump) ==
     LET ops  == Seen(g, e)
         M    == Merge(ops)
-        X    == Derive(M)
         O    == g.org[e]
         C    == g.cache[e]
         D    == g.dirty[e]
         \* Step 2 (`org-tasksync--collect'): files with unsaved changes are skipped.
         ent  == TLCEval({h \in Heads : O[h].in /\ O[h].file \notin D})
-        tmpl == Cat([h \in Heads |-> IF h \in ent THEN DiffOps(h, M, X, O, C) ELSE <<>>], NHeads)
+        tmpl == Cat([h \in Heads |-> IF h \in ent THEN DiffOps(h, M, O, C) ELSE <<>>], NHeads)
                 \o VanishedOps(M, C, D, ent)
         new  == Stamp(tmpl, e, MaxTs(ops) + jump, Len(g.log[e]))
         M2   == Merge(ops \cup Range(new))
