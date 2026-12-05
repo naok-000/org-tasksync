@@ -2037,11 +2037,33 @@ logs."
       (dolist (b (org-tasksync--run-buffers run))
         (when (buffer-modified-p (car b)) (org-tasksync--touch run (car b)))))))
 
+(defun org-tasksync--drop-unknown-keyword (run entry node)
+  "ENTRY, or a copy of it with the TODO keyword of NODE taken out of its
+title, when org does not know that keyword in the buffer of ENTRY and so
+read it as the start of the title.  Keywords set with #+TODO differ from
+file to file.  ENTRY itself is left as `org-tasksync--parse-buffer' keeps it."
+  (let* ((todo (and node (org-tasksync-node-get node "todo")))
+         (buf (car (rassoc (org-tasksync-entry-file entry) (org-tasksync--run-buffers run))))
+         (title (org-tasksync-entry-get entry "title")))
+    (if (not (and todo buf (not (org-tasksync-entry-get entry "todo"))
+                  (not (member todo (buffer-local-value 'org-todo-keywords-1 buf)))
+                  (string-prefix-p (concat todo " ") title)))
+        entry
+      (let ((values (copy-hash-table (org-tasksync-entry-values entry))))
+        (puthash "title" (substring title (1+ (length todo))) values)
+        (puthash "todo" todo values)
+        (org-tasksync-entry--make
+         :id (org-tasksync-entry-id entry) :parent (org-tasksync-entry-parent entry)
+         :file (org-tasksync-entry-file entry) :values values
+         :conflict-drawers (org-tasksync-entry-conflict-drawers entry))))))
+
 (defun org-tasksync--collect (run)
   "Read the org files into RUN.  Buffers with unsaved changes are skipped.
 Before reading, it changes the files where needed: headings without an
 ID get one (and the file is saved), the copy a stopped sync left behind
-is deleted, and copied IDs get new values."
+is deleted, and copied IDs get new values.  An entry whose title starts
+with a TODO keyword org does not know in its buffer is corrected
+\(`org-tasksync--drop-unknown-keyword')."
   (let ((known (org-tasksync--known-files)))
     (dolist (file (org-tasksync--files-to-read run))
       (if (or (file-exists-p file)
@@ -2057,6 +2079,8 @@ is deleted, and copied IDs get new values."
     (dolist (e (org-tasksync--entries-of run))
       (let ((id (org-tasksync-entry-id e)))
         (unless (gethash id (org-tasksync--run-entries run))
+          (setq e (org-tasksync--drop-unknown-keyword
+                   run e (org-tasksync--node (org-tasksync--run-state run) id)))
           (puthash id e (org-tasksync--run-entries run))
           (push e (org-tasksync--run-entry-list run)))))
     (setf (org-tasksync--run-entry-list run) (nreverse (org-tasksync--run-entry-list run)))
@@ -2118,27 +2142,12 @@ no parent, as in `org-tasksync--tree'."
     (funcall at (and link (org-tasksync--created-p state link) link)
              (or (org-tasksync-node-file node) org-tasksync-inbox-file))))
 
-(defun org-tasksync--drop-unknown-keyword (run entry node)
-  "Take the TODO keyword of NODE out of the title of ENTRY, when org does
-not know that keyword in the buffer of ENTRY and so read it as the start
-of the title.  Keywords set with #+TODO differ from file to file."
-  (let* ((todo (and node (org-tasksync-node-get node "todo")))
-         (buf (car (rassoc (org-tasksync-entry-file entry) (org-tasksync--run-buffers run))))
-         (title (org-tasksync-entry-get entry "title")))
-    (when (and todo buf (not (org-tasksync-entry-get entry "todo"))
-               (not (member todo (buffer-local-value 'org-todo-keywords-1 buf)))
-               (string-prefix-p (concat todo " ") title))
-      (puthash "title" (substring title (1+ (length todo))) (org-tasksync-entry-values entry))
-      (puthash "todo" todo (org-tasksync-entry-values entry)))))
-
 (defun org-tasksync--diff-entry (run entry cached node)
   "Operations for the local edits of ENTRY.
 CACHED is what this device last wrote for the same id (or nil) and NODE
-the merged state of the id (or nil).  It also corrects ENTRY when org
-read an unknown TODO keyword as part of the title, and records in RUN
-the local body that the merged state will replace."
+the merged state of the id (or nil).  Besides returning them, it only
+records in RUN the local body that the merged state will replace."
   (let ((id (org-tasksync-entry-id entry)))
-    (org-tasksync--drop-unknown-keyword run entry node)
     (cond
      ;; Written before, but its create is missing from the logs read now, as
      ;; when a log file has fewer lines after a branch reset: a second create
