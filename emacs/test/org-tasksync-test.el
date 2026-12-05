@@ -679,6 +679,22 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (org-tasksync-sync-local)
         (should (string-match-p "^\\* TODO 旧$" (org-tasksync-test--read-org "a.org")))))))
 
+(ert-deftest org-tasksync-test-opened-org-file-stays-out-of-sync ()
+  "Opening an existing org file in the org directory that no setting names does not sync it."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (let ((org-tasksync-files (list (org-tasksync-test--file "inbox.org"))))
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (org-tasksync-test--write-org "private.org" "* TODO 私用\n")
+        (org-tasksync-test--sync)
+        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))
+        (should-not (string-match-p ":ID:" (org-tasksync-test--read-org "private.org")))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "private.org"))
+          (should-not (org-tasksync--synced-buffer-p)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (should (org-tasksync--synced-buffer-p)))))))
+
 ;;;; Body conflicts
 
 (ert-deftest org-tasksync-test-concurrent-body-and-state ()
@@ -1424,6 +1440,22 @@ out from under it: the child, carried along with the parent, is found."
       (should (equal "DONE" (org-tasksync-test--get "w1" "todo")))
       (should (string-match-p "^\\* DONE 出荷$" (org-tasksync-test--read-org "inbox.org"))))))
 
+(ert-deftest org-tasksync-test-unknown-keyword-with-priority ()
+  "The priority after a keyword org does not know stays out of the title."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "電話") (todo . "WAIT") (priority . "A")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (org-tasksync-test--sync)
+      (should (equal "電話" (org-tasksync-test--get "w1" "title")))
+      (should (string-match-p "^\\* WAIT \\[#A\\] 電話$" (org-tasksync-test--read-org "inbox.org")))
+      (org-tasksync-test--edit "inbox.org" (re-search-forward "電話") (insert "する"))
+      (should (= 1 (org-tasksync-test--sync)))
+      (should (equal "電話する" (org-tasksync-test--get "w1" "title")))
+      (should (equal "A" (org-tasksync-test--get "w1" "priority"))))))
+
 ;;;; Duplicate IDs
 
 (ert-deftest org-tasksync-test-crash-while-writing-a-move ()
@@ -1813,6 +1845,31 @@ out from under it: the child, carried along with the parent, is found."
       (org-tasksync-test--as "mac"
         (should (= 1 (org-tasksync-sync-local)))
         (should (org-tasksync-test--get p "archived"))))))
+
+(ert-deftest org-tasksync-test-edits-before-archiving-on-both-devices ()
+  "Edits made just before `org-archive-subtree' are sent though another device archived the heading too."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n古い本文\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "古い本文") (replace-match "最後の本文")
+          (re-search-backward "片付ける") (replace-match "片付けた")
+          (org-archive-subtree))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org_archive"))
+          (save-buffer)))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal "片付けた" (org-tasksync-test--get id "title")))
+        (should (equal "最後の本文" (org-tasksync-test--get id "body"))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 片付けた\n\\(?:.*\n\\)*最後の本文\n"
+                                (org-tasksync-test--read-org "inbox.org")))))))
 
 ;;;; TODO keywords
 
@@ -2246,6 +2303,59 @@ out from under it: the child, carried along with the parent, is found."
         (org-tasksync-sync-local)
         (should (org-tasksync-test--get id "archived"))
         (should-not (string-match-p "壱" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-crash-before-saving-a-new-conflict-drawer ()
+  "A CONFLICT drawer lost with an unsaved file is written again, not taken for dealt with."
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一の本文") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "二の本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        ;; Emacs stops after the first cache save, before saving inbox.org.
+        (cl-letf (((symbol-function 'save-buffer) (lambda (&rest _) (error "Crash"))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (dolist (buf (buffer-list))
+          (when (buffer-file-name buf) (with-current-buffer buf (set-buffer-modified-p nil)) (kill-buffer buf)))
+        (org-tasksync-test--sync)
+        (should (org-tasksync--open-conflicts (org-tasksync--node (org-tasksync-test--state) id)))
+        (should (string-match-p ":CONFLICT:\n- .*\n一の本文\n:END:" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-crash-after-saving-a-new-conflict-drawer ()
+  "A CONFLICT drawer saved before Emacs stopped is not written twice."
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一の本文") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "二の本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        ;; Emacs stops after saving inbox.org, before the final cache save.
+        (cl-letf* ((save (symbol-function 'org-tasksync--save-cache))
+                   (calls 0)
+                   ((symbol-function 'org-tasksync--save-cache)
+                    (lambda () (if (= (cl-incf calls) 2) (error "Crash") (funcall save)))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (let ((text (org-tasksync-test--read-org "inbox.org")))
+          (should (= 1 (cl-count-if (lambda (line) (equal line ":CONFLICT:"))
+                                    (split-string text "\n")))))
+        ;; Deleting the drawer then deals with the conflict.
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^:CONFLICT:")
+          (delete-region (line-beginning-position)
+                         (progn (re-search-forward "^:END:\n") (point))))
+        (should (= 1 (org-tasksync-test--sync)))
+        (should-not (org-tasksync--open-conflicts (org-tasksync--node (org-tasksync-test--state) id)))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

@@ -57,7 +57,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | --- | --- | --- |
 | `org-tasksync-directory` | なし | ログのリポジトリ（`log/` を含むディレクトリ） |
 | `org-tasksync-device` | ホスト名 | この端末の名前。英数字と `-` `_` だけ。ログのファイル名になる |
-| `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期する org ファイル |
+| `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期するorgファイル。同期では、ログやキャッシュに名前があるファイルと、orgディレクトリにあってまだディスクにないファイルのバッファも読む。orgディレクトリにある既存のファイルは、開いただけでは同期しない |
 | `org-tasksync-org-directory` | `org-directory` | ログ中のファイル名の基準ディレクトリ |
 | `org-tasksync-archive-method` | `tag` | アーカイブの表し方。`tag` は `:ARCHIVE:` タグ、`move` は `org-archive-subtree` でアーカイブファイルへ移す |
 | `org-tasksync-transport` | `git` | `nil` にすると Git を使わない（Syncthing などでログを運ぶ場合） |
