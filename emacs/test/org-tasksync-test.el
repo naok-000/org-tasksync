@@ -1324,6 +1324,34 @@ out from under it: the child, carried along with the parent, is found."
 
 ;;;; Headings org reads back differently
 
+(ert-deftest org-tasksync-test-every-field-reads-back-as-written ()
+  "A value of every field written with `org-tasksync--write-entry' reads back the same."
+  (let ((values '(("title" . "題") ("todo" . "NEXT") ("priority" . "B") ("tags" . ("家" "急ぎ"))
+                  ("scheduled" . "2026-12-05 09:00 +1w") ("deadline" . "2026-12-24")
+                  ("body" . "本文\n二行目") ("properties" . (("EFFORT" . "1:00")))
+                  ("archived" . t)))
+        (node (org-tasksync-node--make :id "n1"))
+        (org-todo-keywords '((sequence "TODO" "NEXT" "|" "DONE")))
+        (org-tasksync-archive-method 'tag)
+        (org-adapt-indentation nil)
+        (org-tags-column 0)
+        (system-time-locale "C"))
+    (should (equal (sort (mapcar #'car values) #'string<)
+                   (sort (copy-sequence org-tasksync-fields) #'string<)))
+    (pcase-dolist (`(,field . ,value) values)
+      (should-not (equal value (org-tasksync--default field)))
+      (puthash field value (org-tasksync-node-values node)))
+    (with-temp-buffer
+      (org-mode)
+      (insert "* x\n:PROPERTIES:\n:ID:       n1\n:END:\n")
+      (goto-char (point-min))
+      (org-tasksync--write-entry node nil nil)
+      (goto-char (point-min))
+      (let ((entry (org-tasksync--read-entry "inbox.org")))
+        (dolist (field org-tasksync-fields)
+          (should (equal (list field (org-tasksync-entry-get entry field))
+                         (list field (cdr (assoc field values))))))))))
+
 (ert-deftest org-tasksync-test-titles-org-reads-differently ()
   "Titles that org reads as keyword, priority or tags do not cause edits."
   (org-tasksync-test--with-sandbox

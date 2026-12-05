@@ -30,7 +30,8 @@
 ;;
 ;; A sync runs in four steps (see `org-tasksync-sync-local'):
 ;;   1. read the logs and merge them into a state (`org-tasksync-reduce'),
-;;   2. read the org files, adding missing IDs (`org-tasksync--collect'),
+;;   2. add missing IDs, delete the copy an interrupted move left, rename
+;;      copied IDs, and then read the org files (`org-tasksync--collect'),
 ;;   3. turn local edits into operations (`org-tasksync--local-ops'),
 ;;   4. write the merged state into the org files (`org-tasksync--apply').
 ;; The cache `org-tasksync-cache-file' remembers what step 4 wrote, so
@@ -177,8 +178,9 @@ saved by the timers, since its user may be typing."
   :type 'boolean)
 
 (defcustom org-tasksync-bulk-limit 30
-  "Most headings one sync records changes for without asking.
-More usually means the org files were replaced (a checkout, a restored
+  "Most existing headings one sync records changes for without asking.
+Changes are set and move operations; new headings (creates) do not
+count.  More usually means the org files were replaced (a checkout, a restored
 backup), which would revert newer changes on every device.  Such a sync
 records nothing and asks; see `org-tasksync-accept-bulk-changes' and
 `org-tasksync-discard-local-changes'.  nil means no limit."
@@ -270,7 +272,9 @@ Only `org-tasksync-accept-bulk-changes' and
   org-tasksync-device)
 
 (defun org-tasksync--writer ()
-  "Return this device's writer id, loading or creating it as needed."
+  "Return this device's writer id.
+It loads the cache file first.  A missing cache file, or one made for
+other settings, makes a new writer id."
   (org-tasksync--ensure-cache)
   (org-tasksync--cache-data-writer org-tasksync--cache-data))
 
@@ -726,8 +730,9 @@ sorted keys."
 
 (defun org-tasksync--read-log-file (file writer key)
   "Return the `org-tasksync--log' of FILE, parsing only what was appended.
-Logs are append-only, but if the part already parsed changed after all,
-the file is parsed again from the start."
+Logs are append-only, but when the first OFFSET bytes no longer have the
+SHA-1 in DIGEST, as after the file was rewritten by a git reset, it is
+parsed again from the start."
   (with-temp-buffer
     (set-buffer-multibyte nil)
     (insert-file-contents-literally file)
@@ -2367,14 +2372,18 @@ It is written when the keywords change, and again after
             (org-tasksync--vanished-ops run))))
 
 (defun org-tasksync--note-ts (ts)
-  "Remember TS as seen, when it is later than the `ts' of this device."
+  "Remember TS as seen, when it is later than the largest operation
+timestamp seen so far, the `ts' slot of `org-tasksync--cache-data'."
   (when (string< (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)
     (setf (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)))
 
 (defun org-tasksync--number-ops (ops all-ops)
   "Give OPS this device's writer id, sequence numbers and timestamps.
-The sequence numbers follow this writer's in ALL-OPS, and the timestamps
-the `ts' of this device."
+The sequence numbers follow the largest of this writer's in ALL-OPS and
+the `seq' slot of `org-tasksync--cache-data'.  The first timestamp is the
+later of now and 1 ms after the largest timestamp seen, the `ts' slot,
+and each further op gets 1 ms more (protocol §5.1).  Both slots are
+updated."
   (let* ((writer (org-tasksync--writer))
          (seq (max (org-tasksync--cache-data-seq org-tasksync--cache-data)
                    (or (cl-loop for op in all-ops
@@ -2741,18 +2750,18 @@ Moving to headings widens buffers and moves point."
 ALL-OPS are the ops read in step 1."
   ;; The writes that reach the disk, in this order, and what Emacs stopping
   ;; after each one leaves for the next sync:
-  ;;   1. org files that got new IDs (`org-tasksync--take-file'): the
-  ;;      headings keep these IDs, which the creates of the next sync carry.
-  ;;   2. log lines, fsynced (`org-tasksync--append-ops'): the edits are in
-  ;;      the merged state, so they are not recorded again.
-  ;;   3. the cache with the prior slots set, if a buffer changed: the org
-  ;;      files still show the prior values and places, which step 3 does
-  ;;      not take for local edits.
-  ;;   4. the changed org files (`org-tasksync--save-touched'): stopping
-  ;;      between two files leaves a moved heading in both, which step 2
-  ;;      deletes (`org-tasksync--move-leftover'), or in neither, which is
-  ;;      not vanished; step 4 writes it again.
-  ;;   5. the cache with the prior slots cleared.
+  ;;   (a) org files that got new IDs (`org-tasksync--take-file'): the
+  ;;       headings keep these IDs, which the creates of the next sync carry.
+  ;;   (b) log lines, fsynced (`org-tasksync--append-ops'): the edits are in
+  ;;       the merged state, so they are not recorded again.
+  ;;   (c) the cache with the prior slots set, if a buffer changed: the org
+  ;;       files still show the prior values, places and CONFLICT drawers,
+  ;;       which step 3 does not take for local edits.
+  ;;   (d) the changed org files (`org-tasksync--save-touched'): stopping
+  ;;       between two files leaves a moved heading in both, which step 2
+  ;;       deletes (`org-tasksync--move-leftover'), or in neither, which is
+  ;;       not vanished; step 4 writes it again.
+  ;;   (e) the cache with the prior slots cleared.
   (let (local-ops)
     ;; Step 2.  Org checks the structure around folded text after each
     ;; change and can fail on the edits made here (a folded heading at the
