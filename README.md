@@ -37,7 +37,7 @@ GitHub Actions（`.github/workflows/ci.yml`）で次を毎回確認していま�
 - XcodeGen でプロジェクトを作り、iOS シミュレーター向けにアプリをビルドする
 - TLC で `spec/` のモデルを調べ、余計な操作を書かないこと、最終的にそろうこと、編集を失わないことを確かめる
 
-`testdata/` のテストベクターは、マージの規則（`reduce.json`）、文字列の整形と行の読み方（`format.json`）、繰り返し（`repeat.json`）、暗号（`crypto.json`）を、両方の実装に同じ答えで確かめさせるものです。
+`testdata/` のテストベクターは、マージの規則（`reduce.json`）、文字列の整形と行の読み方（`format.json`）、繰り返し（`repeat.json`）、暗号（`crypto.json`）、両方が持つ定数（`constants.json`）を、両方の実装に同じ答えで確かめさせるものです。
 
 Linux でも、`flake.nix` の開発環境で全部のテストを流せます（暗号の相互運用だけは CryptoKit のある macOS が必要）。
 
