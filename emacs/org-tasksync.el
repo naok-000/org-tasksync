@@ -828,8 +828,6 @@ They are numbered by `org-tasksync--number-ops' already."
       (org-tasksync--cut-unterminated-line file)
       (let ((size-before (org-tasksync--file-size file))
             (coding-system-for-write 'utf-8-unix)
-            ;; The cache is saved after this: the log must reach the disk
-            ;; first, or a crash could lose an edit the cache calls synced.
             (write-region-inhibit-fsync nil))
         (write-region (mapconcat (lambda (op)
                                    (concat (org-tasksync--encode-line
@@ -1920,7 +1918,8 @@ file: leaving it out would make that heading look deleted."
   "Absolute names of the files a sync may read.
 The names the merged state uses come first: on a case-insensitive file
 system a file reached as \"Work.org\" and \"work.org\" is read once, under
-the first name, and the log's name keeps devices from renaming it back."
+the first name.  So it is read under the name the logs use, and the
+difference in case is not recorded as a move."
   (delete-dups
    (append (cl-loop for id being the hash-keys of (org-tasksync-state-nodes state)
                     when (and (org-tasksync--created-p state id)
@@ -1952,9 +1951,10 @@ its own archive location (\"::* Archive\"), goes to the `archives' of RUN."
     (cl-remove-if (lambda (f) (or (member f named-by-others) (member f holding))) files)))
 
 (defun org-tasksync--holds-archived-p (file)
-  "Non-nil if FILE is an archive file that the ARCHIVE location naming it
-may have left: every top-level heading has an ARCHIVE_TIME property, as
-`org-archive-subtree' adds, and one came from another file."
+  "Non-nil if FILE's content shows it is an archive file.
+This is for when no `org-archive-location', #+ARCHIVE or ARCHIVE property
+in the files read names it any more: every top-level heading has
+ARCHIVE_TIME and at least one has an ARCHIVE_FILE other than FILE."
   (and (file-exists-p file)
        (with-current-buffer (org-tasksync--file-buffer file)
          (org-with-wide-buffer
@@ -2005,8 +2005,6 @@ TODO keywords of its buffer join those of RUN."
                      (= (car org-tasksync--parsed) (buffer-chars-modified-tick)))
           (let ((tick (buffer-modified-tick)))
             (org-tasksync--ensure-ids)
-            ;; Save now: the creates written next carry these IDs, and a
-            ;; crash before saving would give the headings other IDs later.
             (unless (= tick (buffer-modified-tick))
               ;; Hooks that reformat on save would make the file differ from what was read
               (let ((before-save-hook nil)) (save-buffer)))))
@@ -2666,6 +2664,20 @@ Moving to headings widens buffers and moves point."
 (defun org-tasksync--sync-steps (run all-ops)
   "Steps 2 to 4 of `org-tasksync-sync-local' on RUN.  Return the ops recorded.
 ALL-OPS are the ops read in step 1."
+  ;; The writes that reach the disk, in this order, and what Emacs stopping
+  ;; after each one leaves for the next sync:
+  ;;   1. org files that got new IDs (`org-tasksync--take-file'): the
+  ;;      headings keep these IDs, which the creates of the next sync carry.
+  ;;   2. log lines, fsynced (`org-tasksync--append-ops'): the edits are in
+  ;;      the merged state, so they are not recorded again.
+  ;;   3. the cache with the prior slots set, if a buffer changed: the org
+  ;;      files still show the prior values and places, which step 3 does
+  ;;      not take for local edits.
+  ;;   4. the changed org files (`org-tasksync--save-touched'): stopping
+  ;;      between two files leaves a moved heading in both, which step 2
+  ;;      deletes (`org-tasksync--move-leftover'), or in neither, which is
+  ;;      not vanished; step 4 writes it again.
+  ;;   5. the cache with the prior slots cleared.
   (let (local-ops)
     ;; Step 2.  Org checks the structure around folded text after each
     ;; change and can fail on the edits made here (a folded heading at the
@@ -2689,9 +2701,6 @@ ALL-OPS are the ops read in step 1."
     (unless (org-tasksync--run-held run)
       (org-fold-core-ignore-fragility-checks
         (org-tasksync--apply run))
-      ;; Save the cache while rewritten entries still have their `prior': if
-      ;; Emacs stops before the org files are saved, the next sync finds the
-      ;; old content there and does not take it for a local edit
       (when (org-tasksync--run-touched run) (org-tasksync--save-cache)))
     (org-tasksync--save-touched run)
     (unless (org-tasksync--run-held run)
