@@ -31,6 +31,13 @@ final class FormatTests: XCTestCase {
 }
 
 final class CodecTests: XCTestCase {
+    /// `field` is a string or null on every kind of op, as on Emacs.
+    func testFieldIsCheckedOnEveryOp() throws {
+        let line = #"{"v":2,"op":"create","id":"t1","field":5,"ts":"2026-12-01T00:00:00.000Z","dev":"iphone@bbbbbb","seq":1,"parent":null,"file":"inbox.org","fields":{"title":"x"}}"#
+        let obj = try JSONDecoder().decode([String: JSONValue].self, from: Data(line.utf8))
+        XCTAssertFalse(Op.isValid(obj))
+    }
+
     func testRoundTripAndPartialLine() throws {
         let op = Op(op: .set, id: "a", field: "body", value: .string("日本語\n二行目"),
                     base: nil, ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)

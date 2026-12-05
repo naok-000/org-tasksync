@@ -83,7 +83,7 @@ public enum LineCodec {
             data = Data(line.utf8)
         }
         guard case .object(let obj)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return .invalid }
-        guard Op.isValid(obj), let op = try? JSONDecoder().decode(Op.self, from: data) else { return .unsupported }
+        guard let op = Op(json: obj) else { return .unsupported }
         return op.dev == writer ? .op(op) : .invalid
     }
 

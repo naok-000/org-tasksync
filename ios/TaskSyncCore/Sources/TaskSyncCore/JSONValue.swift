@@ -10,10 +10,14 @@ public enum JSONValue: Hashable, Sendable, Codable {
     case array([JSONValue])
     case object([String: JSONValue])
 
+    /// Doubles below this magnitude hold integers exactly (2^53 is about 9.007e15),
+    /// so an integral one can be read as an Int.
+    static let exactIntegerLimit = 9e15
+
     /// The same value with integral doubles as ints, so that 2.0 equals 2.
     public var canonical: JSONValue {
         switch self {
-        case .double(let d) where d == d.rounded() && abs(d) < 9e15: return .int(Int(d))
+        case .double(let d) where d == d.rounded() && abs(d) < JSONValue.exactIntegerLimit: return .int(Int(d))
         case .array(let a): return .array(a.map(\.canonical))
         case .object(let o): return .object(o.mapValues(\.canonical))
         default: return self
@@ -61,7 +65,7 @@ public enum JSONValue: Hashable, Sendable, Codable {
     public var integral: Int? {
         switch self {
         case .int(let i): return i
-        case .double(let d) where d.rounded() == d && abs(d) < 1e15: return Int(d)
+        case .double(let d) where d.rounded() == d && abs(d) < JSONValue.exactIntegerLimit: return Int(d)
         default: return nil
         }
     }

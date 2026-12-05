@@ -208,6 +208,16 @@
   },
   {
    "writer": "iphone@bbbbbb",
+   "line": "{}",
+   "result": "unsupported"
+  },
+  {
+   "writer": "iphone@bbbbbb",
+   "line": "{\"v\":2,\"op\":\"create\",\"id\":\"t1\",\"field\":5,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"parent\":null,\"file\":\"inbox.org\",\"fields\":{\"title\":\"x\"}}",
+   "result": "unsupported"
+  },
+  {
+   "writer": "iphone@bbbbbb",
    "line": "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"tags\",\"value\":5,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
    "result": "unsupported"
   },

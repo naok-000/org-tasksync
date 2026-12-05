@@ -439,6 +439,7 @@ values of the right types (protocol §2)."
          (stringp ts) (string-match-p org-tasksync--ts-re ts)
          (funcall string-or-null 'parent)
          (funcall string-or-null 'base)
+         (funcall string-or-null 'field)
          (or (not (funcall has 'file)) (eq file :null) (org-tasksync-valid-file-p file))
          (pcase (funcall get 'op)
            ("set" (and (stringp field)
@@ -684,9 +685,11 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
 (defun org-tasksync--parse-line (line writer key log)
   "Parse LINE of WRITER's log into an op, or count it as skipped in LOG."
   (let* ((json (org-tasksync--decode-line line key))
-         (obj (and (stringp json) (ignore-errors (org-tasksync--parse-json json))))
-         (op (and (consp obj) (consp (car obj)) (symbolp (caar obj))
-                  (org-tasksync--json-to-op obj))))
+         (obj (if (stringp json)
+                  (condition-case nil (org-tasksync--parse-json json) (error 'invalid))
+                'invalid))
+         ;; Arrays parse as vectors, so a list is an object; {} is nil.
+         (op (and (listp obj) (org-tasksync--json-to-op obj))))
     (cond ((eq json 'undecryptable) (cl-incf (org-tasksync--log-undecryptable log)) nil)
           ((eq op 'unsupported) (cl-incf (org-tasksync--log-unsupported log)) nil)
           ((or (null op) (not (equal (org-tasksync-op-dev op) writer)))

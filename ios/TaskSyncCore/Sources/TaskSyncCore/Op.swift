@@ -81,7 +81,7 @@ public struct Op: Hashable, Sendable, Codable {
               o["id"]?.stringValue != nil, o["dev"]?.stringValue != nil,
               let seq = o["seq"]?.integral, seq > 0,
               let ts = o["ts"]?.stringValue, OpTime.milliseconds(ts) != nil,
-              stringOrNull("parent"), stringOrNull("base")
+              stringOrNull("parent"), stringOrNull("base"), stringOrNull("field")
         else { return false }
         switch o["file"] {
         case nil, .null?: break
@@ -98,6 +98,19 @@ public struct Op: Hashable, Sendable, Codable {
         case .move:
             return true
         }
+    }
+
+    /// The operation in a JSON object from a log, or nil when `isValid` rejects it.
+    public init?(json o: [String: JSONValue]) {
+        guard Op.isValid(o),
+              let kind = o["op"]?.stringValue.flatMap(Kind.init(rawValue:)),
+              let id = o["id"]?.stringValue, let ts = o["ts"]?.stringValue,
+              let dev = o["dev"]?.stringValue, let seq = o["seq"]?.integral
+        else { return nil }
+        self.init(op: kind, id: id, field: o["field"]?.stringValue, value: o["value"],
+                  base: o["base"]?.stringValue, parent: o["parent"]?.stringValue,
+                  file: o["file"]?.stringValue, fields: o["fields"]?.objectValue,
+                  ts: ts, dev: dev, seq: seq)
     }
 
     /// Whether `value` has the type `field` needs (§3.2).
@@ -131,8 +144,8 @@ public struct Op: Hashable, Sendable, Codable {
             && !f.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == "." }
     }
 
-    /// Decodes an operation without checking it: check lines from a log with
-    /// `isValid` first.
+    /// Decodes an operation without checking it, as stored by this app: lines
+    /// from a log go through `init?(json:)`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         op = try c.decode(Kind.self, forKey: .op)
