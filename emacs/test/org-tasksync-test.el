@@ -98,9 +98,9 @@
           (org-tasksync-org-directory org-directory)
           (org-agenda-files (list org-directory))
           (org-tasksync-files nil)
-          (org-tasksync-state-file (expand-file-name (concat "state-" ,device ".eld")
+          (org-tasksync-cache-file (expand-file-name (concat "state-" ,device ".eld")
                                                      org-tasksync-test--base))
-          (org-tasksync--bases nil)
+          (org-tasksync--cache nil)
           (org-tasksync--writer-id nil)
           (org-tasksync--last-seq 0))
      (make-directory org-directory t)
@@ -183,7 +183,7 @@
 (ert-deftest org-tasksync-test-crypto-vectors ()
   (let* ((data (org-tasksync-test--testdata "crypto.json"))
          (org-tasksync-encryption-key (cdr (assq 'key data)))
-         (key (org-tasksync--key)))
+         (key (org-tasksync--encryption-key)))
     (dolist (c (cdr (assq 'cases data)))
       (should (equal (org-tasksync--decode-line (cdr (assq 'line c)) key)
                      (cdr (assq 'plaintext c)))))
@@ -417,6 +417,18 @@
         (should (string-match-p "^\\* TODO \\[#A\\] 書きかけ\n\\(?:.*\n\\)*編集中の文章"
                                 (org-tasksync-test--read-org "inbox.org")))))))
 
+(ert-deftest org-tasksync-test-unsaved-file-is-not-reported-as-waiting ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n")
+      (org-tasksync-test--sync)
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+        (goto-char (point-max))
+        (insert "* TODO 書きかけ\n"))
+      (org-tasksync-sync-local)
+      (should (equal '("inbox.org") (plist-get org-tasksync--last-report :deferred)))
+      (should (= 0 (plist-get org-tasksync--last-report :waiting))))))
+
 (ert-deftest org-tasksync-test-refile-into-unsaved-file-waits ()
   (org-tasksync-test--with-sandbox
     (let (id)
@@ -562,7 +574,7 @@
         (org-tasksync-test--write-org "inbox.org" "* TODO メモ\n元の本文\n")
         (org-tasksync-test--sync)
         (setq id (org-tasksync-test--id-of "inbox.org" "メモ")
-              base (org-tasksync-base-body-key (gethash id org-tasksync--bases)))
+              base (org-tasksync-cached-body-key (gethash id org-tasksync--cache)))
         (org-tasksync-test--edit "inbox.org"
           (re-search-forward "元の本文") (replace-match "Mac 版"))
         (org-tasksync-test--sync))
@@ -601,7 +613,7 @@
         (should-error (org-tasksync-sync-local)))
       ;; Emacs restarts: the buffer is gone, the cache was not saved.
       (kill-buffer (find-buffer-visiting (org-tasksync-test--file "inbox.org")))
-      (setq org-tasksync--bases nil)
+      (setq org-tasksync--cache nil)
       (should (= 2 (with-temp-buffer
                      (insert-file-contents (org-tasksync-test--file "inbox.org"))
                      (count-matches "^:ID:" (point-min) (point-max)))))
@@ -615,8 +627,8 @@
     (let (writer)
       (org-tasksync-test--as "mac"
         (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
-        (cl-letf* ((save (symbol-function 'org-tasksync--save-bases))
-                   ((symbol-function 'org-tasksync--save-bases)
+        (cl-letf* ((save (symbol-function 'org-tasksync--save-cache))
+                   ((symbol-function 'org-tasksync--save-cache)
                     (lambda () (if writer (error "Crash") (funcall save)))))
           (setq writer (org-tasksync--writer))
           (should-error (org-tasksync-sync-local))))
@@ -750,6 +762,18 @@
         (should (equal "DONE" (org-tasksync-test--get id "todo")))
         (should (string-match-p "^\\* DONE 共有" (org-tasksync-test--read-org "inbox.org")))))))
 
+(ert-deftest org-tasksync-test-changing-directory-reloads-cache ()
+  "The cache of one log directory is never saved as another's."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (let ((writer (org-tasksync--writer))
+            (org-tasksync-directory (expand-file-name "other" org-tasksync-test--base)))
+        (make-directory (org-tasksync--log-dir) t)
+        (should-not (equal writer (org-tasksync--writer)))
+        (should (= 0 (hash-table-count org-tasksync--cache)))))))
+
 (ert-deftest org-tasksync-test-deleting-cache-keeps-remote-change ()
   (org-tasksync-test--with-sandbox
     (let (id)
@@ -760,7 +784,7 @@
       (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "title")
                                    (value . "iPhone で直したタイトル")))
       (org-tasksync-test--as "mac"
-        (delete-file org-tasksync-state-file)
+        (delete-file org-tasksync-cache-file)
         (org-tasksync-test--sync)
         (should (equal "iPhone で直したタイトル" (org-tasksync-test--get id "title")))
         (should (string-match-p "^\\* TODO iPhone で直したタイトル"
@@ -949,7 +973,7 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         ;; Never written, so not recorded: it cannot look deleted later.
-        (should-not (gethash "c1" org-tasksync--bases)))
+        (should-not (gethash "c1" org-tasksync--cache)))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
@@ -1056,7 +1080,7 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         ;; Never written, so not recorded: it cannot look deleted later.
-        (should-not (gethash "c1" org-tasksync--bases)))
+        (should-not (gethash "c1" org-tasksync--cache)))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)

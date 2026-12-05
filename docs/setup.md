@@ -59,7 +59,6 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | `org-tasksync-device` | ホスト名 | この端末の名前。英数字と `-` `_` だけ。ログのファイル名になる |
 | `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期する org ファイル |
 | `org-tasksync-org-directory` | `org-directory` | ログ中のファイル名の基準ディレクトリ |
-| `org-tasksync-inbox-file` | `"inbox.org"` | 親のないタスクを追加するファイル |
 | `org-tasksync-archive-method` | `tag` | アーカイブの表し方。`tag` は `:ARCHIVE:` タグ、`move` は `org-archive-subtree` でアーカイブファイルへ移す |
 | `org-tasksync-transport` | `git` | `nil` にすると Git を使わない（Syncthing などでログを運ぶ場合） |
 | `org-tasksync-encryption-key-file` | `nil` | 暗号化の鍵（Base64）を書いたファイル。init ファイルを公開の dotfiles で管理しているなら、こちらを使い、鍵のファイルはリポジトリの外に置く |
@@ -147,4 +146,4 @@ Mac と Linux の間を Syncthing で運ぶ場合は、`org-tasksync-directory` 
 
 - `M-x org-tasksync-status` で、各端末の最後の操作、最後の同期の結果、最後のエラーを確認できます。Git のエラーは `*org-tasksync-git*` バッファにも残ります。
 - Emacs で `undecryptable lines`、iPhone で「復号できない行」と出る場合は、暗号化の鍵が端末間で一致していません。Emacs で `lines in a newer format`、iPhone で「対応していない形式の行」と出る場合は、新しい版の端末があります。古い方の端末を更新してください。
-- Emacs の状態キャッシュは `~/.emacs.d/org-tasksync-state.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。
+- Emacs のキャッシュは `~/.emacs.d/org-tasksync-cache.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。
