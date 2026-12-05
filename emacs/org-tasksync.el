@@ -2246,11 +2246,6 @@ chose to discard local changes: step 4 writes those headings again."
                                             (org-tasksync-cached-file cached)))))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
-                            ;; Absent from both files while the merged state moves
-                            ;; it to another file: a sync stopped between saving
-                            ;; them.  Step 4 writes it again.
-                            (equal (org-tasksync-effective-file state id)
-                                   (org-tasksync-cached-file cached))
                             ;; Moved away inside an archived subtree, not deleted.
                             (not (org-tasksync--moved-away-with-ancestor-p
                                   id (org-tasksync--run-entries run))))

@@ -1766,8 +1766,17 @@ out from under it: the child, carried along with the parent, is found."
         (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
       (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
       (org-tasksync-test--as "mac"
-        ;; Emacs stopped after saving a.org without the heading, before b.org.
-        (org-tasksync-test--edit "a.org" (re-search-forward "移すもの") (org-cut-subtree))
+        ;; Emacs stops after saving a.org without the heading, before b.org.
+        (cl-letf* ((save-buffer-orig (symbol-function 'save-buffer))
+                   ((symbol-function 'save-buffer)
+                    (lambda (&rest args)
+                      (if (string-suffix-p "b.org" (buffer-file-name))
+                          (error "Crash")
+                        (apply save-buffer-orig args)))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (dolist (b (buffer-list))
+          (when (buffer-file-name b) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))
         (org-tasksync-test--sync)
         (should-not (org-tasksync-test--get id "archived"))
         (should (string-match-p "移すもの" (org-tasksync-test--read-org "b.org")))))))
@@ -2223,6 +2232,20 @@ out from under it: the child, carried along with the parent, is found."
         (org-tasksync-sync-local)
         (should (org-tasksync-test--get id "archived"))
         (should-not (string-match-p "壱" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-delete-while-moved-elsewhere ()
+  "A heading deleted here while another device moves it is archived (found by TLC)."
+  (org-tasksync-test--with-sandbox
+    (let (p)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree)))
+      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "a.org")))
+      (org-tasksync-test--as "mac"
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (org-tasksync-test--get p "archived"))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
