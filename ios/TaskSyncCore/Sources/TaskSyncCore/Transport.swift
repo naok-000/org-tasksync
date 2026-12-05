@@ -76,6 +76,14 @@ public struct GitHubTransport: LogTransport {
         return c.url!
     }
 
+    func repositoryURL() -> URL {
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = "api.github.com"
+        c.path = "/repos/\(owner)/\(repo)"
+        return c.url!
+    }
+
     func request(_ url: URL, method: String = "GET", accept: String = "application/vnd.github+json") -> URLRequest {
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         r.httpMethod = method
@@ -99,7 +107,12 @@ public struct GitHubTransport: LogTransport {
 
     public func list() async throws -> [RemoteFile] {
         let (data, status) = try await send(request(url(directory, query: [URLQueryItem(name: "ref", value: branch)])))
-        if status == 404 { return [] }  // no log directory (or empty repository) yet
+        if status == 404 {
+            // GitHub also answers 404 for a private repository the token cannot read
+            let (_, repoStatus) = try await send(request(repositoryURL()))
+            guard repoStatus == 200 else { throw TransportError.http(404, Self.message(data)) }
+            return []  // no log directory (or empty repository) yet
+        }
         guard status == 200 else { throw TransportError.http(status, Self.message(data)) }
         struct Item: Decodable { var name: String; var sha: String; var type: String }
         guard let items = try? JSONDecoder().decode([Item].self, from: data) else {

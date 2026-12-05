@@ -44,7 +44,14 @@ struct TaskDetailView: View {
             Section {
                 Picker("状態", selection: Binding(
                     get: { node.todo },
-                    set: { model.set(node, "todo", .optionalString($0)) }
+                    set: { kw in
+                        // A repeating task moves to its next date, as from the agenda
+                        if node.isRepeating && model.keywords.isDone(kw) {
+                            model.complete(node)
+                        } else {
+                            model.set(node, "todo", .optionalString(kw))
+                        }
+                    }
                 )) {
                     Text("なし").tag(String?.none)
                     ForEach(stateChoices(node), id: \.self) { kw in

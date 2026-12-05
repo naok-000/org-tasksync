@@ -108,6 +108,19 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.pendingOps.count, 1)
     }
 
+    func testDestinationChangedDuringListing() async throws {
+        let old = SlowListTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        let running = Task { try await phone.sync(using: old) }
+        try await Task.sleep(nanoseconds: 100_000_000)  // inside list() of the old destination
+        phone.resetRemote()
+        try phone.record([TaskActions.create(title: "新しい方へ", todo: "TODO", id: "a")])
+        try await running.value
+        let sent = try await old.inner.list()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(phone.pendingOps.count, 1)
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

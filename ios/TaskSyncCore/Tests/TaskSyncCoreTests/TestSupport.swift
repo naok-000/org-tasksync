@@ -13,6 +13,20 @@ func testdata(_ name: String) throws -> [String: JSONValue] {
     return try JSONDecoder().decode([String: JSONValue].self, from: data)
 }
 
+/// MemoryTransport whose list() takes a while, like a slow network.
+actor SlowListTransport: LogTransport {
+    let inner = MemoryTransport()
+
+    func list() async throws -> [RemoteFile] {
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return try await inner.list()
+    }
+    func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+    func put(name: String, content: Data, sha: String?) async throws -> String {
+        try await inner.put(name: name, content: content, sha: sha)
+    }
+}
+
 /// MemoryTransport whose put() takes a while, like a slow network.
 actor SlowPutTransport: LogTransport {
     private let inner = MemoryTransport()

@@ -220,6 +220,7 @@ public final class TaskStore {
 
     private func fetch(_ transport: LogTransport, generation gen: Int) async throws {
         let files = try await transport.list()
+        try checkDestination(gen)
         for f in files {
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
@@ -235,6 +236,8 @@ public final class TaskStore {
         for name in files.keys.sorted() {
             let lines = files[name]!
             guard lines.count > (data.pushed[name]?.lines ?? 0) else { continue }
+            // Lines recorded after a destination change must not go to the old one
+            try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
             let sha: String
             do {
