@@ -165,7 +165,7 @@ WriteFields(O, h, n, old) ==
     ELSE O
 
 -----------------------------------------------------------------------------
-(* The cache, `org-tasksync--cache' of `org-tasksync-cached' entries *)
+(* The cache, `(org-tasksync--cache)' of `org-tasksync-cached' entries *)
 
 NoCached == [has |-> FALSE, parent |-> Nil, file |-> Inbox,
              readBack |-> [val |-> "-", arch |-> FALSE], written |-> [val |-> "-", arch |-> FALSE]]
@@ -178,7 +178,7 @@ VARIABLES
     log,      \* log[w]: the ops writer w appended
     got,      \* got[d][w]: how many of w's ops device d has received
     org,      \* org[e][h]: heading h in the org buffers of Emacs e
-    cache,    \* cache[e][h]: org-tasksync--cache
+    cache,    \* cache[e][h]: (org-tasksync--cache)
     dirty,    \* dirty[e]: files of e with unsaved changes
     touched,  \* ghost: <<h, kind>> the user changed on e since its last full sync
     snap,     \* ghost: org[e] as it was after e's last sync looked at it
@@ -296,7 +296,14 @@ PlaceAbsent(c, st, h) ==
     IN
     IF ef \in c.D THEN st
     ELSE IF O[h].in /\ O[h].file = ef THEN
-        LET O3 == WriteFields(O, h, n, O[h]) IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
+        \* Carried here inside an ancestor: `--move-into-place' puts it under
+        \* its effective parent, or leaves it (`waiting', not cached).
+        LET sub     == Sub(O, h)
+            inPlace == O[h].parent = ep
+            fits    == ep = Nil \/ (ep \notin sub /\ O[ep].in /\ O[ep].file = ef)
+            O2      == IF inPlace THEN O ELSE MoveSub(O, h, ef, ep)
+            O3      == WriteFields(O2, h, n, O2[h])
+        IN IF inPlace \/ fits THEN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv) ELSE st
     ELSE IF ep = Nil \/ (O[ep].in /\ O[ep].file = ef) THEN
         LET O3 == [O EXCEPT ![h] = Heading(ef, ep, Shown(n.val), n.arch)]
         IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
