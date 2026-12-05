@@ -562,6 +562,123 @@ The iPhone test testDuplicateKeyContent reads the same lines."
       (should (equal "DONE" (org-tasksync-test--get (org-tasksync-test--id-of "inbox.org" "予定")
                                                    "todo"))))))
 
+;; Mac moves P into a file it has not saved yet; meanwhile the iPhone
+;; archives P.  P is in no saved file, so the sync does not know where it
+;; is, and once the file is saved P must not look unarchived here.
+(ert-deftest org-tasksync-test-archive-while-moved-into-unsaved-file ()
+  (org-tasksync-test--with-sandbox
+    (let (p text)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+          (insert text)))
+      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (should (= 0 (org-tasksync-sync-local)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+          (save-buffer))
+        ;; Only the move is recorded.
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (org-tasksync-test--get p "archived"))
+        (should (equal "a.org" (org-tasksync-node-file
+                                (org-tasksync--node (org-tasksync-test--state) p))))))))
+
+(ert-deftest org-tasksync-test-numeric-priority ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-priority-highest 1) (org-priority-lowest 20) (org-priority-default 10))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO [#10] 数の優先度\n")
+        (org-tasksync-test--sync))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO \\[#10\\] 数の優先度$"
+                                (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-indirect-buffer-draft-is-not-saved ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (let* ((base (find-file-noselect (org-tasksync-test--file "inbox.org")))
+             (indirect (make-indirect-buffer base "inbox.org-indirect" t)))
+        (unwind-protect
+            (save-window-excursion
+              (switch-to-buffer indirect)
+              (goto-char (point-max))
+              (insert "書きかけ\n")
+              (let ((this-command nil)) (org-tasksync--save-synced-buffers))
+              (should (buffer-modified-p base)))
+          (kill-buffer indirect))))))
+
+(ert-deftest org-tasksync-test-sync-keeps-narrowing ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
+      (org-tasksync-test--sync)
+      (let ((id (org-tasksync-test--id-of "inbox.org" "二")))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (goto-char (point-min))
+          (org-narrow-to-subtree)
+          (let ((narrowed (cons (point-min) (point-max))))
+            (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo") (value . "DONE")))
+            (org-tasksync-sync-local)
+            (should (buffer-narrowed-p))
+            (should (equal narrowed (cons (point-min) (point-max))))))))))
+
+(ert-deftest org-tasksync-test-move-back-after-deferred-write ()
+  "A heading read while its target file is unsaved is cached as read."
+  (org-tasksync-test--with-sandbox
+    (let (p q)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n")
+        (org-tasksync-test--write-org "a.org" "* Q\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P")
+              q (org-tasksync-test--id-of "a.org" "Q"))
+        ;; Q under P; a.org is left unsaved.
+        (let (text)
+          (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+            (goto-char (point-min)) (re-search-forward "^\\* Q") (org-cut-subtree)
+            (setq text (current-kill 0)))
+          (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (org-paste-subtree 2 text))))
+      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "a.org")))
+      (org-tasksync-test--as "mac"
+        (should (= 1 (org-tasksync-sync-local)))      ; move Q under P
+        ;; Q back to the top of a.org; a.org saved, inbox.org left unsaved.
+        (let (text)
+          (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+            (goto-char (point-min)) (re-search-forward "^\\*\\* Q") (org-cut-subtree)
+            (setq text (current-kill 0)))
+          (org-tasksync-test--edit "a.org" (goto-char (point-max)) (org-paste-subtree 1 text)))
+        ;; Expected: the move of Q back to the top of a.org is recorded.
+        (should (= 1 (org-tasksync-sync-local)))
+        (should-not (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) q)))))))
+
+(ert-deftest org-tasksync-test-remote-title-after-deferred-local-rename ()
+  "A remote title over a rename recorded while the heading's move was deferred is written."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 旧\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "旧")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (goto-char (point-max)) (insert "書きかけ\n"))
+        (org-tasksync-test--edit "a.org" (re-search-forward "旧") (replace-match "新"))
+        (should (= 1 (org-tasksync-sync-local))))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "a.org"))
+                                 `((op . "set") (id . ,id) (field . "title") (value . "旧")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-sync-local)
+        (should (string-match-p "^\\* TODO 旧$" (org-tasksync-test--read-org "a.org")))))))
+
 ;;;; Body conflicts
 
 (ert-deftest org-tasksync-test-concurrent-body-and-state ()
@@ -640,6 +757,93 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (let ((text (org-tasksync-test--read-org "inbox.org")))
           (should-not (string-match-p ":CONFLICT:" text))
           (should (string-match-p "^iPhone 版" text)))))))
+
+(ert-deftest org-tasksync-test-conflict-arriving-while-archived-keeps-drawer ()
+  "A conflict that arrives while a heading is in an archive file gets a drawer later."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-archive-method 'move) id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一つ目") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "二つ目") (base . ,key)))
+      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p ":CONFLICT:" (org-tasksync-test--read-org "inbox.org")))
+        (should (org-tasksync--open-conflicts (org-tasksync--node (org-tasksync-test--state) id)))))))
+
+(ert-deftest org-tasksync-test-conflict-with-a-drawer-stays-in-its-drawer ()
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "前\n:NOTES:\nメモ\n:END:\n後") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "勝つ本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal "勝つ本文"
+                       (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+                         (goto-char (point-min))
+                         (org-tasksync-entry-get (org-tasksync--read-entry "inbox.org") "body"))))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward ":CONFLICT:") (beginning-of-line)
+          (delete-region (point) (progn (re-search-forward "^:END:\n") (point))))
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "後\\|:NOTES:" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-edit-of-body-shown-while-move-is-deferred ()
+  "Editing the body shown, while a remote body waits behind an unsaved file, keeps both."
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org"))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "iPhone の本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (goto-char (point-max)) (insert "書きかけ\n"))
+        (org-tasksync-sync-local)
+        (org-tasksync-test--edit "a.org" (re-search-forward "元の本文") (replace-match "Mac の本文"))
+        (org-tasksync-sync-local)
+        (let ((node (org-tasksync--node (org-tasksync-test--state) id)))
+          (should (equal "Mac の本文" (org-tasksync-node-get node "body")))
+          (should (cl-find "iPhone の本文" (org-tasksync--open-conflicts node)
+                           :key (lambda (c) (plist-get c :value)) :test #'equal)))))))
+
+(ert-deftest org-tasksync-test-conflict-not-shown-while-move-is-deferred ()
+  "A conflict that waits with its heading behind an unsaved file is not sent as resolved."
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "原稿")
+              key (org-tasksync-cached-body-key (gethash id (org-tasksync--cache)))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一の本文") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "二の本文") (base . ,key))
+                                 `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (goto-char (point-max)) (insert "書きかけ\n"))
+        (should (= 0 (org-tasksync-sync-local)))
+        (should (= 0 (org-tasksync-sync-local)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org")) (save-buffer))
+        (org-tasksync-test--sync)
+        (should (string-match-p ":CONFLICT:\n- .*\n一の本文\n:END:" (org-tasksync-test--read-org "b.org")))))))
 
 ;;;; Starting without a cache
 
@@ -864,6 +1068,77 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (should (= 500 (count-matches "^:ID: " (point-min) (point-max))))
         (should (re-search-forward "^\\* TODO task 1\nSCHEDULED: <2026-12-05 Sat>\n:PROPERTIES:\n:ID: " nil t))))))
 
+(ert-deftest org-tasksync-test-held-run-saves-new-ids ()
+  "Holding back a bulk change still saves the IDs step 2 added."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 1))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--edit "inbox.org"
+          (while (re-search-forward "TODO" nil t) (replace-match "DONE"))
+          (goto-char (point-max)) (insert "* TODO 三\n"))
+        (org-tasksync-sync-local)
+        (should org-tasksync--last-report)
+        (should (plist-get org-tasksync--last-report :held))
+        (should-not (buffer-modified-p (find-file-noselect (org-tasksync-test--file "inbox.org"))))))))
+
+(ert-deftest org-tasksync-test-cache-file-used-by-another-emacs ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (let ((other (start-process "other-emacs" nil "sleep" "10")))
+        (unwind-protect
+            (progn
+              (make-directory (file-name-directory org-tasksync-cache-file) t)
+              (with-temp-file (concat org-tasksync-cache-file ".lock")
+                (insert (format "%d@%s" (process-id other) (system-name))))
+              (should-error (org-tasksync-sync-local) :type 'user-error))
+          (delete-process other))))))
+
+(ert-deftest org-tasksync-test-edit-while-create-is-missing-is-sent-once ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "m1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "電話") (todo . "TODO")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (let ((file (car (directory-files (org-tasksync--log-dir) t "\\`iphone"))))
+        (delete-file file)
+        (clrhash org-tasksync--log-cache)
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "電話") (insert "する"))
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (= 0 (org-tasksync-sync-local)))))))
+
+(ert-deftest org-tasksync-test-discarding-held-deletions-restores-them ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 2))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n* TODO 四\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--edit "inbox.org" (delete-region (point-min) (point-max)))
+        (org-tasksync-sync-local)
+        (should (plist-get org-tasksync--last-report :held))
+        (let ((org-tasksync--bulk-decision 'discard))
+          (org-tasksync-sync-local))
+        (should-not (plist-get org-tasksync--last-report :held))
+        (should (string-match-p "四" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-failed-discard-does-not-discard-later ()
+  "A discard whose sync fails leaves the next syncs holding local changes back."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 2))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--edit "inbox.org" (while (re-search-forward "TODO" nil t) (replace-match "DONE")))
+        (org-tasksync-sync-local)
+        (should (plist-get org-tasksync--last-report :held))
+        (cl-letf (((symbol-function 'org-tasksync--sync-steps) (lambda (&rest _) (error "Crash"))))
+          (org-tasksync-discard-local-changes))
+        (org-tasksync-sync-local)
+        (should (plist-get org-tasksync--last-report :held))
+        (should (string-match-p "DONE 一" (org-tasksync-test--read-org "inbox.org")))))))
+
 ;;;; Placement: parents, files, cycles
 
 (ert-deftest org-tasksync-test-child-follows-parent-moved-to-another-file ()
@@ -967,6 +1242,70 @@ edited here meanwhile is not taken back."
         (should (string-match-p (if (string< a b) "^\\* A\n\\(?:.*\n\\)*\\*\\* B" "^\\* B\n\\(?:.*\n\\)*\\*\\* A")
                                 (nth 0 texts)))))))
 
+(ert-deftest org-tasksync-test-child-left-behind-by-parent-moved-to-another-file ()
+  "One sync applies a parent moved to another file and its child moved
+out from under it: the child, carried along with the parent, is found."
+  (org-tasksync-test--with-sandbox
+    (let (p c)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P")
+              c (org-tasksync-test--id-of "inbox.org" "C")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\*\\* C") (org-cut-subtree)
+          (goto-char (point-max)) (org-paste-subtree 1))
+        (let (text)
+          (org-tasksync-test--edit "inbox.org"
+            (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
+          (org-tasksync-test--write-org "a.org" text))
+        (should (= 2 (org-tasksync-sync-local))))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-sync-local)
+        (should (string-match-p "\\`\\* C\n" (org-tasksync-test--read-org "inbox.org")))
+        (should (string-match-p "\\`\\* P\n" (org-tasksync-test--read-org "a.org")))
+        (should-not (string-match-p "\\* C" (org-tasksync-test--read-org "a.org")))
+        (should (equal p (org-tasksync-test--id-of "a.org" "P")))
+        (should (equal c (org-tasksync-test--id-of "inbox.org" "C")))))))
+
+(ert-deftest org-tasksync-test-move-hidden-by-broken-cycle ()
+  "A move to where a broken cycle already shows the heading is recorded."
+  (org-tasksync-test--with-sandbox
+    (let ((p "aaaaaaaa-0000-0000-0000-000000000000")
+          (q "cccccccc-0000-0000-0000-000000000000"))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" (format "* P\n:PROPERTIES:\n:ID:       %s\n:END:\n" p))
+        (org-tasksync-test--write-org "a.org" (format "* Q\n:PROPERTIES:\n:ID:       %s\n:END:\n" q))
+        (org-tasksync-test--sync)
+        ;; Q under P, in inbox.org.
+        (let (text)
+          (org-tasksync-test--edit "a.org" (re-search-forward "^\\* Q") (org-cut-subtree) (setq text (current-kill 0)))
+          (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (org-paste-subtree 2 text)))
+        (should (= 1 (org-tasksync-test--sync)))
+        ;; P, with Q, to the top of a.org.
+        (let (text)
+          (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
+          (org-tasksync-test--edit "a.org" (goto-char (point-max)) (org-paste-subtree 1 text))))
+      ;; Meanwhile the iPhone, not having seen Mac's moves, moves P under Q.
+      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . ,q) (file . "a.org")))
+      (org-tasksync-test--as "mac"
+        ;; Expected: the move of P to the top of a.org is recorded.
+        (should (= 1 (org-tasksync-sync-local)))))))
+
+(ert-deftest org-tasksync-test-one-file-under-two-names ()
+  "A file reached under two names is read once, keeping its IDs."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (make-symbolic-link (org-tasksync-test--file "work.org") (org-tasksync-test--file "Work.org"))
+      (let ((org-agenda-files (list (org-tasksync-test--file "Work.org"))))
+        (org-tasksync-sync-local)
+        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))))))
+
 ;;;; Headings org reads back differently
 
 (ert-deftest org-tasksync-test-titles-org-reads-differently ()
@@ -1041,6 +1380,50 @@ edited here meanwhile is not taken back."
         (should (string-match-p "^\\* TODO 親\n\\(?:.*\n\\)*\\*\\* TODO 子"
                                 (org-tasksync-test--read-org "inbox.org")))))))
 
+(ert-deftest org-tasksync-test-edited-title-keeps-unknown-keyword-out ()
+  "Editing a title whose keyword this Emacs does not know sends the title alone."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "家賃を払う") (todo . "WAIT")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "inbox.org" (re-search-forward "家賃を払う") (insert " 明日"))
+      (org-tasksync-test--sync)
+      (should (equal "家賃を払う 明日" (org-tasksync-test--get "w1" "title")))
+      (should (equal "WAIT" (org-tasksync-test--get "w1" "todo"))))))
+
+(ert-deftest org-tasksync-test-keyword-known-in-another-file-only ()
+  "A keyword that only another file defines with #+TODO stays out of the title."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "w1") (parent . :null) (file . "work.org")
+       (fields . ((title . "電話") (todo . "WAIT")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "personal.org" "#+TODO: TODO WAIT | DONE\n* WAIT 私用\n")
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "personal.org"))
+        (org-set-regexps-and-options))
+      ;; The second sync adds the keywords of work.org, created by the first
+      (org-tasksync-sync-local)
+      (org-tasksync-sync-local)
+      (org-tasksync-test--edit "work.org" (re-search-forward "電話") (insert "する"))
+      (org-tasksync-test--sync)
+      (should (equal "電話する" (org-tasksync-test--get "w1" "title"))))))
+
+(ert-deftest org-tasksync-test-known-keyword-replacing-an-unknown-one ()
+  "A known keyword from another device replaces an unknown one shown in the title."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "出荷") (todo . "WAIT")))))
+    (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+    (org-tasksync-test--iphone '((op . "set") (id . "w1") (field . "todo") (value . "DONE")))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should (equal "出荷" (org-tasksync-test--get "w1" "title")))
+      (should (equal "DONE" (org-tasksync-test--get "w1" "todo")))
+      (should (string-match-p "^\\* DONE 出荷$" (org-tasksync-test--read-org "inbox.org"))))))
+
 ;;;; Duplicate IDs
 
 (ert-deftest org-tasksync-test-crash-while-writing-a-move ()
@@ -1097,6 +1480,21 @@ edited here meanwhile is not taken back."
                              (cl-find-if (lambda (n) (and (equal "子" (org-tasksync-node-get n "title"))
                                                           (equal id (org-tasksync-node-parent n))))
                                          (hash-table-values (org-tasksync-state-nodes state)))))))))))
+
+(ert-deftest org-tasksync-test-duplicate-repair-keeps-undo-elsewhere ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "home.org" "* TODO 家\n")
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (let ((home (find-file-noselect (org-tasksync-test--file "home.org"))))
+        (with-current-buffer home
+          (buffer-enable-undo)
+          (goto-char (point-max)) (insert "メモ\n") (undo-boundary) (save-buffer))
+        (org-tasksync-test--edit "work.org"
+          (let ((text (buffer-string))) (goto-char (point-max)) (insert text)))
+        (org-tasksync-sync-local)
+        (with-current-buffer home (should buffer-undo-list))))))
 
 ;;;; Archiving and deleting
 
@@ -1303,6 +1701,119 @@ edited here meanwhile is not taken back."
       (should-not (cl-some (lambda (n) (org-tasksync-node-get n "archived"))
                            (hash-table-values (org-tasksync-state-nodes (org-tasksync-test--state))))))))
 
+(ert-deftest org-tasksync-test-property-edited-before-archiving-is-sent ()
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "片付ける") (org-entry-put nil "EFFORT" "1:00")
+          (org-archive-subtree))
+        (org-tasksync-test--sync)
+        (let ((props (org-tasksync-test--get id "properties")))
+          (should (equal "1:00" (cdr (assoc "EFFORT" props))))
+          (should-not (cl-find-if (lambda (p) (string-prefix-p "ARCHIVE_" (car p))) props)))))))
+
+(ert-deftest org-tasksync-test-entry-archive-property-is-an-archive-file ()
+  "A file named by an ARCHIVE property is an archive file, wherever point is."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  old.org::\n:END:\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "片付ける") (org-archive-subtree)
+                                 (goto-char (point-max)))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get id "archived"))
+        (should (equal "inbox.org" (org-tasksync-effective-file (org-tasksync-test--state) id)))))))
+
+(ert-deftest org-tasksync-test-edit-before-archiving-to-own-archive-property ()
+  "An edit made before archiving to the heading's own ARCHIVE location is sent."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  old.org::\n:END:\n古い本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "古い本文") (replace-match "最後の本文")
+          (re-search-backward "片付ける") (org-archive-subtree))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get id "archived"))
+        (should (equal "最後の本文" (org-tasksync-test--get id "body")))))))
+
+(ert-deftest org-tasksync-test-restored-archived-subtree-keeps-file-synced ()
+  "A subtree restored by hand from an archive does not make its new file an archive."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "work.org" (goto-char (point-max))
+        (insert "* TODO 戻したもの\n:PROPERTIES:\n:ARCHIVE_TIME: 2026-12-01 Tue 10:00\n:ARCHIVE_FILE: "
+                (org-tasksync-test--file "personal.org") "\n:END:\n"))
+      (org-tasksync-test--edit "work.org" (re-search-forward "仕事") (insert "する"))
+      (org-tasksync-test--sync)
+      (should (equal "仕事する" (org-tasksync-test--get (org-tasksync-test--id-of "work.org" "仕事する") "title"))))))
+
+(ert-deftest org-tasksync-test-parent-archived-on-both-devices ()
+  "A parent archived by another device and by `org-archive-subtree' keeps its children unarchived."
+  (org-tasksync-test--with-sandbox
+    (let (pid cid)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* 親\n** TODO 子\n* 別\n")
+        (org-tasksync-test--sync)
+        (setq pid (org-tasksync-test--id-of "inbox.org" "親")
+              cid (org-tasksync-test--id-of "inbox.org" "子")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "親") (org-archive-subtree))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org_archive"))
+          (save-buffer))
+        (org-tasksync-test--sync)
+        (should-not (cl-some (lambda (op) (and (equal (org-tasksync-op-id op) cid)
+                                               (equal (org-tasksync-op-field op) "archived")))
+                             (org-tasksync--read-all-ops))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* 親\n\\(?:.*\n\\)*\\*\\* TODO 子" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-child-deleted-while-parent-archived-elsewhere ()
+  "A child deleted under a parent that stays in the file is archived, though another device archived the parent."
+  (org-tasksync-test--with-sandbox
+    (let (pid cid)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* 親\n** TODO 子\n* 別\n")
+        (org-tasksync-test--sync)
+        (setq pid (org-tasksync-test--id-of "inbox.org" "親")
+              cid (org-tasksync-test--id-of "inbox.org" "子")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\*\\* TODO 子") (org-cut-subtree))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get cid "archived")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "子" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-delete-while-moved-elsewhere ()
+  "A heading deleted here while another device moves it is archived."
+  (org-tasksync-test--with-sandbox
+    (let (p)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree)))
+      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "a.org")))
+      (org-tasksync-test--as "mac"
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (org-tasksync-test--get p "archived"))))))
+
 ;;;; TODO keywords
 
 (ert-deftest org-tasksync-test-keywords-config ()
@@ -1328,6 +1839,25 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "mac" (org-tasksync-sync-local)))
     (should (= 2 (cl-count-if (lambda (op) (string-prefix-p "#config/" (org-tasksync-op-id op)))
                               (org-tasksync--read-all-ops))))))
+
+(ert-deftest org-tasksync-test-keywords-rewritten-after-a-fast-clock ()
+  "Keywords are written again when a fast clock would make them expire elsewhere."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+     (let (future)
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (let ((ts (org-tasksync--ms-to-ts (+ (org-tasksync--now-ms) (* 90 24 3600 1000)))))
+        (setq future ts)
+        (write-region (concat (json-serialize
+                               `((v . 2) (op . "set") (id . "x") (field . "title") (value . "未来")
+                                 (ts . ,ts) (dev . ,org-tasksync-test--iphone-writer) (seq . 1)))
+                              "\n")
+                      nil (org-tasksync--log-file org-tasksync-test--iphone-writer ts) nil 'silent))
+      (org-tasksync-sync-local)
+      (let* ((node (org-tasksync--node (org-tasksync-test--state) (org-tasksync--config-id)))
+             (op (gethash "keywords" (org-tasksync-node-set-by node))))
+        (should (string< future (org-tasksync-op-ts op))))))))
 
 ;;;; Logs
 
@@ -1423,6 +1953,18 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--sync)
       (should (string-match-p "読める" (org-tasksync-test--read-org "inbox.org")))
       (should (= 4 (plist-get org-tasksync--last-report :unsupported))))))
+
+(ert-deftest org-tasksync-test-encrypted-logs-without-key-stop-sync ()
+  "An Emacs without the key never sends its copy of encrypted headings in plaintext."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-encryption-key (base64-encode-string (make-string 32 ?k) t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
+        (org-tasksync-test--sync)))
+    (org-tasksync-test--as "linux"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 秘密の写し\n")
+      (should-error (org-tasksync-sync-local) :type 'user-error)
+      (should-not (org-tasksync-test--own-log-files)))))
 
 ;;;; Git transport
 
@@ -1534,96 +2076,7 @@ edited here meanwhile is not taken back."
               (should (buffer-modified-p base)))
           (kill-buffer capture))))))
 
-;;;; More multi-device cases
-
-(ert-deftest org-tasksync-test-child-left-behind-by-parent-moved-to-another-file ()
-  "One sync applies a parent moved to another file and its child moved
-out from under it: the child, carried along with the parent, is found."
-  (org-tasksync-test--with-sandbox
-    (let (p c)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
-        (org-tasksync-test--sync)
-        (setq p (org-tasksync-test--id-of "inbox.org" "P")
-              c (org-tasksync-test--id-of "inbox.org" "C")))
-      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "^\\*\\* C") (org-cut-subtree)
-          (goto-char (point-max)) (org-paste-subtree 1))
-        (let (text)
-          (org-tasksync-test--edit "inbox.org"
-            (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
-          (org-tasksync-test--write-org "a.org" text))
-        (should (= 2 (org-tasksync-sync-local))))
-      (org-tasksync-test--as "linux"
-        (org-tasksync-sync-local)
-        (should (string-match-p "\\`\\* C\n" (org-tasksync-test--read-org "inbox.org")))
-        (should (string-match-p "\\`\\* P\n" (org-tasksync-test--read-org "a.org")))
-        (should-not (string-match-p "\\* C" (org-tasksync-test--read-org "a.org")))
-        (should (equal p (org-tasksync-test--id-of "a.org" "P")))
-        (should (equal c (org-tasksync-test--id-of "inbox.org" "C")))))))
-
-;; Mac moves P into a file it has not saved yet; meanwhile the iPhone
-;; archives P.  P is in no saved file, so the sync does not know where it
-;; is, and once the file is saved P must not look unarchived here.
-(ert-deftest org-tasksync-test-archive-while-moved-into-unsaved-file ()
-  (org-tasksync-test--with-sandbox
-    (let (p text)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
-        (org-tasksync-test--sync)
-        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
-        (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
-          (insert text)))
-      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "archived") (value . t)))
-      (org-tasksync-test--as "mac"
-        (should (= 0 (org-tasksync-sync-local)))
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
-          (save-buffer))
-        ;; Only the move is recorded.
-        (should (= 1 (org-tasksync-sync-local)))
-        (should (org-tasksync-test--get p "archived"))
-        (should (equal "a.org" (org-tasksync-node-file
-                                (org-tasksync--node (org-tasksync-test--state) p))))))))
-
-(ert-deftest org-tasksync-test-move-hidden-by-broken-cycle ()
-  "A move to where a broken cycle already shows the heading is recorded."
-  (org-tasksync-test--with-sandbox
-    (let ((p "aaaaaaaa-0000-0000-0000-000000000000")
-          (q "cccccccc-0000-0000-0000-000000000000"))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" (format "* P\n:PROPERTIES:\n:ID:       %s\n:END:\n" p))
-        (org-tasksync-test--write-org "a.org" (format "* Q\n:PROPERTIES:\n:ID:       %s\n:END:\n" q))
-        (org-tasksync-test--sync)
-        ;; Q under P, in inbox.org.
-        (let (text)
-          (org-tasksync-test--edit "a.org" (re-search-forward "^\\* Q") (org-cut-subtree) (setq text (current-kill 0)))
-          (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (org-paste-subtree 2 text)))
-        (should (= 1 (org-tasksync-test--sync)))
-        ;; P, with Q, to the top of a.org.
-        (let (text)
-          (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
-          (org-tasksync-test--edit "a.org" (goto-char (point-max)) (org-paste-subtree 1 text))))
-      ;; Meanwhile the iPhone, not having seen Mac's moves, moves P under Q.
-      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . ,q) (file . "a.org")))
-      (org-tasksync-test--as "mac"
-        ;; Expected: the move of P to the top of a.org is recorded.
-        (should (= 1 (org-tasksync-sync-local)))))))
-
-(ert-deftest org-tasksync-test-encrypted-logs-without-key-stop-sync ()
-  "An Emacs without the key never sends its copy of encrypted headings in plaintext."
-  (org-tasksync-test--with-sandbox
-    (let ((org-tasksync-encryption-key (base64-encode-string (make-string 32 ?k) t)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
-        (org-tasksync-test--sync)))
-    (org-tasksync-test--as "linux"
-      (org-tasksync-test--write-org "inbox.org" "* TODO 秘密の写し\n")
-      (should-error (org-tasksync-sync-local) :type 'user-error)
-      (should-not (org-tasksync-test--own-log-files)))))
+;;;; Emacs stopping in the middle of a sync
 
 (ert-deftest org-tasksync-test-crash-while-writing-a-renamed-move ()
   "The leftover of an interrupted move goes even when the move came with a new title."
@@ -1646,114 +2099,6 @@ out from under it: the child, carried along with the parent, is found."
         (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "old.org")))
         (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
                                :key #'org-tasksync-op-op :test #'equal)))))))
-
-(ert-deftest org-tasksync-test-numeric-priority ()
-  (org-tasksync-test--with-sandbox
-    (let ((org-priority-highest 1) (org-priority-lowest 20) (org-priority-default 10))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO [#10] 数の優先度\n")
-        (org-tasksync-test--sync))
-      (org-tasksync-test--as "linux"
-        (org-tasksync-test--sync)
-        (should (string-match-p "^\\* TODO \\[#10\\] 数の優先度$"
-                                (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-one-file-under-two-names ()
-  "A file reached under two names is read once, keeping its IDs."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
-      (org-tasksync-test--sync)
-      (make-symbolic-link (org-tasksync-test--file "work.org") (org-tasksync-test--file "Work.org"))
-      (let ((org-agenda-files (list (org-tasksync-test--file "Work.org"))))
-        (org-tasksync-sync-local)
-        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
-                               :key #'org-tasksync-op-op :test #'equal)))))))
-
-(ert-deftest org-tasksync-test-conflict-arriving-while-archived-keeps-drawer ()
-  "A conflict that arrives while a heading is in an archive file gets a drawer later."
-  (org-tasksync-test--with-sandbox
-    (let ((org-tasksync-archive-method 'move) id key)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
-              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
-      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
-      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
-      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一つ目") (base . ,key))
-                                 `((op . "set") (id . ,id) (field . "body") (value . "二つ目") (base . ,key)))
-      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
-      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . :false)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--sync)
-        (should (string-match-p ":CONFLICT:" (org-tasksync-test--read-org "inbox.org")))
-        (should (org-tasksync--open-conflicts (org-tasksync--node (org-tasksync-test--state) id)))))))
-
-(ert-deftest org-tasksync-test-indirect-buffer-draft-is-not-saved ()
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
-      (org-tasksync-test--sync)
-      (let* ((base (find-file-noselect (org-tasksync-test--file "inbox.org")))
-             (indirect (make-indirect-buffer base "inbox.org-indirect" t)))
-        (unwind-protect
-            (save-window-excursion
-              (switch-to-buffer indirect)
-              (goto-char (point-max))
-              (insert "書きかけ\n")
-              (let ((this-command nil)) (org-tasksync--save-synced-buffers))
-              (should (buffer-modified-p base)))
-          (kill-buffer indirect))))))
-
-(ert-deftest org-tasksync-test-keywords-rewritten-after-a-fast-clock ()
-  "Keywords are written again when a fast clock would make them expire elsewhere."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-     (let (future)
-      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
-      (org-tasksync-test--sync)
-      (let ((ts (org-tasksync--ms-to-ts (+ (org-tasksync--now-ms) (* 90 24 3600 1000)))))
-        (setq future ts)
-        (write-region (concat (json-serialize
-                               `((v . 2) (op . "set") (id . "x") (field . "title") (value . "未来")
-                                 (ts . ,ts) (dev . ,org-tasksync-test--iphone-writer) (seq . 1)))
-                              "\n")
-                      nil (org-tasksync--log-file org-tasksync-test--iphone-writer ts) nil 'silent))
-      (org-tasksync-sync-local)
-      (let* ((node (org-tasksync--node (org-tasksync-test--state) (org-tasksync--config-id)))
-             (op (gethash "keywords" (org-tasksync-node-set-by node))))
-        (should (string< future (org-tasksync-op-ts op))))))))
-
-(ert-deftest org-tasksync-test-property-edited-before-archiving-is-sent ()
-  (org-tasksync-test--with-sandbox
-    (let (id)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
-        (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "片付ける") (org-entry-put nil "EFFORT" "1:00")
-          (org-archive-subtree))
-        (org-tasksync-test--sync)
-        (let ((props (org-tasksync-test--get id "properties")))
-          (should (equal "1:00" (cdr (assoc "EFFORT" props))))
-          (should-not (cl-find-if (lambda (p) (string-prefix-p "ARCHIVE_" (car p))) props)))))))
-
-(ert-deftest org-tasksync-test-sync-keeps-narrowing ()
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
-      (org-tasksync-test--sync)
-      (let ((id (org-tasksync-test--id-of "inbox.org" "二")))
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
-          (goto-char (point-min))
-          (org-narrow-to-subtree)
-          (let ((narrowed (cons (point-min) (point-max))))
-            (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "todo") (value . "DONE")))
-            (org-tasksync-sync-local)
-            (should (buffer-narrowed-p))
-            (should (equal narrowed (cons (point-min) (point-max))))))))))
 
 (ert-deftest org-tasksync-test-crash-before-saving-a-moves-destination ()
   "A heading missing from both files after a stopped move is written again, not archived."
@@ -1781,70 +2126,6 @@ out from under it: the child, carried along with the parent, is found."
         (should-not (org-tasksync-test--get id "archived"))
         (should (string-match-p "移すもの" (org-tasksync-test--read-org "b.org")))))))
 
-(ert-deftest org-tasksync-test-entry-archive-property-is-an-archive-file ()
-  "A file named by an ARCHIVE property is an archive file, wherever point is."
-  (org-tasksync-test--with-sandbox
-    (let (id)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  old.org::\n:END:\n* TODO 残す\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
-        (org-tasksync-test--edit "inbox.org" (re-search-forward "片付ける") (org-archive-subtree)
-                                 (goto-char (point-max)))
-        (org-tasksync-test--sync)
-        (should (org-tasksync-test--get id "archived"))
-        (should (equal "inbox.org" (org-tasksync-effective-file (org-tasksync-test--state) id)))))))
-
-(ert-deftest org-tasksync-test-edited-title-keeps-unknown-keyword-out ()
-  "Editing a title whose keyword this Emacs does not know sends the title alone."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--iphone
-     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
-       (fields . ((title . "家賃を払う") (todo . "WAIT")))))
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--sync)
-      (org-tasksync-test--edit "inbox.org" (re-search-forward "家賃を払う") (insert " 明日"))
-      (org-tasksync-test--sync)
-      (should (equal "家賃を払う 明日" (org-tasksync-test--get "w1" "title")))
-      (should (equal "WAIT" (org-tasksync-test--get "w1" "todo"))))))
-
-(ert-deftest org-tasksync-test-conflict-with-a-drawer-stays-in-its-drawer ()
-  (org-tasksync-test--with-sandbox
-    (let (id key)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
-              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
-      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "前\n:NOTES:\nメモ\n:END:\n後") (base . ,key))
-                                 `((op . "set") (id . ,id) (field . "body") (value . "勝つ本文") (base . ,key)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--sync)
-        (should (equal "勝つ本文"
-                       (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
-                         (goto-char (point-min))
-                         (org-tasksync-entry-get (org-tasksync--read-entry "inbox.org") "body"))))
-        (org-tasksync-test--edit "inbox.org"
-          (re-search-forward ":CONFLICT:") (beginning-of-line)
-          (delete-region (point) (progn (re-search-forward "^:END:\n") (point))))
-        (org-tasksync-test--sync)
-        (should-not (string-match-p "後\\|:NOTES:" (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-held-run-saves-new-ids ()
-  "Holding back a bulk change still saves the IDs step 2 added."
-  (org-tasksync-test--with-sandbox
-    (let ((org-tasksync-bulk-limit 1))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
-        (org-tasksync-test--sync)
-        (org-tasksync-test--edit "inbox.org"
-          (while (re-search-forward "TODO" nil t) (replace-match "DONE"))
-          (goto-char (point-max)) (insert "* TODO 三\n"))
-        (org-tasksync-sync-local)
-        (should org-tasksync--last-report)
-        (should (plist-get org-tasksync--last-report :held))
-        (should-not (buffer-modified-p (find-file-noselect (org-tasksync-test--file "inbox.org"))))))))
-
 (ert-deftest org-tasksync-test-crash-before-saving-the-cache ()
   "A remote value written to disk before Emacs stopped is not taken for a local edit."
   (org-tasksync-test--with-sandbox
@@ -1865,93 +2146,6 @@ out from under it: the child, carried along with the parent, is found."
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         (should (equal "C" (org-tasksync-test--get id "title")))))))
-
-(ert-deftest org-tasksync-test-cache-file-used-by-another-emacs ()
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (let ((other (start-process "other-emacs" nil "sleep" "10")))
-        (unwind-protect
-            (progn
-              (make-directory (file-name-directory org-tasksync-cache-file) t)
-              (with-temp-file (concat org-tasksync-cache-file ".lock")
-                (insert (format "%d@%s" (process-id other) (system-name))))
-              (should-error (org-tasksync-sync-local) :type 'user-error))
-          (delete-process other))))))
-
-(ert-deftest org-tasksync-test-edit-before-archiving-to-own-archive-property ()
-  "An edit made before archiving to the heading's own ARCHIVE location is sent."
-  (org-tasksync-test--with-sandbox
-    (let (id)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  old.org::\n:END:\n古い本文\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
-        (org-tasksync-test--edit "inbox.org"
-          (re-search-forward "古い本文") (replace-match "最後の本文")
-          (re-search-backward "片付ける") (org-archive-subtree))
-        (org-tasksync-test--sync)
-        (should (org-tasksync-test--get id "archived"))
-        (should (equal "最後の本文" (org-tasksync-test--get id "body")))))))
-
-(ert-deftest org-tasksync-test-edit-while-create-is-missing-is-sent-once ()
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--iphone
-     '((op . "create") (id . "m1") (parent . :null) (file . "inbox.org")
-       (fields . ((title . "電話") (todo . "TODO")))))
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--sync)
-      (let ((file (car (directory-files (org-tasksync--log-dir) t "\\`iphone"))))
-        (delete-file file)
-        (clrhash org-tasksync--log-cache)
-        (org-tasksync-test--edit "inbox.org" (re-search-forward "電話") (insert "する"))
-        (should (= 1 (org-tasksync-sync-local)))
-        (should (= 0 (org-tasksync-sync-local)))))))
-
-(ert-deftest org-tasksync-test-keyword-known-in-another-file-only ()
-  "A keyword that only another file defines with #+TODO stays out of the title."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--iphone
-     '((op . "create") (id . "w1") (parent . :null) (file . "work.org")
-       (fields . ((title . "電話") (todo . "WAIT")))))
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "personal.org" "#+TODO: TODO WAIT | DONE\n* WAIT 私用\n")
-      (with-current-buffer (find-file-noselect (org-tasksync-test--file "personal.org"))
-        (org-set-regexps-and-options))
-      ;; The second sync adds the keywords of work.org, created by the first
-      (org-tasksync-sync-local)
-      (org-tasksync-sync-local)
-      (org-tasksync-test--edit "work.org" (re-search-forward "電話") (insert "する"))
-      (org-tasksync-test--sync)
-      (should (equal "電話する" (org-tasksync-test--get "w1" "title"))))))
-
-(ert-deftest org-tasksync-test-move-back-after-deferred-write ()
-  "A heading read while its target file is unsaved is cached as read (found by TLC)."
-  (org-tasksync-test--with-sandbox
-    (let (p q)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* P\n")
-        (org-tasksync-test--write-org "a.org" "* Q\n")
-        (org-tasksync-test--sync)
-        (setq p (org-tasksync-test--id-of "inbox.org" "P")
-              q (org-tasksync-test--id-of "a.org" "Q"))
-        ;; Q under P; a.org is left unsaved.
-        (let (text)
-          (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
-            (goto-char (point-min)) (re-search-forward "^\\* Q") (org-cut-subtree)
-            (setq text (current-kill 0)))
-          (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (org-paste-subtree 2 text))))
-      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "a.org")))
-      (org-tasksync-test--as "mac"
-        (should (= 1 (org-tasksync-sync-local)))      ; move Q under P
-        ;; Q back to the top of a.org; a.org saved, inbox.org left unsaved.
-        (let (text)
-          (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
-            (goto-char (point-min)) (re-search-forward "^\\*\\* Q") (org-cut-subtree)
-            (setq text (current-kill 0)))
-          (org-tasksync-test--edit "a.org" (goto-char (point-max)) (org-paste-subtree 1 text)))
-        ;; Expected: the move of Q back to the top of a.org is recorded.
-        (should (= 1 (org-tasksync-sync-local)))
-        (should-not (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) q)))))))
 
 (ert-deftest org-tasksync-test-crash-between-saving-the-files-of-a-move ()
   "Stopping after the first cache save and the destination's save leaves no duplicate."
@@ -1978,71 +2172,6 @@ out from under it: the child, carried along with the parent, is found."
         (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
                                :key #'org-tasksync-op-op :test #'equal)))
         (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "a.org")))))))
-
-(ert-deftest org-tasksync-test-edit-of-body-shown-while-move-is-deferred ()
-  "Editing the body shown, while a remote body waits behind an unsaved file, keeps both."
-  (org-tasksync-test--with-sandbox
-    (let (id key)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "a.org" "* TODO 原稿\n元の本文\n")
-        (org-tasksync-test--write-org "b.org" "* 行き先\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "a.org" "原稿")
-              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
-      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org"))
-                                 `((op . "set") (id . ,id) (field . "body") (value . "iPhone の本文") (base . ,key)))
-      (org-tasksync-test--as "mac"
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
-          (goto-char (point-max)) (insert "書きかけ\n"))
-        (org-tasksync-sync-local)
-        (org-tasksync-test--edit "a.org" (re-search-forward "元の本文") (replace-match "Mac の本文"))
-        (org-tasksync-sync-local)
-        (let ((node (org-tasksync--node (org-tasksync-test--state) id)))
-          (should (equal "Mac の本文" (org-tasksync-node-get node "body")))
-          (should (cl-find "iPhone の本文" (org-tasksync--open-conflicts node)
-                           :key (lambda (c) (plist-get c :value)) :test #'equal)))))))
-
-(ert-deftest org-tasksync-test-restored-archived-subtree-keeps-file-synced ()
-  "A subtree restored by hand from an archive does not make its new file an archive."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
-      (org-tasksync-test--sync)
-      (org-tasksync-test--edit "work.org" (goto-char (point-max))
-        (insert "* TODO 戻したもの\n:PROPERTIES:\n:ARCHIVE_TIME: 2026-12-01 Tue 10:00\n:ARCHIVE_FILE: "
-                (org-tasksync-test--file "personal.org") "\n:END:\n"))
-      (org-tasksync-test--edit "work.org" (re-search-forward "仕事") (insert "する"))
-      (org-tasksync-test--sync)
-      (should (equal "仕事する" (org-tasksync-test--get (org-tasksync-test--id-of "work.org" "仕事する") "title"))))))
-
-(ert-deftest org-tasksync-test-discarding-held-deletions-restores-them ()
-  (org-tasksync-test--with-sandbox
-    (let ((org-tasksync-bulk-limit 2))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n* TODO 四\n")
-        (org-tasksync-test--sync)
-        (org-tasksync-test--edit "inbox.org" (delete-region (point-min) (point-max)))
-        (org-tasksync-sync-local)
-        (should (plist-get org-tasksync--last-report :held))
-        (let ((org-tasksync--bulk-decision 'discard))
-          (org-tasksync-sync-local))
-        (should-not (plist-get org-tasksync--last-report :held))
-        (should (string-match-p "四" (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-duplicate-repair-keeps-undo-elsewhere ()
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--write-org "home.org" "* TODO 家\n")
-      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
-      (org-tasksync-test--sync)
-      (let ((home (find-file-noselect (org-tasksync-test--file "home.org"))))
-        (with-current-buffer home
-          (buffer-enable-undo)
-          (goto-char (point-max)) (insert "メモ\n") (undo-boundary) (save-buffer))
-        (org-tasksync-test--edit "work.org"
-          (let ((text (buffer-string))) (goto-char (point-max)) (insert text)))
-        (org-tasksync-sync-local)
-        (with-current-buffer home (should buffer-undo-list))))))
 
 (ert-deftest org-tasksync-test-crash-between-saving-the-files-of-opposite-moves ()
   "Stopping after saving one of two files that swap headings archives neither heading."
@@ -2095,121 +2224,6 @@ out from under it: the child, carried along with the parent, is found."
         (should (equal "二" (org-tasksync-test--get id "title")))
         (should (= 0 (org-tasksync-state-duplicate-key-ops (org-tasksync-test--state))))))))
 
-(ert-deftest org-tasksync-test-conflict-not-shown-while-move-is-deferred ()
-  "A conflict that waits with its heading behind an unsaved file is not sent as resolved."
-  (org-tasksync-test--with-sandbox
-    (let (id key)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "a.org" "* TODO 原稿\n元の本文\n")
-        (org-tasksync-test--write-org "b.org" "* 行き先\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "a.org" "原稿")
-              key (org-tasksync-cached-body-key (gethash id (org-tasksync--cache)))))
-      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "一の本文") (base . ,key))
-                                 `((op . "set") (id . ,id) (field . "body") (value . "二の本文") (base . ,key))
-                                 `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
-      (org-tasksync-test--as "mac"
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
-          (goto-char (point-max)) (insert "書きかけ\n"))
-        (should (= 0 (org-tasksync-sync-local)))
-        (should (= 0 (org-tasksync-sync-local)))
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org")) (save-buffer))
-        (org-tasksync-test--sync)
-        (should (string-match-p ":CONFLICT:\n- .*\n一の本文\n:END:" (org-tasksync-test--read-org "b.org")))))))
-
-(ert-deftest org-tasksync-test-parent-archived-on-both-devices ()
-  "A parent archived by another device and by `org-archive-subtree' keeps its children unarchived."
-  (org-tasksync-test--with-sandbox
-    (let (pid cid)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* 親\n** TODO 子\n* 別\n")
-        (org-tasksync-test--sync)
-        (setq pid (org-tasksync-test--id-of "inbox.org" "親")
-              cid (org-tasksync-test--id-of "inbox.org" "子")))
-      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--edit "inbox.org" (re-search-forward "親") (org-archive-subtree))
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org_archive"))
-          (save-buffer))
-        (org-tasksync-test--sync)
-        (should-not (cl-some (lambda (op) (and (equal (org-tasksync-op-id op) cid)
-                                               (equal (org-tasksync-op-field op) "archived")))
-                             (org-tasksync--read-all-ops))))
-      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--sync)
-        (should (string-match-p "^\\* 親\n\\(?:.*\n\\)*\\*\\* TODO 子" (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-failed-discard-does-not-discard-later ()
-  "A discard whose sync fails leaves the next syncs holding local changes back."
-  (org-tasksync-test--with-sandbox
-    (let ((org-tasksync-bulk-limit 2))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n")
-        (org-tasksync-test--sync)
-        (org-tasksync-test--edit "inbox.org" (while (re-search-forward "TODO" nil t) (replace-match "DONE")))
-        (org-tasksync-sync-local)
-        (should (plist-get org-tasksync--last-report :held))
-        (cl-letf (((symbol-function 'org-tasksync--sync-steps) (lambda (&rest _) (error "Crash"))))
-          (org-tasksync-discard-local-changes))
-        (org-tasksync-sync-local)
-        (should (plist-get org-tasksync--last-report :held))
-        (should (string-match-p "DONE 一" (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-known-keyword-replacing-an-unknown-one ()
-  "A known keyword from another device replaces an unknown one shown in the title."
-  (org-tasksync-test--with-sandbox
-    (org-tasksync-test--iphone
-     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
-       (fields . ((title . "出荷") (todo . "WAIT")))))
-    (org-tasksync-test--as "mac" (org-tasksync-test--sync))
-    (org-tasksync-test--iphone '((op . "set") (id . "w1") (field . "todo") (value . "DONE")))
-    (org-tasksync-test--as "mac"
-      (org-tasksync-test--sync)
-      (should (equal "出荷" (org-tasksync-test--get "w1" "title")))
-      (should (equal "DONE" (org-tasksync-test--get "w1" "todo")))
-      (should (string-match-p "^\\* DONE 出荷$" (org-tasksync-test--read-org "inbox.org"))))))
-
-(ert-deftest org-tasksync-test-remote-title-after-deferred-local-rename ()
-  "A remote title over a rename recorded while the heading's move was deferred is written."
-  (org-tasksync-test--with-sandbox
-    (let (id)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "a.org" "* TODO 旧\n")
-        (org-tasksync-test--write-org "b.org" "* 行き先\n")
-        (org-tasksync-test--sync)
-        (setq id (org-tasksync-test--id-of "a.org" "旧")))
-      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
-      (org-tasksync-test--as "mac"
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
-          (goto-char (point-max)) (insert "書きかけ\n"))
-        (org-tasksync-test--edit "a.org" (re-search-forward "旧") (replace-match "新"))
-        (should (= 1 (org-tasksync-sync-local))))
-      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "a.org"))
-                                 `((op . "set") (id . ,id) (field . "title") (value . "旧")))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-sync-local)
-        (should (string-match-p "^\\* TODO 旧$" (org-tasksync-test--read-org "a.org")))))))
-
-(ert-deftest org-tasksync-test-child-deleted-while-parent-archived-elsewhere ()
-  "A child deleted under a parent that stays in the file is archived, though another device archived the parent."
-  (org-tasksync-test--with-sandbox
-    (let (pid cid)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* 親\n** TODO 子\n* 別\n")
-        (org-tasksync-test--sync)
-        (setq pid (org-tasksync-test--id-of "inbox.org" "親")
-              cid (org-tasksync-test--id-of "inbox.org" "子")))
-      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . t)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\*\\* TODO 子") (org-cut-subtree))
-        (org-tasksync-test--sync)
-        (should (org-tasksync-test--get cid "archived")))
-      (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--sync)
-        (should-not (string-match-p "子" (org-tasksync-test--read-org "inbox.org")))))))
-
 (ert-deftest org-tasksync-test-deletion-after-a-crash-before-clearing-prior ()
   "A heading deleted after Emacs stopped before clearing the prior slots is archived."
   (org-tasksync-test--with-sandbox
@@ -2232,20 +2246,6 @@ out from under it: the child, carried along with the parent, is found."
         (org-tasksync-sync-local)
         (should (org-tasksync-test--get id "archived"))
         (should-not (string-match-p "壱" (org-tasksync-test--read-org "inbox.org")))))))
-
-(ert-deftest org-tasksync-test-delete-while-moved-elsewhere ()
-  "A heading deleted here while another device moves it is archived (found by TLC)."
-  (org-tasksync-test--with-sandbox
-    (let (p)
-      (org-tasksync-test--as "mac"
-        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
-        (org-tasksync-test--sync)
-        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
-        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree)))
-      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "a.org")))
-      (org-tasksync-test--as "mac"
-        (should (= 1 (org-tasksync-sync-local)))
-        (should (org-tasksync-test--get p "archived"))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
