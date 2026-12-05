@@ -11,8 +11,8 @@ public final class TaskStore {
         var op: Op
         var line: String
         var file: String
-        /// Included in a PUT at least once. GitHub may hold the line then, even
-        /// when `pushed` no longer says so, so its bytes never change.
+        /// Included in a PUT that GitHub may have stored. GitHub may hold the
+        /// line then, even when `pushed` no longer says so, so its bytes never change.
         var everPut: Bool?
     }
 
@@ -39,21 +39,6 @@ public final class TaskStore {
         /// Largest op timestamp seen, so that a log file with fewer lines than
         /// before, as after a branch reset, cannot move the clock back (§5.1).
         var lastTs: String?
-        /// Lines of each own file in a PUT whose reply has not arrived, as written
-        /// by builds before `OwnLine.everPut`. Read once to set `everPut`.
-        var inFlight: [String: Int]?
-
-        /// Sets `everPut` on the lines that stores without it count as sent.
-        mutating func migrateInFlight() {
-            var put = pushed.mapValues(\.lines).merging(inFlight ?? [:], uniquingKeysWith: max)
-            for i in own.indices {
-                if let n = put[own[i].file], n > 0 {
-                    put[own[i].file] = n - 1
-                    own[i].everPut = true
-                }
-            }
-            inFlight = nil
-        }
     }
 
     /// What is known about one writer (one install of a device).
@@ -130,7 +115,6 @@ public final class TaskStore {
            let loaded = try? JSONDecoder().decode(Persisted.self, from: raw),
            loaded.version == Persisted.currentVersion {
             data = loaded
-            data.migrateInFlight()
         } else {
             data = Persisted(writer: Writer.make(device: device))
         }
@@ -319,21 +303,32 @@ public final class TaskStore {
             // Lines recorded after a destination change must not go to the old one
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
-            for i in data.own.indices where data.own[i].file == name { data.own[i].everPut = true }
+            let fresh = data.own.indices.filter { data.own[$0].file == name && data.own[$0].everPut != true }
+            for i in fresh { data.own[i].everPut = true }
             save()
             let sha: String
             do {
-                sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
-            } catch TransportError.conflict {
-                // Only this install writes the file, so the remote copy should be an earlier
-                // version of ours (e.g. a reply that never arrived). Replace it only then:
-                // lines we do not have mean that another install uses our writer id.
-                guard let current = try await transport.list().first(where: { $0.name == name }) else {
-                    throw TransportError.conflict
+                do {
+                    sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
+                } catch TransportError.conflict {
+                    // Only this install writes the file, so the remote copy should be an earlier
+                    // version of ours (e.g. a reply that never arrived). Replace it only then:
+                    // lines we do not have mean that another install uses our writer id.
+                    guard let current = try await transport.list().first(where: { $0.name == name }) else {
+                        throw TransportError.conflict
+                    }
+                    let remote = try await transport.fetch(current)
+                    guard content.starts(with: remote) else { throw TransportError.writerInUse }
+                    sha = try await transport.put(name: name, content: content, sha: current.sha)
                 }
-                let remote = try await transport.fetch(current)
-                guard content.starts(with: remote) else { throw TransportError.writerInUse }
-                sha = try await transport.put(name: name, content: content, sha: current.sha)
+            } catch TransportError.http(let status, let message) where [401, 403, 404, 422].contains(status) {
+                // These answers prove that GitHub stored nothing, and a conflict before
+                // one stored nothing either. A 5xx may come after the commit was made.
+                for i in fresh { data.own[i].everPut = nil }
+                save()
+                // A key set while the PUT was in flight skipped these lines
+                reencodeUnsent()
+                throw TransportError.http(status, message)
             }
             try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)

@@ -100,3 +100,25 @@ actor LosingReply: LogTransport {
         return sha
     }
 }
+
+/// MemoryTransport whose first put() fails with HTTP `status` after `delay`.
+/// With `stores` it stores the file first, as a 502 after GitHub committed may.
+actor RejectingPut: LogTransport {
+    let inner = MemoryTransport()
+    let status: Int
+    let stores: Bool
+    let delay: UInt64
+    var reject = true
+    init(status: Int = 403, stores: Bool = false, delay: UInt64 = 0) {
+        self.status = status; self.stores = stores; self.delay = delay
+    }
+    func list() async throws -> [RemoteFile] { try await inner.list() }
+    func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+    func put(name: String, content: Data, sha: String?) async throws -> String {
+        guard reject else { return try await inner.put(name: name, content: content, sha: sha) }
+        reject = false
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        if stores { _ = try await inner.put(name: name, content: content, sha: sha) }
+        throw TransportError.http(status, "rejected")
+    }
+}

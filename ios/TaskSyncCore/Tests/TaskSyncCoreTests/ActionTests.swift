@@ -78,6 +78,40 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(phone.state.children(of: "Q").map(\.id), ["P"])
     }
 
+    /// Completing with the largest repeater numbers kept neither traps on
+    /// overflow nor shifts more than once.
+    func testCompletingWithTheLargestRepeaters() {
+        var n = node(scheduled: "2026-12-05 +999999y", deadline: "2026-12-05 ++999999d")
+        n.body = "<2026-12-05 Sat .+999999m> <2026-12-05 Sat 10:00 +999999h>"
+        let now = LocalDateTime(string: "2026-12-05 10:00")!
+        let drafts = TaskActions.complete(n, keywords: keywords, now: now)
+        let start = CivilDate(string: "2026-12-05")!
+        XCTAssertEqual(drafts.count, 3)
+        XCTAssertEqual(OrgTimestamp(date: start, repeater: Repeater(kind: .cumulate, value: 999999, unit: .year))
+                        .repeated(now: now).date, start.adding(months: 12 * 999999))
+        XCTAssertEqual(OrgTimestamp(date: start, repeater: Repeater(kind: .catchUp, value: 999999, unit: .day))
+                        .repeated(now: now).date, start.adding(days: 999999))
+        XCTAssertEqual(OrgTimestamp(date: start, repeater: Repeater(kind: .restart, value: 999999, unit: .month))
+                        .repeated(now: now).date, start.adding(months: 999999))
+    }
+
+    /// A heading that a broken cycle shows at the top level still has a parent
+    /// link, so moving it to the top level is recorded; a link to a parent that is
+    /// not created counts as none.
+    func testMoveOutOfABrokenCycleToTheTopLevel() {
+        func op(_ kind: Op.Kind, _ id: String, _ parent: String?, _ seq: Int) -> Op {
+            Op(op: kind, id: id, parent: parent, file: "inbox.org",
+               fields: kind == .create ? ["title": .string(id)] : nil,
+               ts: "2026-12-01T00:00:00.00\(seq)Z", dev: "mac@aaaaaa", seq: seq)
+        }
+        let state = Reducer.reduce([op(.create, "A", nil, 1), op(.create, "B", nil, 2),
+                                    op(.move, "A", "B", 3), op(.move, "B", "A", 4),
+                                    op(.create, "C", "X", 5)])
+        XCTAssertNil(state.effectiveParent(of: "A"))
+        XCTAssertEqual(TaskActions.move(state.nodes["A"]!, under: nil, in: state).count, 1)
+        XCTAssertEqual(TaskActions.move(state.nodes["C"]!, under: nil, in: state), [])
+    }
+
     /// org shifts the active timestamps with a repeater in the body too, and
     /// leaves inactive ones; checked with org-todo in Emacs.
     func testCompletingShiftsRepeatingTimestampsInBody() {

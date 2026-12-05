@@ -167,7 +167,10 @@ public enum TaskActions {
 
     /// Move under `parent` (nil: to the top level of the node's file).
     public static func move(_ node: TaskNode, under parent: TaskNode?, in state: TaskState) -> [OpDraft] {
-        guard state.effectiveParent(of: node.id) != parent?.id else { return [] }
+        // The parent link, not the effective parent: a heading that a broken cycle
+        // shows at the top level must still be moved there to leave the cycle.
+        let link = state.isCreated(node.parent) ? node.parent : nil
+        guard link != parent?.id else { return [] }
         var d = OpDraft(op: .move, id: node.id)
         d.parent = parent?.id
         d.file = state.effectiveFile(of: parent?.id ?? node.id)

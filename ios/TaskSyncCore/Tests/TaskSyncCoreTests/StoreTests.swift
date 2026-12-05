@@ -182,6 +182,62 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(content.contains("秘密"))
     }
 
+    /// Lines in a PUT that GitHub rejected were not stored, so they are still
+    /// encrypted when encryption is turned on.
+    func testLinesInARejectedPutAreEncryptedLater() async throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
+        }
+        let remote = RejectingPut()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        do { try await phone.sync(using: remote) } catch {}
+        phone.cipher = Reversing()
+        try await phone.sync(using: remote)
+        let name = try await remote.list().first!.name
+        let content = await remote.inner.content(of: name)!
+        XCTAssertTrue(content.hasPrefix("E1:"))
+        XCTAssertFalse(content.contains("秘密"))
+    }
+
+    /// A 502 does not prove that GitHub stored nothing, so the lines of that PUT
+    /// keep their bytes when encryption is turned on, and the retry matches what
+    /// GitHub holds.
+    func testLinesInAPutAnsweredWith502KeepTheirBytes() async throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
+        }
+        let remote = RejectingPut(status: 502, stores: true)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        do { try await phone.sync(using: remote) } catch {}
+        phone.cipher = Reversing()
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
+    /// A key set while a PUT is in flight reaches its lines once GitHub rejects it.
+    func testKeySetDuringARejectedPutEncryptsItsLines() async throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
+        }
+        let remote = RejectingPut(delay: 300_000_000)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        let first = Task { try await phone.sync(using: remote) }
+        try await Task.sleep(nanoseconds: 100_000_000)  // the sync is inside put()
+        phone.cipher = Reversing()
+        do { try await first.value } catch {}
+        try await phone.sync(using: remote)
+        let name = try await remote.list().first!.name
+        let content = await remote.inner.content(of: name)!
+        XCTAssertTrue(content.hasPrefix("E1:"))
+        XCTAssertFalse(content.contains("秘密"))
+    }
+
     /// A log gone from the listing is dropped, as on Emacs after a pull.
     func testLogGoneFromListingIsDropped() async throws {
         let remote = MemoryTransport()

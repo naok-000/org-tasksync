@@ -61,7 +61,7 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
     public var string: String { String(format: "%04d-%02d-%02d", year, month, day) }
 
     public init?(string: String) {
-        let parts = string.split(separator: "-")
+        let parts = string.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
               parts.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
               let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
@@ -93,8 +93,9 @@ public struct ClockTime: Hashable, Sendable, Codable {
     public var string: String { String(format: "%02d:%02d", hour, minute) }
 
     init?(token: Substring) {
-        let p = token.split(separator: ":")
+        let p = token.split(separator: ":", omittingEmptySubsequences: false)
         guard p.count == 2, (1...2).contains(p[0].count), p[1].count == 2,
+              p.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
               let h = Int(p[0]), let m = Int(p[1]), (0...23).contains(h), (0...59).contains(m)
         else { return nil }
         hour = h; minute = m
@@ -141,6 +142,9 @@ public struct Repeater: Hashable, Sendable {
         case hour = "h", day = "d", week = "w", month = "m", year = "y"
     }
 
+    /// Larger REPEATER and habit numbers are dropped, so that no date arithmetic overflows.
+    static let maxValue = 999_999
+
     public var kind: Kind
     public var value: Int
     public var unit: Unit
@@ -164,10 +168,12 @@ public struct Repeater: Hashable, Sendable {
             habit = String(rest[slash...])
             rest = rest[..<slash]
             guard habit!.count >= 3, habit!.dropFirst().dropLast().allSatisfy(\.isASCIIDigit),
+                  let h = Int(habit!.dropFirst().dropLast()), h <= Repeater.maxValue,
                   let last = habit!.last, Unit(rawValue: last) != nil else { return nil }
         }
         guard let u = rest.last, let unit = Unit(rawValue: u), rest.count > 1,
-              rest.dropLast().allSatisfy(\.isASCIIDigit), let n = Int(rest.dropLast()) else { return nil }
+              rest.dropLast().allSatisfy(\.isASCIIDigit), let n = Int(rest.dropLast()),
+              n <= Repeater.maxValue else { return nil }
         self.init(kind: kind, value: n, unit: unit, habit: habit)
     }
 
@@ -196,7 +202,7 @@ public struct OrgTimestamp: Hashable, Sendable {
         date = d
         for tok in tokens.dropFirst() {
             if time == nil, tok.first?.isNumber == true, tok.contains(":") {
-                let parts = tok.split(separator: "-", maxSplits: 1)
+                let parts = tok.split(separator: "-", omittingEmptySubsequences: false)
                 if let t = ClockTime(token: parts[0]) {
                     time = t
                     if parts.count == 2 { endTime = ClockTime(token: parts[1]) }
@@ -279,6 +285,15 @@ public struct OrgTimestamp: Hashable, Sendable {
 
     /// The timestamp after marking the entry done at `now`, or self when it does not repeat.
     public func repeated(now: LocalDateTime) -> OrgTimestamp {
+        guard repeater != nil else { return self }
+        var t = nextOccurrence(now: now)
+        // org drops a delay ("--2d"), which applies to the first occurrence only;
+        // a warning ("-2d") stays
+        if t.warning?.hasPrefix("--") == true { t.warning = nil }
+        return t
+    }
+
+    private func nextOccurrence(now: LocalDateTime) -> OrgTimestamp {
         guard let r = repeater else { return self }
         switch r.kind {
         case .cumulate:
