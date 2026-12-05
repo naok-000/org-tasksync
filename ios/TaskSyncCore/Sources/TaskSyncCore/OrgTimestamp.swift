@@ -142,6 +142,9 @@ public struct Repeater: Hashable, Sendable {
         case hour = "h", day = "d", week = "w", month = "m", year = "y"
     }
 
+    /// Larger REPEATER and habit numbers are dropped, so that no date arithmetic overflows.
+    static let maxValue = 999_999
+
     public var kind: Kind
     public var value: Int
     public var unit: Unit
@@ -165,10 +168,12 @@ public struct Repeater: Hashable, Sendable {
             habit = String(rest[slash...])
             rest = rest[..<slash]
             guard habit!.count >= 3, habit!.dropFirst().dropLast().allSatisfy(\.isASCIIDigit),
+                  let h = Int(habit!.dropFirst().dropLast()), h <= Repeater.maxValue,
                   let last = habit!.last, Unit(rawValue: last) != nil else { return nil }
         }
         guard let u = rest.last, let unit = Unit(rawValue: u), rest.count > 1,
-              rest.dropLast().allSatisfy(\.isASCIIDigit), let n = Int(rest.dropLast()) else { return nil }
+              rest.dropLast().allSatisfy(\.isASCIIDigit), let n = Int(rest.dropLast()),
+              n <= Repeater.maxValue else { return nil }
         self.init(kind: kind, value: n, unit: unit, habit: habit)
     }
 

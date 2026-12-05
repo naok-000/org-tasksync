@@ -1027,8 +1027,9 @@ node with the smallest id of a cycle left by concurrent moves."
 (defconst org-tasksync--repeater-re
   "\\`\\(\\.\\+\\|\\+\\+\\|\\+\\)\\([0-9]+\\)\\([hdwmy]\\)\\(/[0-9]+[hdwmy]\\)?\\'")
 (defconst org-tasksync--warning-re "\\`--?[0-9]+[hdwmy]\\'")
-(defconst org-tasksync--max-repeat 9223372036854775807
-  "Largest REPEATER number kept, the largest integer of the iPhone app.")
+(defconst org-tasksync--max-repeat 999999
+  "Largest REPEATER and habit number kept, as in the iPhone app.
+Larger ones could overflow its date arithmetic.")
 
 (defun org-tasksync--clock (token)
   "TOKEN such as \"9:05\" as \"09:05\", or nil if it is not a time of day."
@@ -1056,7 +1057,10 @@ tokens are dropped.  The iPhone app parses timestamps the same way
                  (end (and (= (length parts) 2) (org-tasksync--clock (cadr parts)))))
             (setq time (concat (org-tasksync--clock (car parts)) (if end (concat "-" end) "")))))
          ((and (not rep) (string-match org-tasksync--repeater-re tok)
-               (<= (string-to-number (match-string 2 tok)) org-tasksync--max-repeat))
+               (<= (string-to-number (match-string 2 tok)) org-tasksync--max-repeat)
+               (or (not (match-beginning 4))
+                   (<= (string-to-number (substring (match-string 4 tok) 1))
+                       org-tasksync--max-repeat)))
           (setq rep (concat (match-string 1 tok)
                             (number-to-string (string-to-number (match-string 2 tok)))
                             (match-string 3 tok) (or (match-string 4 tok) ""))))
