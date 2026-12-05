@@ -865,6 +865,17 @@ edited here meanwhile is not taken back."
       (should (equal "DONE したことリスト" (org-tasksync-test--get "k1" "title")))
       (should (equal "会議 :work:" (org-tasksync-test--get "k2" "title"))))))
 
+(ert-deftest org-tasksync-test-heading-with-default-values-is-written ()
+  "A heading created elsewhere with an empty title gets its own heading line."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "e1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should-not (string-match-p "^\\* x$" (org-tasksync-test--read-org "inbox.org")))
+      (should (equal "" (org-tasksync-test--get "e1" "title"))))))
+
 (ert-deftest org-tasksync-test-unknown-keyword-is-not-a-title-edit ()
   (org-tasksync-test--with-sandbox
     (let (id)

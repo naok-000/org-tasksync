@@ -1293,6 +1293,7 @@ Return non-nil on success."
 
 (defun org-tasksync--write-entry (node entry rendered)
   "Make the heading at point match NODE.  ENTRY is what it contains now.
+ENTRY nil means a heading just inserted by `org-tasksync--insert-new'.
 RENDERED lists the keys of conflicts already written as drawers."
   (let* ((new (org-tasksync-node-values node))
          (get-new (lambda (f) (org-tasksync-node-get node f)))
@@ -1301,7 +1302,8 @@ RENDERED lists the keys of conflicts already written as drawers."
          (changed (lambda (f) (not (org-tasksync--same-in-org-p
                                     f (funcall get-new f) (funcall get-old f)))))
          (archived-tag (and (eq org-tasksync-archive-method 'tag) (funcall get-new "archived"))))
-    (when (cl-some changed '("title" "todo" "priority" "tags" "archived"))
+    ;; The inserted heading line is a placeholder even when every value is the default
+    (when (or (null entry) (cl-some changed '("title" "todo" "priority" "tags" "archived")))
       (org-tasksync--write-heading-line new archived-tag))
     (when (cl-some changed '("scheduled" "deadline" "todo"))
       (let* ((todo-changed (funcall changed "todo"))
@@ -2260,7 +2262,6 @@ exit 1
      (message "org-tasksync: %s" org-tasksync--last-error)
      nil)))
 
-;;;###autoload
 (defun org-tasksync--save-synced-buffers ()
   "Save synced org buffers with unsaved changes (`org-tasksync-save-buffers')."
   (let ((typing (and (null this-command) (window-buffer (selected-window))))
@@ -2270,6 +2271,7 @@ exit 1
         (when (and (buffer-modified-p) (not (eq buf typing)) (org-tasksync--synced-buffer-p))
           (save-buffer))))))
 
+;;;###autoload
 (defun org-tasksync-sync ()
   "Synchronize now: record local changes, exchange logs, apply remote changes."
   (interactive)
