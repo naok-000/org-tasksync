@@ -30,8 +30,9 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
         day = d
     }
 
+    /// Only the time zone of `calendar` is used: org dates are Gregorian.
     public init(_ date: Date, calendar: Calendar = .current) {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        let c = Calendar.gregorian(in: calendar.timeZone).dateComponents([.year, .month, .day], from: date)
         self.init(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1)
     }
 
@@ -71,7 +72,16 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
 
     /// Midnight of this date in the given calendar's time zone.
     public func date(calendar: Calendar = .current) -> Date {
-        calendar.date(from: DateComponents(year: year, month: month, day: day)) ?? Date()
+        Calendar.gregorian(in: calendar.timeZone).date(from: DateComponents(year: year, month: month, day: day)) ?? Date()
+    }
+}
+
+extension Calendar {
+    /// The user's calendar can count years by era, as the Japanese one does.
+    static func gregorian(in timeZone: TimeZone) -> Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        return c
     }
 }
 
@@ -101,8 +111,9 @@ public struct LocalDateTime: Hashable, Comparable, Sendable {
         self.minutes = floorMod(minutes, 1440)
     }
 
+    /// Only the time zone of `calendar` is used: org dates are Gregorian.
     public init(_ d: Date, calendar: Calendar = .current) {
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: d)
+        let c = Calendar.gregorian(in: calendar.timeZone).dateComponents([.year, .month, .day, .hour, .minute], from: d)
         self.init(date: CivilDate(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1),
                   minutes: (c.hour ?? 0) * 60 + (c.minute ?? 0))
     }

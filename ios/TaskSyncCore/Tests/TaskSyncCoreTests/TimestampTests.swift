@@ -18,6 +18,17 @@ final class TimestampTests: XCTestCase {
         XCTAssertEqual(CivilDate(days: 0).string, "1970-01-01")
     }
 
+    /// Dates are Gregorian even when the user's calendar counts years by era.
+    func testDatesAreGregorianInAJapaneseCalendar() {
+        var japanese = Calendar(identifier: .japanese)
+        japanese.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let morning = ISO8601DateFormatter().date(from: "2026-12-05T09:30:00+09:00")!
+        XCTAssertEqual(CivilDate(morning, calendar: japanese).string, "2026-12-05")
+        XCTAssertEqual(LocalDateTime(morning, calendar: japanese), LocalDateTime(string: "2026-12-05 09:30"))
+        XCTAssertEqual(CivilDate(year: 2026, month: 12, day: 5).date(calendar: japanese),
+                       ISO8601DateFormatter().date(from: "2026-12-05T00:00:00+09:00"))
+    }
+
     func testOpTime() {
         XCTAssertNil(OpTime.milliseconds("2026-11-28T10:00:00Z"))
         XCTAssertNil(OpTime.milliseconds("2026-11-28 10:00:00.000Z"))
