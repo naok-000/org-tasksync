@@ -275,8 +275,6 @@ UpdatePresent(c, st, h) ==
         sub  == Sub(O, h)
         inPlace  == here = ef /\ O[h].parent = ep
         fits     == ep = Nil \/ (ep \notin sub /\ O[ep].in /\ O[ep].file = ef)
-        backFits == en.parent = Nil
-                    \/ (en.parent \notin sub /\ O[en.parent].in /\ O[en.parent].file = here)
     IN
     \* The `deferred' outcome with the entry: read, and its edits recorded,
     \* so cached as read, at the place read.  Nothing was written: no merged
@@ -289,15 +287,11 @@ UpdatePresent(c, st, h) ==
             O3 == WriteFields(O2, h, n, en)
         IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
     ELSE
-        \* The parent is not there: put the subtree back under its old
-        \* parent in `here' and write the fields where it is: the `waiting'
-        \* outcome, recorded with where-read.
-        LET O2 == IF backFits THEN MoveSub(O, h, here, en.parent) ELSE DelSub(O, h)
-            O3 == IF O2[h].in THEN WriteFields(O2, h, n, O2[h]) ELSE O2
-            st3 == [st EXCEPT !.org = O3, !.lost = @ \cup (IF backFits THEN {} ELSE sub)]
-        IN IF O3[h].in /\ O3[h].file \notin c.D
-           THEN Record(st3, h, O3[h].parent, O3[h].file, O3[h], nv)
-           ELSE st3
+        \* The parent is not there: the subtree stays where it is
+        \* (`org-tasksync--move-subtree') and the fields are written there:
+        \* the `waiting' outcome, recorded with place-from-entry.
+        LET O3 == WriteFields(O, h, n, O[h])
+        IN Record([st EXCEPT !.org = O3], h, O3[h].parent, O3[h].file, O3[h], nv)
 
 \* `org-tasksync--insert-absent' (no archive files: `--bring-back' finds nothing).
 InsertAbsent(c, st, h) ==
