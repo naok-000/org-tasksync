@@ -321,11 +321,13 @@ public final class TaskStore {
                     guard content.starts(with: remote) else { throw TransportError.writerInUse }
                     sha = try await transport.put(name: name, content: content, sha: current.sha)
                 }
-            } catch TransportError.http(let status, let message) {
-                // GitHub answered every PUT of this file here with an error, at most a
-                // conflict before this one, so none of them stored the lines
+            } catch TransportError.http(let status, let message) where [401, 403, 404, 422].contains(status) {
+                // These answers prove that GitHub stored nothing, and a conflict before
+                // one stored nothing either. A 5xx may come after the commit was made.
                 for i in fresh { data.own[i].everPut = nil }
                 save()
+                // A key set while the PUT was in flight skipped these lines
+                reencodeUnsent()
                 throw TransportError.http(status, message)
             }
             try checkDestination(gen)
