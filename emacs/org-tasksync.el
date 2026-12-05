@@ -174,6 +174,11 @@ sequence number is never used twice (protocol §1).")
   "Largest sequence number this writer used, kept in the state file.
 Own lines that cannot be read any more (another key) still count.")
 
+(defvar org-tasksync--last-ts ""
+  "Largest operation timestamp this writer has seen, kept in the state file.
+New operations are stamped after it even when a shorter copy of a log is
+read later, as hybrid logical clocks require (protocol §5.1).")
+
 (defvar org-tasksync--bulk-decision nil
   "`accept' or `discard' for the next sync after a bulk change was held.")
 
@@ -452,12 +457,18 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
                                   (file-attributes file))))))
     (unless (equal (car org-tasksync--key-cache) source)
       (let* ((b64 (or org-tasksync-encryption-key
-                      (and file (file-readable-p file)
-                           (with-temp-buffer
-                             (insert-file-contents file)
-                             (buffer-string)))))
+                      (and file
+                           (if (file-readable-p file)
+                               (with-temp-buffer
+                                 (insert-file-contents file)
+                                 (buffer-string))
+                             ;; Writing plaintext lines instead would publish them for good
+                             (user-error "org-tasksync: cannot read the encryption key file %s"
+                                         file)))))
              (b64 (and b64 (string-trim b64)))
              (key (and b64 (not (string-empty-p b64)) (base64-decode-string b64))))
+        (when (and file (not key))
+          (user-error "org-tasksync: the encryption key file %s is empty" file))
         (when (and key (/= (length key) 32))
           (user-error "org-tasksync: the encryption key must be 32 bytes"))
         (setq org-tasksync--key-cache (cons source key))))
@@ -1451,10 +1462,14 @@ belong to the current log directory, org directory and device name."
              (string-prefix-p (concat (org-tasksync--device-name) "@") (plist-get data :writer)))
         (setq org-tasksync--bases (plist-get data :entries)
               org-tasksync--writer-id (plist-get data :writer)
-              org-tasksync--last-seq (or (plist-get data :seq) 0))
+              org-tasksync--last-seq (or (plist-get data :seq) 0)
+              org-tasksync--last-ts (or (plist-get data :ts) ""))
       (setq org-tasksync--bases (make-hash-table :test 'equal)
             org-tasksync--writer-id (org-tasksync--new-writer)
-            org-tasksync--last-seq 0))))
+            org-tasksync--last-seq 0
+            org-tasksync--last-ts "")
+      ;; Lines written under a writer id that a crash then forgot would never be pushed
+      (org-tasksync--save-bases))))
 
 (defun org-tasksync--save-bases ()
   (let ((print-length nil) (print-level nil) (print-circle nil)
@@ -1467,6 +1482,7 @@ belong to the current log directory, org directory and device name."
                    :org-directory (org-tasksync--org-dir)
                    :writer org-tasksync--writer-id
                    :seq org-tasksync--last-seq
+                   :ts org-tasksync--last-ts
                    :entries org-tasksync--bases)
              (current-buffer)))))
 
@@ -1569,7 +1585,9 @@ left out (protocol §3.1)."
                                        (and (file-exists-p f)
                                             (let ((a (with-current-buffer (org-tasksync--file-buffer f)
                                                        (org-tasksync--archive-file))))
-                                              (and a (expand-file-name a)))))
+                                              ;; An archive location such as "::* Archive" is the file itself
+                                              (and a (not (equal (expand-file-name a) f))
+                                                   (expand-file-name a)))))
                                      files))))
     (cl-remove-if (lambda (f) (member f archives)) files)))
 
@@ -1640,7 +1658,9 @@ files are then written again from the logs."
   "Read the org files into RUN.  Buffers with unsaved changes are skipped."
   (let ((known (org-tasksync--known-files)))
     (dolist (file (org-tasksync--files-to-read (org-tasksync--run-state run)))
-      (if (or (file-exists-p file) (find-buffer-visiting file))
+      (if (or (file-exists-p file)
+              ;; A buffer not saved yet may hold a heading cut from another file
+              (let ((buf (find-buffer-visiting file))) (and buf (buffer-modified-p buf))))
           (org-tasksync--read-file run file)
         (let ((rel (org-tasksync--relative file)))
           (when (member rel known)
@@ -1793,20 +1813,23 @@ configuration does not expire on the other devices (protocol §3.3)."
             (org-tasksync--vanished-ops run))))
 
 (defun org-tasksync--stamp-ops (ops all-ops max-ts)
-  "Give OPS this device's writer id, sequence numbers and timestamps."
+  "Give OPS this device's writer id, sequence numbers and timestamps.
+MAX-TS is the largest timestamp in ALL-OPS."
   (let* ((writer (org-tasksync--writer))
          (seq (max org-tasksync--last-seq
                    (or (cl-loop for op in all-ops
                                 when (equal (org-tasksync-op-dev op) writer)
                                 maximize (org-tasksync-op-seq op))
                        0)))
-         (ms (max (org-tasksync--now-ms) (1+ (org-tasksync--ts-to-ms max-ts)))))
+         (seen (if (string< max-ts org-tasksync--last-ts) org-tasksync--last-ts max-ts))
+         (ms (max (org-tasksync--now-ms) (1+ (org-tasksync--ts-to-ms seen)))))
     (dolist (op ops)
       (setf (org-tasksync-op-seq op) (cl-incf seq)
             (org-tasksync-op-dev op) writer
             (org-tasksync-op-ts op) (org-tasksync--ms-to-ts ms))
       (cl-incf ms))
-    (setq org-tasksync--last-seq seq)
+    (setq org-tasksync--last-seq seq
+          org-tasksync--last-ts (org-tasksync--ms-to-ts (1- ms)))
     ops))
 
 ;;;;; Step 4: writing the merged state
@@ -2100,6 +2123,9 @@ Return the number of local changes recorded."
                                (org-tasksync-state-max-ts (org-tasksync--run-state run)))
       (org-tasksync--append-ops local-ops)
       (setf (org-tasksync--run-state run) (org-tasksync-reduce (append all-ops local-ops))))
+    (let ((max-ts (org-tasksync-state-max-ts (org-tasksync--run-state run))))
+      (when (string< org-tasksync--last-ts max-ts)
+        (setq org-tasksync--last-ts max-ts)))
     ;; Held changes stay in the org files until the user decides.
     (unless (org-tasksync--run-held run)
       (org-fold-core-ignore-fragility-checks
@@ -2262,13 +2288,20 @@ exit 1
      (message "org-tasksync: %s" org-tasksync--last-error)
      nil)))
 
+(defvar org-capture-mode)
+
 (defun org-tasksync--save-synced-buffers ()
   "Save synced org buffers with unsaved changes (`org-tasksync-save-buffers')."
   (let ((typing (and (null this-command) (window-buffer (selected-window))))
+        (drafts (cl-loop for b in (buffer-list)
+                         when (and (buffer-base-buffer b) (boundp 'org-capture-mode)
+                                   (buffer-local-value 'org-capture-mode b))
+                         collect (buffer-base-buffer b)))
         (org-tasksync--applying t))     ; the sync follows; no extra one from the save
     (dolist (buf (buffer-list))
       (with-current-buffer buf
-        (when (and (buffer-modified-p) (not (eq buf typing)) (org-tasksync--synced-buffer-p))
+        (when (and (buffer-modified-p) (not (eq buf typing)) (not (memq buf drafts))
+                   (org-tasksync--synced-buffer-p))
           (save-buffer))))))
 
 ;;;###autoload
@@ -2280,10 +2313,12 @@ exit 1
   (org-tasksync--safe #'org-tasksync-sync-local)
   (when (eq org-tasksync-transport 'git)
     (org-tasksync--git
-     (lambda (_ok)
-       (when (> (or (org-tasksync--safe #'org-tasksync-sync-local) 0) 0)
-         ;; New local changes appeared meanwhile: push them too.
-         (org-tasksync--git #'ignore))))))
+     (lambda (ok)
+       (let ((git-error org-tasksync--last-error)
+             (recorded (org-tasksync--safe #'org-tasksync-sync-local)))
+         (cond ((not ok) (setq org-tasksync--last-error git-error))
+               ;; New local changes appeared meanwhile: push them too.
+               ((> (or recorded 0) 0) (org-tasksync--git #'ignore))))))))
 
 (defun org-tasksync--synced-buffer-p ()
   (and buffer-file-name

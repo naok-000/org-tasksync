@@ -609,6 +609,51 @@
       (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
                              :key #'org-tasksync-op-op :test #'equal))))))
 
+(ert-deftest org-tasksync-test-crash-before-saving-state-keeps-writer ()
+  "Lines appended before a crash stay under the writer id used next time."
+  (org-tasksync-test--with-sandbox
+    (let (writer)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (cl-letf* ((save (symbol-function 'org-tasksync--save-bases))
+                   ((symbol-function 'org-tasksync--save-bases)
+                    (lambda () (if writer (error "Crash") (funcall save)))))
+          (setq writer (org-tasksync--writer))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (should (equal writer (org-tasksync--writer)))
+        (org-tasksync-test--sync)
+        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))))))
+
+(ert-deftest org-tasksync-test-edit-is-stamped-after-ops-seen-before ()
+  "A shorter copy of a log does not make a new edit lose to an op seen earlier."
+  (org-tasksync-test--with-sandbox
+    (let (id file full)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 元\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "元")))
+      ;; An iPhone whose clock is a day ahead renames the task.
+      (let ((ts (org-tasksync--ms-to-ts (+ (org-tasksync--now-ms) (* 24 3600 1000)))))
+        (setq file (org-tasksync--log-file org-tasksync-test--iphone-writer ts))
+        (write-region (concat (json-serialize
+                               `((v . 2) (op . "set") (id . ,id) (field . "title") (value . "未来")
+                                 (ts . ,ts) (dev . ,org-tasksync-test--iphone-writer) (seq . 1)))
+                              "\n")
+                      nil file nil 'silent))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        ;; The iPhone's log disappears for a while, as with a stale copy.
+        (setq full (with-temp-buffer (insert-file-contents file) (buffer-string)))
+        (delete-file file)
+        (clrhash org-tasksync--log-cache)
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "未来") (replace-match "新しい"))
+        (org-tasksync-sync-local)
+        (write-region full nil file nil 'silent)
+        (org-tasksync-test--sync)
+        (should (equal "新しい" (org-tasksync-test--get id "title")))))))
+
 (ert-deftest org-tasksync-test-bulk-change-is-held ()
   "Replacing an org file with an old version does not revert everyone."
   (org-tasksync-test--with-sandbox
@@ -1021,6 +1066,31 @@ edited here meanwhile is not taken back."
                                                (equal (org-tasksync-op-field op) "archived")))
                              (org-tasksync--read-all-ops)))))))
 
+(ert-deftest org-tasksync-test-file-renamed-under-open-buffer ()
+  "Renaming a file whose buffer is open moves its headings, keeping their IDs."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (let ((id (org-tasksync-test--id-of "work.org" "仕事")))
+        (find-file-noselect (org-tasksync-test--file "work.org"))
+        (rename-file (org-tasksync-test--file "work.org") (org-tasksync-test--file "projects.org"))
+        (org-tasksync-test--sync)
+        (should (equal "projects.org" (org-tasksync-effective-file (org-tasksync-test--state) id)))
+        (should-not (org-tasksync-test--get id "archived"))
+        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))))))
+
+(ert-deftest org-tasksync-test-file-that-is-its-own-archive-is-synced ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-archive-location "::* Archive"))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 仕事\n")
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--id-of "inbox.org" "仕事"))
+        (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))))))
+
 (ert-deftest org-tasksync-test-deleted-file-is-archived ()
   (org-tasksync-test--with-sandbox
     (let (id)
@@ -1104,6 +1174,16 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "linux"
         (org-tasksync-test--sync)
         (should (string-match-p "^\\* TODO 秘密" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-unreadable-key-file-stops-sync ()
+  "A configured key file that cannot be read never leads to plaintext lines."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-encryption-key-file
+           (expand-file-name "missing-key" org-tasksync-test--base)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
+        (should-error (org-tasksync-sync-local) :type 'user-error)
+        (should-not (org-tasksync-test--own-log-files))))))
 
 (ert-deftest org-tasksync-test-partial-line-after-crash ()
   (org-tasksync-test--with-sandbox
@@ -1224,6 +1304,39 @@ edited here meanwhile is not taken back."
             (should (org-tasksync-test--git-wait))
             (org-tasksync-test--sync)
             (should (string-match-p "^\\* TODO 二つ目" (org-tasksync-test--read-org "inbox.org")))))))))
+
+(ert-deftest org-tasksync-test-git-failure-stays-in-status ()
+  "The local sync that follows a failed git run does not clear its error."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-transport 'git)
+          (org-tasksync-git-program "false")
+          (org-tasksync-save-buffers nil))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (org-tasksync-sync)
+        (with-timeout (30 (error "git timed out"))
+          (while (process-live-p org-tasksync--git-process) (accept-process-output nil 0.05)))
+        (accept-process-output nil 0.1)
+        (should org-tasksync--last-error)))))
+
+(ert-deftest org-tasksync-test-capture-draft-is-not-saved ()
+  "Saving before a sync leaves the file of an unfinished capture alone."
+  (org-tasksync-test--with-sandbox
+    (require 'org-capture)
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+      (org-tasksync-test--sync)
+      (let* ((base (find-file-noselect (org-tasksync-test--file "inbox.org")))
+             (capture (make-indirect-buffer base "CAPTURE-inbox.org" t)))
+        (unwind-protect
+            (progn
+              (with-current-buffer capture
+                (org-capture-mode 1)
+                (goto-char (point-max))
+                (insert "* TODO 書きかけ\n"))
+              (org-tasksync--save-synced-buffers)
+              (should (buffer-modified-p base)))
+          (kill-buffer capture))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
