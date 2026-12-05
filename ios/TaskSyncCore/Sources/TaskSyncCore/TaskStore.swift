@@ -85,11 +85,13 @@ public final class TaskStore {
         }
     }
 
-    /// Encrypt the plaintext own lines not sent yet, so that lines recorded
-    /// before encryption was turned on do not go out in plaintext.  Lines are
-    /// never decrypted or encrypted again, nor are lines in a PUT without a reply:
-    /// the PUT can have succeeded, and `push` then needs the new content to start
-    /// with the remote bytes.  Sent lines stay: logs are append-only (§1).
+    /// Encrypt the own lines not sent yet with the current key, so that lines
+    /// recorded before encryption was turned on, or with a wrong key, go out
+    /// readable by the other devices.  Lines are never decrypted, so a key that
+    /// becomes invalid does not make them plaintext.  Lines in a PUT without a
+    /// reply stay: the PUT can have succeeded, and `push` then needs the new
+    /// content to start with the remote bytes.  Sent lines stay: logs are
+    /// append-only (§1).
     private func reencodeUnsent() {
         guard let cipher else { return }
         var sentPerFile = data.pushed.mapValues(\.lines).merging(data.inFlight ?? [:], uniquingKeysWith: max)
@@ -97,7 +99,6 @@ public final class TaskStore {
         for i in data.own.indices {
             let file = data.own[i].file
             if let n = sentPerFile[file], n > 0 { sentPerFile[file] = n - 1; continue }
-            guard !data.own[i].line.hasPrefix(LineCodec.encryptedPrefix) else { continue }
             if let line = try? LineCodec.encode(data.own[i].op, cipher: cipher), line != data.own[i].line {
                 data.own[i].line = line
                 changed = true
@@ -254,6 +255,15 @@ public final class TaskStore {
                 isSyncing = false
                 try await sync(using: next)
             }
+        } catch {
+            // A sync asked for meanwhile, such as on returning to the foreground
+            // after this one was cancelled, would otherwise be lost. It runs in a
+            // new task, which the cancellation of this one does not reach, and
+            // its outcome is the newer one, so it is what the caller gets.
+            guard syncRequested, let next = requestedTransport else { throw error }
+            requestedTransport = nil
+            isSyncing = false
+            try await Task { try await self.sync(using: next) }.value
         }
     }
 

@@ -195,22 +195,40 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(phone.state.nodes["m"])
     }
 
-    /// Encrypted lines not sent yet keep their bytes: a key that becomes invalid
-    /// does not turn them into plaintext, and setting the key again does not
-    /// encrypt them with a new nonce, which a retry of a lost reply would reject.
-    func testUnsentEncryptedLinesKeepTheirBytes() throws {
-        struct Reversing: LineCipher {
-            func seal(_ plaintext: Data) throws -> Data { Data(UUID().uuidString.utf8) + Data(plaintext.reversed()) }
-            func open(_ sealed: Data) throws -> Data { Data(sealed.dropFirst(36).reversed()) }
-        }
+    /// Unsent encrypted lines keep their bytes when the key becomes invalid: they
+    /// are never turned into plaintext.
+    func testUnsentEncryptedLinesAreNotDecrypted() throws {
         let phone = TaskStore(directory: nil, device: "iphone")
-        phone.cipher = Reversing()
+        phone.cipher = KeyedCipher(key: 1)
         try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
         let line = phone.ownLines.first!
         phone.cipher = nil
         XCTAssertEqual(phone.ownLines.first, line)
-        phone.cipher = Reversing()
-        XCTAssertEqual(phone.ownLines.first, line)
+    }
+
+    /// Unsent lines encrypted with a wrong key are encrypted again with the
+    /// corrected key, so that other devices can read them.
+    func testUnsentLinesFollowACorrectedKey() throws {
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        phone.cipher = KeyedCipher(key: 2)
+        let line = phone.ownLines.first!
+        XCTAssertEqual(LineCodec.decode(Substring(line), writer: phone.writer, cipher: KeyedCipher(key: 2)),
+                       .op(phone.pendingOps[0]))
+    }
+
+    /// An encrypted line in a PUT whose reply was lost keeps its bytes when the
+    /// key changes, so the retry matches what GitHub holds.
+    func testEncryptedLineInAPutWithoutReplyKeepsItsBytes() async throws {
+        let remote = LosingReply()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        do { try await phone.sync(using: remote) } catch {}
+        phone.cipher = KeyedCipher(key: 2)
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.pendingOps.count, 0)
     }
 
     /// A plaintext line in a PUT whose reply was lost stays plaintext when
@@ -219,17 +237,6 @@ final class StoreTests: XCTestCase {
         struct Reversing: LineCipher {
             func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
             func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
-        }
-        actor LosingReply: LogTransport {
-            let inner = MemoryTransport()
-            var lose = true
-            func list() async throws -> [RemoteFile] { try await inner.list() }
-            func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
-            func put(name: String, content: Data, sha: String?) async throws -> String {
-                let sha = try await inner.put(name: name, content: content, sha: sha)
-                if lose { lose = false; throw URLError(.networkConnectionLost) }
-                return sha
-            }
         }
         let remote = LosingReply()
         let phone = TaskStore(directory: nil, device: "iphone")
@@ -297,6 +304,36 @@ final class StoreTests: XCTestCase {
         try await phone.sync(using: remote)  // what AppModel.scheduleSync ends up calling
         try await first.value
         XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
+    /// A sync asked for while one runs is not lost when the running one fails,
+    /// as when the app goes to the background, SwiftUI cancels the task that
+    /// syncs, and the app comes back before that sync has ended.
+    func testSyncRequestedDuringACancelledSyncStillRuns() async throws {
+        /// Fails when its task is cancelled, as URLSession does.
+        struct CancellableTransport: LogTransport {
+            let inner = MemoryTransport()
+            func list() async throws -> [RemoteFile] {
+                try Task.checkCancellation()
+                return try await inner.list()
+            }
+            func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+            func put(name: String, content: Data, sha: String?) async throws -> String {
+                try Task.checkCancellation()
+                return try await inner.put(name: name, content: content, sha: sha)
+            }
+        }
+        let remote = CancellableTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        let running = Task { try await phone.sync(using: SlowListTransport()) }
+        try await Task.sleep(nanoseconds: 100_000_000)  // inside list()
+        running.cancel()
+        try await phone.sync(using: remote)  // returns at once: a sync is running
+        try await running.value
+        XCTAssertEqual(phone.pendingOps.count, 0)
+        let sent = try await remote.inner.list()
+        XCTAssertEqual(sent.count, 1)
     }
 
     /// Unknown kinds and versions are reported apart from undecryptable lines.

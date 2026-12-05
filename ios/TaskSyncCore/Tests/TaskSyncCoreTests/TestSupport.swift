@@ -69,3 +69,26 @@ struct DirectoryTransport: LogTransport {
         return sha(content)
     }
 }
+
+/// A cipher that only opens what it sealed with the same key.
+struct KeyedCipher: LineCipher {
+    var key: UInt8
+    func seal(_ plaintext: Data) throws -> Data { Data([key]) + Data(plaintext.map { $0 ^ key }) }
+    func open(_ sealed: Data) throws -> Data {
+        guard sealed.first == key else { throw CipherError.authenticationFailed }
+        return Data(sealed.dropFirst().map { $0 ^ key })
+    }
+}
+
+/// MemoryTransport whose first put() stores the file but loses the reply.
+actor LosingReply: LogTransport {
+    let inner = MemoryTransport()
+    var lose = true
+    func list() async throws -> [RemoteFile] { try await inner.list() }
+    func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+    func put(name: String, content: Data, sha: String?) async throws -> String {
+        let sha = try await inner.put(name: name, content: content, sha: sha)
+        if lose { lose = false; throw URLError(.networkConnectionLost) }
+        return sha
+    }
+}
