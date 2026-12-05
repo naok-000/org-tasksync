@@ -11,8 +11,8 @@ public final class TaskStore {
         var op: Op
         var line: String
         var file: String
-        /// Included in a PUT at least once. GitHub may hold the line then, even
-        /// when `pushed` no longer says so, so its bytes never change.
+        /// Included in a PUT that GitHub may have stored. GitHub may hold the
+        /// line then, even when `pushed` no longer says so, so its bytes never change.
         var everPut: Bool?
     }
 
@@ -319,21 +319,30 @@ public final class TaskStore {
             // Lines recorded after a destination change must not go to the old one
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
-            for i in data.own.indices where data.own[i].file == name { data.own[i].everPut = true }
+            let fresh = data.own.indices.filter { data.own[$0].file == name && data.own[$0].everPut != true }
+            for i in fresh { data.own[i].everPut = true }
             save()
             let sha: String
             do {
-                sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
-            } catch TransportError.conflict {
-                // Only this install writes the file, so the remote copy should be an earlier
-                // version of ours (e.g. a reply that never arrived). Replace it only then:
-                // lines we do not have mean that another install uses our writer id.
-                guard let current = try await transport.list().first(where: { $0.name == name }) else {
-                    throw TransportError.conflict
+                do {
+                    sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
+                } catch TransportError.conflict {
+                    // Only this install writes the file, so the remote copy should be an earlier
+                    // version of ours (e.g. a reply that never arrived). Replace it only then:
+                    // lines we do not have mean that another install uses our writer id.
+                    guard let current = try await transport.list().first(where: { $0.name == name }) else {
+                        throw TransportError.conflict
+                    }
+                    let remote = try await transport.fetch(current)
+                    guard content.starts(with: remote) else { throw TransportError.writerInUse }
+                    sha = try await transport.put(name: name, content: content, sha: current.sha)
                 }
-                let remote = try await transport.fetch(current)
-                guard content.starts(with: remote) else { throw TransportError.writerInUse }
-                sha = try await transport.put(name: name, content: content, sha: current.sha)
+            } catch TransportError.http(let status, let message) {
+                // GitHub answered every PUT of this file here with an error, at most a
+                // conflict before this one, so none of them stored the lines
+                for i in fresh { data.own[i].everPut = nil }
+                save()
+                throw TransportError.http(status, message)
             }
             try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)

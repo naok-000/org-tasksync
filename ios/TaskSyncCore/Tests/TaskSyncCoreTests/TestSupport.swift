@@ -100,3 +100,15 @@ actor LosingReply: LogTransport {
         return sha
     }
 }
+
+/// MemoryTransport whose first put() is refused, as with a read-only token.
+actor RejectingPut: LogTransport {
+    let inner = MemoryTransport()
+    var reject = true
+    func list() async throws -> [RemoteFile] { try await inner.list() }
+    func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+    func put(name: String, content: Data, sha: String?) async throws -> String {
+        if reject { reject = false; throw TransportError.http(403, "read-only") }
+        return try await inner.put(name: name, content: content, sha: sha)
+    }
+}
