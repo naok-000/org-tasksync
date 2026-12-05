@@ -241,7 +241,8 @@ VanishedOps(M, C, D, ent) ==
 
 \* `org-tasksync--record-in-cache', and `--record-hidden' when `shown' has
 \* arch TRUE for a heading not in the org files.  `shown' is the heading as
-\* read back; p and f are the merged place, or the place read for `waiting'.
+\* read back; p and f are the merged place, or the place read for `waiting'
+\* and for `deferred' with an entry.
 Record(st, h, p, f, shown, written) == [st EXCEPT !.cache[h] = Cached(p, f, shown, written)]
 
 \* `org-tasksync--update-present', with `--move-into-place' and
@@ -265,7 +266,9 @@ UpdatePresent(c, st, h) ==
         backFits == en.parent = Nil
                     \/ (en.parent \notin sub /\ O[en.parent].in /\ O[en.parent].file = here)
     IN
-    IF en.file \in c.D \/ ef \in c.D THEN st
+    \* The `deferred' outcome with the entry: read, and its edits recorded,
+    \* so cached as read, at the place read.
+    IF en.file \in c.D \/ ef \in c.D THEN Record(st, h, en.parent, en.file, en, nv)
     ELSE IF here = "none" THEN st
     ELSE IF inPlace \/ fits THEN
         \* In place: write the fields, read back, record at the merged place.
