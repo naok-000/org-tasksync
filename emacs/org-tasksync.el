@@ -1184,10 +1184,6 @@ the 10 of [#10], as that number; numeric priorities stay below ?A."
         ((< priority ?A) (number-to-string priority))
         (t (char-to-string priority))))
 
-(defun org-tasksync--priority-value-re ()
-  "Regexp of the values org takes in a priority cookie such as [#A]."
-  (if (boundp 'org-priority-value-regexp) org-priority-value-regexp "."))
-
 (defun org-tasksync--read-entry (relfile)
   "Read the heading at point."
   (let* ((comp (org-heading-components))
@@ -2081,20 +2077,22 @@ IDs too.  Return the number of headings that got a new ID."
       (dolist (b (org-tasksync--run-buffers run))
         (when (buffer-modified-p (car b)) (org-tasksync--touch run (car b)))))))
 
-(defun org-tasksync--drop-unknown-keyword (run entry node)
+(defun org-tasksync--drop-unknown-keyword (entry node buf)
   "ENTRY, or a copy of it with the TODO keyword written into the file
-taken out of its title, when org does not know that keyword in the
-buffer of ENTRY and so read it as the start of the title.  A priority
-cookie after the keyword then goes to the priority field too.  Keywords set
-with #+TODO differ from file to file.  The keyword written is the merged
-one the cache records, or else the one of NODE.  ENTRY itself is left as
-`org-tasksync--parse-buffer' keeps it."
+taken out of its title, when org does not know that keyword in BUF, the
+buffer ENTRY was read from, and so read it as the start of the title.
+Keywords set with #+TODO differ from file to file, and an archive file
+usually has none.  The values written are the merged ones the cache
+records, or else those of NODE.  The priority cookie written after the
+keyword, which org then reads as part of the title too, goes back to
+the priority field.  ENTRY itself is left as `org-tasksync--parse-buffer'
+keeps it."
   (let* ((merged (let ((cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
                    (and cached (org-tasksync-cached-merged cached))))
-         (todo (if merged
-                   (cdr (assoc "todo" merged))
-                 (and node (org-tasksync-node-get node "todo"))))
-         (buf (car (rassoc (org-tasksync-entry-file entry) (org-tasksync--run-buffers run))))
+         (written (lambda (f) (if merged (cdr (assoc f merged))
+                                (and node (org-tasksync-node-get node f)))))
+         (todo (funcall written "todo"))
+         (prio (funcall written "priority"))
          (title (org-tasksync-entry-get entry "title")))
     (if (not (and todo buf (not (org-tasksync-entry-get entry "todo"))
                   (not (member todo (buffer-local-value 'org-todo-keywords-1 buf)))
@@ -2102,15 +2100,10 @@ one the cache records, or else the one of NODE.  ENTRY itself is left as
         entry
       (let ((values (copy-hash-table (org-tasksync-entry-values entry)))
             (title (substring title (1+ (length todo)))))
-        ;; Org reads a priority cookie only right after a keyword it knows
-        (when (and (not (org-tasksync-entry-get entry "priority"))
-                   (let ((case-fold-search nil))
-                     (string-match (concat "\\`\\[#\\(" (org-tasksync--priority-value-re)
-                                           "\\)\\]\\(?: +\\|\\'\\)")
-                                   title)))
-          (puthash "priority" (org-tasksync--priority-string
-                               (org-priority-to-value (match-string 1 title)))
-                   values)
+        (when (and prio (not (org-tasksync-entry-get entry "priority"))
+                   (string-match (concat "\\`" (regexp-quote (format "[#%s]" prio)) "\\(?: +\\|\\'\\)")
+                                 title))
+          (puthash "priority" prio values)
           (setq title (substring title (match-end 0))))
         (puthash "title" title values)
         (puthash "todo" todo values)
@@ -2142,7 +2135,8 @@ with a TODO keyword org does not know in its buffer is corrected
       (let ((id (org-tasksync-entry-id e)))
         (unless (gethash id (org-tasksync--run-entries run))
           (setq e (org-tasksync--drop-unknown-keyword
-                   run e (org-tasksync--node (org-tasksync--run-state run) id)))
+                   e (org-tasksync--node (org-tasksync--run-state run) id)
+                   (car (rassoc (org-tasksync-entry-file e) (org-tasksync--run-buffers run)))))
           (puthash id e (org-tasksync--run-entries run))
           (push e (org-tasksync--run-entry-list run)))))
     (setf (org-tasksync--run-entry-list run) (nreverse (org-tasksync--run-entry-list run)))
@@ -2328,7 +2322,10 @@ The ARCHIVE_* properties the archive adds are not edits."
     (with-current-buffer buf
       (org-with-wide-buffer
        (org-tasksync--goto-id id)
-       (let* ((entry (org-tasksync--read-entry (org-tasksync--relative buffer-file-name)))
+       (let* ((entry (org-tasksync--drop-unknown-keyword
+                      (org-tasksync--read-entry (org-tasksync--relative buffer-file-name))
+                      (org-tasksync--node (org-tasksync--run-state run) id)
+                      (current-buffer)))
               (values (org-tasksync-entry-values entry)))
          (puthash "properties"
                   (cl-remove-if (lambda (p) (string-prefix-p "ARCHIVE_" (car p)))
@@ -2417,16 +2414,17 @@ updated."
 
 (defun org-tasksync--conflicts-seen (id entry)
   "Op keys of the conflicts of ID that need no new CONFLICT drawer.
-ENTRY is the heading as read now, or nil.  While the org files may not be
-saved since a sync wrote drawers (`org-tasksync--maybe-unsaved-p'), only
-the conflicts seen before that sync count, and the drawers ENTRY shows."
+ENTRY is the heading as read now, or nil; the drawers it shows count.
+While the org files may not be saved since a sync wrote drawers
+\(`org-tasksync--maybe-unsaved-p'), of the cache only the conflicts seen
+before that sync count.  A drawer saved after all comes back with its
+heading, as from an archive file, and then counts as shown."
   (let ((cached (gethash id (org-tasksync--cache))))
-    (cond ((null cached) nil)
-          ((org-tasksync--maybe-unsaved-p cached)
-           (cl-union (org-tasksync-cached-prior-conflicts-seen cached)
-                     (and entry (org-tasksync-entry-conflict-drawers entry))
-                     :test #'equal))
-          (t (org-tasksync-cached-conflicts-seen cached)))))
+    (cl-union (and cached (if (org-tasksync--maybe-unsaved-p cached)
+                              (org-tasksync-cached-prior-conflicts-seen cached)
+                            (org-tasksync-cached-conflicts-seen cached)))
+              (and entry (org-tasksync-entry-conflict-drawers entry))
+              :test #'equal)))
 
 (defun org-tasksync--cache-current-p (id node entry)
   "Non-nil if the cache records NODE as written for ID, and ENTRY as read back."
@@ -3043,14 +3041,16 @@ git finishes."
 
 (defun org-tasksync--synced-buffer-p ()
   "Non-nil if a sync reads the file of the current buffer.
-That is a file of `org-tasksync-files', a new file in the org directory,
-or a file the loaded cache has headings in.  The cache is not loaded
-here: before the first sync, the files the logs name are not known."
+That is a file of `org-tasksync-files', `org-tasksync-inbox-file', a new
+file in the org directory, or a file the loaded cache has headings in.
+The cache is not loaded here: before the first sync, the files the logs
+name are not known."
   (and buffer-file-name
        (derived-mode-p 'org-mode)
        org-tasksync-directory
        (let ((file (expand-file-name buffer-file-name)))
          (or (member file (org-tasksync--configured-files))
+             (equal file (org-tasksync--absolute org-tasksync-inbox-file))
              (org-tasksync--new-file-in-org-dir-p file)
              (and org-tasksync--cache-data
                   (member (org-tasksync--relative file) (org-tasksync--known-files)))))))
