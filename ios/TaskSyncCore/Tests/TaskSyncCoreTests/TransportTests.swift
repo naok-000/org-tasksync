@@ -28,9 +28,27 @@ final class TransportTests: XCTestCase {
     }
 
     func testMissingLogDirectoryIsEmpty() async throws {
-        StubProtocol.statuses = ["/repos/o/r/contents/log": 404, "/repos/o/r": 200]
+        StubProtocol.statuses = ["/repos/o/r/contents/log": 404, "/repos/o/r": 200,
+                                 "/repos/o/r/branches/main": 200]
         let files = try await transport().list()
         XCTAssertTrue(files.isEmpty)
+    }
+
+    func testEmptyRepositoryIsEmpty() async throws {
+        StubProtocol.statuses = ["/repos/o/r/contents/log": 404, "/repos/o/r": 200,
+                                 "/repos/o/r/branches/main": 404, "/repos/o/r/commits": 409]
+        let files = try await transport().list()
+        XCTAssertTrue(files.isEmpty)
+    }
+
+    func testMissingBranchIsAnError() async throws {
+        StubProtocol.statuses = ["/repos/o/r/contents/log": 404, "/repos/o/r": 200,
+                                 "/repos/o/r/branches/main": 404, "/repos/o/r/commits": 200]
+        do {
+            _ = try await transport().list()
+            XCTFail("list() succeeded")
+        } catch TransportError.http(404, _) {
+        }
     }
 
     /// A token without access to a private repository gets 404, not 403.

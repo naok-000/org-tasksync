@@ -77,4 +77,19 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(child.file, "b.org")
         XCTAssertEqual(phone.state.children(of: "Q").map(\.id), ["P"])
     }
+
+    /// org shifts the active timestamps with a repeater in the body too, and
+    /// leaves inactive ones; checked with org-todo in Emacs.
+    func testCompletingShiftsRepeatingTimestampsInBody() {
+        let state = Reducer.reduce([Op(op: .create, id: "t", parent: nil, file: "inbox.org",
+                                       fields: ["title": .string("x"), "todo": .string("TODO"),
+                                                "body": .string("memo <2026-12-05 Sat +1w> and [2026-12-01 Tue +1d] text")],
+                                       ts: "2026-12-01T00:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)])
+        let node = state.nodes["t"]!
+        XCTAssertTrue(node.isRepeating)
+        let drafts = TaskActions.complete(node, keywords: state.keywords,
+                                          now: LocalDateTime(string: "2026-12-05 09:00")!)
+        XCTAssertEqual(drafts, [.set("t", "body", .string("memo <2026-12-12 Sat +1w> and [2026-12-01 Tue +1d] text"),
+                                     base: node.bodyKey)])
+    }
 }

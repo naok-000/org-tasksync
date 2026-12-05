@@ -215,6 +215,23 @@ public struct OrgTimestamp: Hashable, Sendable {
         return parts.joined(separator: " ")
     }
 
+    /// Org form, such as "<2026-12-05 Sat 10:00 +1w>".
+    public var orgString: String {
+        let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        let rest = string.dropFirst(date.string.count)
+        return "<\(date.string) \(names[date.weekday])\(rest)>"
+    }
+
+    /// Active timestamps with a repeater in `text`, such as in a body.
+    static func repeatingActive(in text: String) -> [(range: Range<String.Index>, ts: OrgTimestamp)] {
+        guard let re = try? NSRegularExpression(pattern: "<[0-9]{4}-[0-9]{2}-[0-9]{2}[^>\\n]*>") else { return [] }
+        return re.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { m in
+            guard let range = Range(m.range, in: text),
+                  let ts = OrgTimestamp(String(text[range])), ts.repeater != nil else { return nil }
+            return (range, ts)
+        }
+    }
+
     public static func normalize(_ s: String?) -> String? {
         s.flatMap { OrgTimestamp($0) }?.string
     }
@@ -254,11 +271,13 @@ public struct OrgTimestamp: Hashable, Sendable {
         case .catchUp:
             guard r.value > 0 else { return self }
             var t = self
-            var count = 0
+            var count = 0  // a guard against a far past date with a small repeater
+            // org compares the time for hourly repeaters, and only the date otherwise
+            let ahead = { (t: OrgTimestamp) in r.unit == .hour ? now < t.start : now.date < t.date }
             repeat {
                 t = t.shifted(by: r.value, unit: r.unit)
                 count += 1
-            } while !(now < t.start) && count < 100_000
+            } while !ahead(t) && count < 100_000
             return t
         case .restart:
             var t = self

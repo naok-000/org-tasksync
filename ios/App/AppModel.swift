@@ -118,8 +118,12 @@ final class AppModel {
     }
 
     func complete(_ node: TaskNode) {
-        perform(TaskActions.complete(node, keywords: keywords, now: LocalDateTime(Date())))
+        let drafts = TaskActions.complete(node, keywords: keywords, now: LocalDateTime(Date()))
+        if drafts.isEmpty { phase = .error(Self.noCommonKeyword); return }
+        perform(drafts)
     }
+
+    static let noCommonKeyword = "Emacs ごとの TODO キーワードに共通のものがないため、記録できません。各 Emacs の org-todo-keywords をそろえてください"
 
     func postpone(_ node: TaskNode) { perform(TaskActions.postpone(node, days: 1)) }
     func cancel(_ node: TaskNode) { perform(TaskActions.cancel(node, keywords: keywords)) }
@@ -142,7 +146,8 @@ final class AppModel {
 
     func create(title: String, body: String, scheduled: OrgTimestamp?, deadline: OrgTimestamp?,
                 tags: [String], parentID: String?) {
-        perform([TaskActions.create(title: title, body: body, todo: keywords.todoKeyword,
+        guard let todo = keywords.todoKeyword else { phase = .error(Self.noCommonKeyword); return }
+        perform([TaskActions.create(title: title, body: body, todo: todo,
                                     scheduled: scheduled?.string, deadline: deadline?.string,
                                     tags: tags, parent: node(parentID), in: state)])
     }

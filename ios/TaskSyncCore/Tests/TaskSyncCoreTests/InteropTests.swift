@@ -40,7 +40,7 @@ final class InteropTests: XCTestCase {
         try store.record(TaskActions.complete(try node(store, "ゴミ出し"), keywords: keywords, now: now))
         let chores = try node(store, "家事")
         try store.record([TaskActions.create(title: "電球を替える", body: "* 見出しに見える行\n普通の行",
-                                             todo: keywords.todoKeyword, tags: ["買い物"],
+                                             todo: keywords.todoKeyword!, tags: ["買い物"],
                                              parent: chores, in: store.state)])
         try store.record(TaskActions.move(chores, under: try node(store, "仕事"), in: store.state))
         try store.record(TaskActions.archive(try node(store, "古いタスク")))

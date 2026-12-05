@@ -83,9 +83,17 @@ public enum TaskActions {
             if let s = node.scheduledTimestamp, s.repeater == nil {
                 drafts.append(.set(node.id, "scheduled", .null))
             }
+            var body = node.body
+            for (range, ts) in OrgTimestamp.repeatingActive(in: body).reversed() {
+                body.replaceSubrange(range, with: ts.repeated(now: now).orgString)
+            }
+            if body != node.body {
+                drafts.append(.set(node.id, "body", .string(body), base: node.bodyKey))
+            }
             return drafts
         }
-        return [.set(node.id, "todo", .string(keywords.doneKeyword))]
+        guard let kw = keywords.doneKeyword else { return [] }
+        return [.set(node.id, "todo", .string(kw))]
     }
 
     public static func cancel(_ node: TaskNode, keywords: Keywords) -> [OpDraft] {

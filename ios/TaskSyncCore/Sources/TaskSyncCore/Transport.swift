@@ -76,11 +76,11 @@ public struct GitHubTransport: LogTransport {
         return c.url!
     }
 
-    func repositoryURL() -> URL {
+    func repositoryURL(_ path: String = "") -> URL {
         var c = URLComponents()
         c.scheme = "https"
         c.host = "api.github.com"
-        c.path = "/repos/\(owner)/\(repo)"
+        c.path = "/repos/\(owner)/\(repo)" + (path.isEmpty ? "" : "/" + path)
         return c.url!
     }
 
@@ -108,10 +108,18 @@ public struct GitHubTransport: LogTransport {
     public func list() async throws -> [RemoteFile] {
         let (data, status) = try await send(request(url(directory, query: [URLQueryItem(name: "ref", value: branch)])))
         if status == 404 {
-            // GitHub also answers 404 for a private repository the token cannot read
-            let (_, repoStatus) = try await send(request(repositoryURL()))
-            guard repoStatus == 200 else { throw TransportError.http(404, Self.message(data)) }
-            return []  // no log directory (or empty repository) yet
+            // GitHub also answers 404 for a private repository the token cannot
+            // read, and for a branch that does not exist
+            guard try await send(request(repositoryURL())).1 == 200 else {
+                throw TransportError.http(404, Self.message(data))
+            }
+            let branchStatus = try await send(request(repositoryURL("branches/\(branch)"))).1
+            if branchStatus == 200 { return [] }  // no log directory yet
+            // An empty repository has no branch yet; its first PUT creates it
+            guard try await send(request(repositoryURL("commits"))).1 == 409 else {
+                throw TransportError.http(404, "branch \(branch) not found")
+            }
+            return []
         }
         guard status == 200 else { throw TransportError.http(status, Self.message(data)) }
         struct Item: Decodable { var name: String; var sha: String; var type: String }

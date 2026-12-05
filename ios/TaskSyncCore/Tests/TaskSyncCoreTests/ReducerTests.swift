@@ -69,4 +69,20 @@ final class ReducerTests: XCTestCase {
         XCTAssertEqual(kw.all, ["TODO", "NEXT", "WAIT", "DONE", "CANCELLED"])
         XCTAssertEqual(Reducer.reduce([Op]()).keywords, .default)
     }
+
+    /// With no done keyword every Emacs knows, completing writes nothing.
+    func testNoCommonDoneKeyword() {
+        let configs = [("mac@aaaaaa", "FINISHED"), ("linux@cccccc", "CLOSED")].map { writer, done in
+            Op(op: .set, id: TaskState.configPrefix + writer, field: "keywords",
+               value: .object(["active": .strings(["TODO"]), "done": .strings([done])]),
+               ts: "2026-11-01T00:00:00.000Z", dev: writer, seq: 1)
+        }
+        let task = Op(op: .create, id: "t", parent: nil, file: "inbox.org",
+                      fields: ["title": .string("x"), "todo": .string("TODO")],
+                      ts: "2026-11-01T00:00:01.000Z", dev: "iphone@bbbbbb", seq: 1)
+        let state = Reducer.reduce(configs + [task])
+        XCTAssertNil(state.keywords.doneKeyword)
+        XCTAssertEqual(TaskActions.complete(state.nodes["t"]!, keywords: state.keywords,
+                                            now: LocalDateTime(string: "2026-11-02 09:00")!), [])
+    }
 }

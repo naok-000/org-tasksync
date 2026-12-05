@@ -42,8 +42,11 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
 
     public var scheduledTimestamp: OrgTimestamp? { scheduled.flatMap { OrgTimestamp($0) } }
     public var deadlineTimestamp: OrgTimestamp? { deadline.flatMap { OrgTimestamp($0) } }
+    /// org repeats an entry when its planning dates or the active timestamps in
+    /// its body have a repeater.
     public var isRepeating: Bool {
         scheduledTimestamp?.repeater != nil || deadlineTimestamp?.repeater != nil
+            || !OrgTimestamp.repeatingActive(in: body).isEmpty
     }
 
     /// Conflicts no device has dealt with yet (§5.3).
@@ -124,13 +127,16 @@ public struct Keywords: Hashable, Sendable {
     public func isDone(_ kw: String?) -> Bool { kw.map { doneSet.contains($0) } ?? false }
     public func isActive(_ kw: String?) -> Bool { kw.map { !doneSet.contains($0) } ?? false }
 
-    public var doneKeyword: String { done.first ?? "DONE" }
+    /// nil when the Emacs configurations share no done keyword: any keyword
+    /// written then would be read as part of the title by some Emacs.
+    public var doneKeyword: String? { done.first }
     /// The done keyword that means cancelled, if Emacs has one: writing a plain done
     /// keyword instead would make cancelling look like completing.
     public var cancelKeyword: String? {
         done.first { $0 == "CANCELLED" || $0 == "CANCELED" }
     }
-    public var todoKeyword: String { active.first ?? "TODO" }
+    /// nil when the Emacs configurations share no not-done keyword.
+    public var todoKeyword: String? { active.first }
 }
 
 /// The result of merging all logs.
