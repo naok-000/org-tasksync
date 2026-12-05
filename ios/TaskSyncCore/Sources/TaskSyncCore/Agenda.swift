@@ -59,7 +59,7 @@ public struct AgendaSection: Identifiable, Hashable, Sendable {
         case .overdue: return "期限切れ"
         case .today: return "今日"
         case .dueSoon: return "期限が近い"
-        case .upcoming: return "明日以降（7日以内）"
+        case .upcoming: return "明日以降（\(Agenda.upcomingDays)日以内）"
         case .later: return "それ以降"
         case .undated: return "日付なし"
         }
@@ -69,19 +69,17 @@ public struct AgendaSection: Identifiable, Hashable, Sendable {
 public enum Agenda {
     /// org-deadline-warning-days: deadlines show up this many days ahead.
     public static let deadlineWarningDays = 14
+    /// Days after today shown as upcoming; later ones are in "それ以降".
+    public static let upcomingDays = 7
 
     /// Days ahead a deadline shows up: its own warning ("-3d") or the default.
     static func warningDays(_ ts: OrgTimestamp) -> Int {
         guard var w = ts.warning?.dropFirst() else { return deadlineWarningDays }
         if w.first == "-" { w = w.dropFirst() }
         guard let unit = w.last, let n = Int(w.dropLast()) else { return deadlineWarningDays }
-        switch unit {
-        case "h": return 0
-        case "w": return n * 7
-        case "m": return n * 30
-        case "y": return n * 365
-        default: return n
-        }
+        // The day lengths `org-get-wdays' uses, rounded down like it
+        let days: [Character: Double] = ["h": 0.041667, "d": 1, "w": 7, "m": 30.4, "y": 365.25]
+        return Int((Double(n) * (days[unit] ?? 1)).rounded(.down))
     }
 
     static func priorityRank(_ p: String?) -> Int {
@@ -118,7 +116,7 @@ public enum Agenda {
             if let offset = item.offset {
                 if item.isOverdue { kind = .overdue }
                 else if offset <= 0 { kind = .today }      // includes past scheduled dates, like org-agenda
-                else if offset <= 7 { kind = .upcoming }
+                else if offset <= Agenda.upcomingDays { kind = .upcoming }
                 else { kind = .later }
             } else {
                 kind = .undated
@@ -153,7 +151,8 @@ public enum Agenda {
         }
     }
 
-    /// Date ascending; on the same date deadlines first, then priority, then title.
+    /// Date ascending; on the same date deadlines first, then priority, then time
+    /// of day, then title.
     static func ordered(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
         let da = a.timestamp.map { $0.date.days * 1440 + ($0.time?.minutes ?? -1) } ?? Int.max
         let db = b.timestamp.map { $0.date.days * 1440 + ($0.time?.minutes ?? -1) } ?? Int.max

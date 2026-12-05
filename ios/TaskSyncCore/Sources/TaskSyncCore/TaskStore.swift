@@ -117,7 +117,7 @@ public final class TaskStore {
             s.unsupported += log.parsed.unsupported
             s.invalid += log.parsed.invalid
         }
-        s.invalid += state.conflictingOps
+        s.invalid += state.duplicateKeyOps
         return s
     }
 
@@ -180,6 +180,7 @@ public final class TaskStore {
 
     /// Add operations as if they had been received from another device (previews, demos, tests).
     public func addRemote(_ ops: [Op], name: String) {
+        // An empty sha never matches the listing, so a sync fetches the file again
         var log = data.remote[name] ?? RemoteLog(sha: "", parsed: LineCodec.Parsed())
         log.parsed.ops += ops
         data.remote[name] = log
@@ -208,6 +209,8 @@ public final class TaskStore {
                 try await push(transport, generation: gen)
                 data.lastSync = Date()
                 save()
+            // Edits made during a round go out in the next one; the bound stops a
+            // push that keeps leaving lines behind from looping
             } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
         } catch is DestinationChanged {
             // The next sync talks to the new destination.

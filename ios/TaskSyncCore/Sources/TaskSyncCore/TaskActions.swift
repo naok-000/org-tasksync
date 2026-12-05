@@ -1,6 +1,7 @@
 import Foundation
 
-/// Turns user intentions into log operations.
+/// Builds the operations for each user action: create, complete, cancel,
+/// archive, move and edits.
 public enum TaskActions {
     // MARK: Sanitizing (same rules as the Emacs side)
 

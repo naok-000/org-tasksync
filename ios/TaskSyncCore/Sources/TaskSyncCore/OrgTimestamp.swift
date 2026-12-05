@@ -63,7 +63,8 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
         let parts = string.split(separator: "-")
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
               let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
-              (1...12).contains(m), (1...31).contains(d) else { return nil }
+              (1...12).contains(m), d >= 1, d <= CivilDate(year: y, month: m + 1, day: 0).day
+        else { return nil }
         self.init(year: y, month: m, day: d)
     }
 
@@ -150,11 +151,11 @@ public struct Repeater: Hashable, Sendable {
         if let slash = rest.firstIndex(of: "/") {
             habit = String(rest[slash...])
             rest = rest[..<slash]
-            guard habit!.count >= 3, Int(habit!.dropFirst().dropLast()) != nil,
+            guard habit!.count >= 3, habit!.dropFirst().dropLast().allSatisfy(\.isASCIIDigit),
                   let last = habit!.last, Unit(rawValue: last) != nil else { return nil }
         }
-        guard let u = rest.last, let unit = Unit(rawValue: u),
-              let n = Int(rest.dropLast()), n >= 0 else { return nil }
+        guard let u = rest.last, let unit = Unit(rawValue: u), rest.count > 1,
+              rest.dropLast().allSatisfy(\.isASCIIDigit), let n = Int(rest.dropLast()) else { return nil }
         self.init(kind: kind, value: n, unit: unit, habit: habit)
     }
 
@@ -201,7 +202,8 @@ public struct OrgTimestamp: Hashable, Sendable {
         guard s.first == "-" else { return false }
         s = s.dropFirst()
         if s.first == "-" { s = s.dropFirst() }
-        guard let u = s.last, Repeater.Unit(rawValue: u) != nil, Int(s.dropLast()) != nil else { return false }
+        guard let u = s.last, Repeater.Unit(rawValue: u) != nil, s.count > 1,
+              s.dropLast().allSatisfy(\.isASCIIDigit) else { return false }
         return true
     }
 
@@ -295,4 +297,8 @@ public struct OrgTimestamp: Hashable, Sendable {
             return t.shifted(by: r.value, unit: r.unit)
         }
     }
+}
+
+private extension Character {
+    var isASCIIDigit: Bool { ("0"..."9").contains(self) }
 }

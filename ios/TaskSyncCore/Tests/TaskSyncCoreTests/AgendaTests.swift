@@ -64,4 +64,15 @@ final class AgendaTests: XCTestCase {
         XCTAssertEqual(Set(week[0].items.map(\.id)), ["in3", "in5-warn2", "sched3"])
         XCTAssertEqual(Set(week[1].items.map(\.id)), ["in10", "in10-warn2w"])
     }
+
+    /// Same as `org-get-wdays`: floor(n * 30.4) for months, floor(n * 365.25) for years.
+    func testWarningDaysLikeOrg() {
+        func days(_ w: String) -> Int { Agenda.warningDays(OrgTimestamp("2026-12-05 \(w)")!) }
+        XCTAssertEqual(days("-3d"), 3)
+        XCTAssertEqual(days("-2w"), 14)
+        XCTAssertEqual(days("-5m"), 152)
+        XCTAssertEqual(days("-1y"), 365)
+        XCTAssertEqual(days("-4y"), 1461)
+        XCTAssertEqual(days("-48h"), 2)
+    }
 }

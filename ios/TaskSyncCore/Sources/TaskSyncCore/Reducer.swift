@@ -149,7 +149,7 @@ public struct TaskState: Sendable {
     /// Largest operation timestamp seen.
     public var maxTs: String?
     /// Ops dropped because another op had the same (dev, seq) (§3).
-    public var conflictingOps = 0
+    public var duplicateKeyOps = 0
     /// id -> effective parent (§3.1). Filled by `Reducer.reduce`.
     public private(set) var effectiveParents: [String: String] = [:]
 
@@ -271,7 +271,7 @@ public enum Reducer {
             }
         }
         var state = TaskState()
-        state.conflictingOps = byKey.values.filter { $0 == nil }.count
+        state.duplicateKeyOps = byKey.values.filter { $0 == nil }.count
         for op in byKey.values.compactMap({ $0 }).sorted(by: Op.ordered) {
             apply(op, to: &state)
         }

@@ -9,7 +9,7 @@
 | §3 操作の検証 | `org-tasksync--valid-op-p`、`org-tasksync--valid-value-p`、`org-tasksync-valid-file-p` | `Op.isValid`、`Op.isValidValue`、`Op.isValidFile` | `format.json` の `lines` |
 | §3.1 親とファイル、循環 | `org-tasksync--tree`、`org-tasksync-effective-parent`、`org-tasksync-effective-file` | `TaskState.effectiveParents`、`TaskState.effectiveFile(of:)` | `reduce.json` |
 | §3.2 フィールドの値、整え方 | `org-tasksync--normalize`、`org-tasksync-sanitize-title`、`org-tasksync-sanitize-body` | `TaskNode.json`、`TaskNode.set`、`TaskActions.sanitizeTitle`、`TaskActions.sanitizeBody` | `format.json` の `sanitize_title`、`sanitize_body` |
-| §3.3 端末の設定 | `org-tasksync--keyword-ops`、`org-tasksync--config-refresh-ms` | `TaskState.keywords`、`TaskState.configLifetime` | `reduce.json` |
+| §3.3 端末の設定 | `org-tasksync--keyword-ops`、`org-tasksync--config-refresh-ms` | `TaskState.keywords`、`TaskState.configLifetime` | なし。Emacs は `org-tasksync-test-keywords-config`、iPhone は `testKeywordsAreMergedAndExpire` |
 | §4 タイムスタンプ | `org-tasksync-ts-normalize`、`org-tasksync-ts-to-org` | `OrgTimestamp.swift` | `format.json` の `timestamps` |
 | §5 マージの順序 | `org-tasksync--op<`、`org-tasksync-reduce` | `Op.ordered`、`Reducer.reduce` | `reduce.json` |
 | §5.1 時計 | `org-tasksync--number-ops`、`org-tasksync--last-ts` | `OpTime.next(after:now:)`、`TaskStore.record` | なし |
