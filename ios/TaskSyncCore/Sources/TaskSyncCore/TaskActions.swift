@@ -39,7 +39,8 @@ public enum TaskActions {
         // "#" is allowed inside an org tag; only a leading one ("#健康") is dropped.
         return s.split(whereSeparator: { $0 == " " || $0 == "," || $0 == ":" || $0 == "、" || $0 == "　" })
             .map { String($0.drop(while: { $0 == "#" }).filter { $0.isLetter || $0.isNumber || "_@#%".contains($0) }) }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            // org's archive tag hides the heading from the agenda; archiving has its own action
+            .filter { !$0.isEmpty && $0 != "ARCHIVE" && seen.insert($0).inserted }
     }
 
     // MARK: Operations

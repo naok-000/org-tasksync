@@ -24,6 +24,21 @@ public final class TaskStore {
     struct RemoteLog: Codable {
         var sha: String
         var parsed: LineCodec.Parsed
+
+        init(sha: String, parsed: LineCodec.Parsed) {
+            self.sha = sha
+            self.parsed = parsed
+        }
+
+        // A log stored without the count of decrypted lines is fetched again,
+        // so that `push` does not take it for a log the key cannot open.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            parsed = try c.decode(LineCodec.Parsed.self, forKey: .parsed)
+            let counted = try c.nestedContainer(keyedBy: LineCodec.Parsed.CodingKeys.self, forKey: .parsed)
+                .contains(.decrypted)
+            sha = counted ? try c.decode(String.self, forKey: .sha) : ""
+        }
     }
 
     struct Persisted: Codable {
@@ -75,6 +90,18 @@ public final class TaskStore {
     /// The encoded own lines, as they will be sent.
     var ownLines: [String] { data.own.map(\.line) }
 
+    /// Encryption is on. Without a valid key, lines are then neither encoded
+    /// nor sent, so that none goes out as plaintext.
+    public var encryptionRequired = false {
+        didSet { reencodeUnsent() }
+    }
+
+    /// How to encode own lines: `.some(nil)` as plaintext, nil not at all.
+    private var encoder: LineCipher?? {
+        if let cipher { return .some(cipher) }
+        return encryptionRequired ? nil : .some(nil)
+    }
+
     public var cipher: LineCipher? {
         didSet {
             // Lines we could not read before may be readable with the new key.
@@ -88,14 +115,15 @@ public final class TaskStore {
     /// Encrypt the own lines never included in a PUT with the current key, so
     /// that lines recorded before encryption was turned on, or with a wrong key,
     /// go out readable by the other devices.  Lines are never decrypted, so a
-    /// key that becomes invalid does not make them plaintext.  Lines once in a
+    /// key that becomes invalid does not make them plaintext; without a key,
+    /// only lines left unencoded (empty) are encoded.  Lines once in a
     /// PUT stay: GitHub may hold them, and `push` then needs the new content to
     /// start with the remote bytes (§1: logs are append-only).
     private func reencodeUnsent() {
-        guard let cipher else { return }
+        guard let encoder else { return }
         var changed = false
-        for i in data.own.indices where data.own[i].everPut != true {
-            if let line = try? LineCodec.encode(data.own[i].op, cipher: cipher), line != data.own[i].line {
+        for i in data.own.indices where data.own[i].everPut != true && (encoder != nil || data.own[i].line.isEmpty) {
+            if let line = try? LineCodec.encode(data.own[i].op, cipher: encoder), line != data.own[i].line {
                 data.own[i].line = line
                 changed = true
             }
@@ -176,9 +204,31 @@ public final class TaskStore {
         return true
     }
 
-    /// Forget what is known about the remote side (e.g. after changing the repository).
+    /// Start over at a new destination under a new writer id. The own
+    /// operations confirmed stored at the old destination are dropped, so that
+    /// they do not reach the new one; the others, which GitHub may not hold,
+    /// are kept, renumbered under the new writer.
     public func resetRemote() {
         generation += 1
+        let writer = Writer.make(device: device)
+        var keys: [String: String] = [:]
+        var own: [OwnLine] = []
+        var seen: [String: Int] = [:]
+        for line in data.own {
+            let n = seen[line.file, default: 0]
+            seen[line.file] = n + 1
+            if n < (data.pushed[line.file]?.lines ?? 0) { continue }
+            var op = line.op
+            op.dev = writer
+            op.seq = own.count + 1
+            if let base = op.base, let renumbered = keys[base] { op.base = renumbered }
+            // An empty line is encoded by `reencodeUnsent` once it may be
+            let encoded = encoder.flatMap { try? LineCodec.encode(op, cipher: $0) } ?? ""
+            own.append(OwnLine(op: op, line: encoded, file: Writer.fileName(writer: writer, ts: op.ts)))
+            keys[line.op.key] = op.key
+        }
+        data.writer = writer
+        data.own = own
         data.remote = [:]
         data.pushed = [:]
         save()
@@ -188,6 +238,7 @@ public final class TaskStore {
     /// Append operations to this install's log.
     public func record(_ drafts: [OpDraft], now: Int64 = OpTime.nowMilliseconds()) throws {
         guard !drafts.isEmpty else { return }
+        guard let encoder else { throw CipherError.invalidKey }
         var seq = data.own.last?.op.seq ?? 0
         var ms = OpTime.next(after: [state.maxTs, data.lastTs].compactMap { $0 }.max(), now: now)
         var lines: [OwnLine] = []
@@ -196,7 +247,7 @@ public final class TaskStore {
             let ts = OpTime.string(milliseconds: ms)
             let op = d.numbered(ts: ts, dev: data.writer, seq: seq)
             ms += 1
-            lines.append(OwnLine(op: op, line: try LineCodec.encode(op, cipher: cipher),
+            lines.append(OwnLine(op: op, line: try LineCodec.encode(op, cipher: encoder),
                                  file: Writer.fileName(writer: data.writer, ts: ts)))
         }
         // Saved before it is shown: an edit the user sees must survive a restart.
@@ -296,6 +347,15 @@ public final class TaskStore {
     }
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
+        guard !pendingOps.isEmpty else { return }
+        if encoder == nil || data.own.contains(where: { $0.line.isEmpty }) { throw CipherError.invalidKey }
+        // Lines once in a PUT keep their bytes, so lines sent under a key the
+        // other devices do not use would stay unreadable to them.
+        let logs = data.remote.values
+        if cipher != nil, logs.contains(where: { $0.parsed.undecryptable > 0 }),
+           !logs.contains(where: { $0.parsed.decrypted > 0 }) {
+            throw CipherError.wrongKey
+        }
         let files = Dictionary(grouping: data.own, by: \.file)
         for name in files.keys.sorted() {
             let lines = files[name]!
@@ -304,8 +364,12 @@ public final class TaskStore {
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
             let fresh = data.own.indices.filter { data.own[$0].file == name && data.own[$0].everPut != true }
-            for i in fresh { data.own[i].everPut = true }
-            save()
+            // Unless the marks are on disk, a restart would encrypt these lines
+            // again, and the retry would not match what GitHub may hold.
+            var marked = data
+            for i in fresh { marked.own[i].everPut = true }
+            try write(marked)
+            data = marked
             let sha: String
             do {
                 do {
@@ -322,8 +386,11 @@ public final class TaskStore {
                     sha = try await transport.put(name: name, content: content, sha: current.sha)
                 }
             } catch TransportError.http(let status, let message) where [401, 403, 404, 422].contains(status) {
-                // These answers prove that GitHub stored nothing, and a conflict before
-                // one stored nothing either. A 5xx may come after the commit was made.
+                // 401/403/404/422: GitHub rejected the PUT without storing it; a 409
+                // answered before the retry stored nothing either. A 5xx or a timeout
+                // can come after the commit was made, so everPut stays set.
+                // After a destination change `fresh` no longer indexes the own lines.
+                try checkDestination(gen)
                 for i in fresh { data.own[i].everPut = nil }
                 save()
                 // A key set while the PUT was in flight skipped these lines

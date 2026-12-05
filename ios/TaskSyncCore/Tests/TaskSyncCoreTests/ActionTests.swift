@@ -49,6 +49,8 @@ final class ActionTests: XCTestCase {
                        " * 見出し\n**太字**\n :END:\n本文")
         XCTAssertEqual(TaskActions.sanitizeTitle("一行目\n二行目 "), "一行目 二行目")
         XCTAssertEqual(TaskActions.parseTags("#健康 仕事, a:b 健康"), ["健康", "仕事", "a", "b"])
+        // org's archive tag hides the heading from the agenda; archiving has its own action
+        XCTAssertEqual(TaskActions.parseTags("仕事 ARCHIVE :ARCHIVE:"), ["仕事"])
     }
 
     func testSetOnlyWhenChanged() {
