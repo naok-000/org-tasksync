@@ -280,6 +280,15 @@ public struct OrgTimestamp: Hashable, Sendable {
 
     /// The timestamp after marking the entry done at `now`, or self when it does not repeat.
     public func repeated(now: LocalDateTime) -> OrgTimestamp {
+        guard repeater != nil else { return self }
+        var t = nextOccurrence(now: now)
+        // org drops a delay ("--2d"), which applies to the first occurrence only;
+        // a warning ("-2d") stays
+        if t.warning?.hasPrefix("--") == true { t.warning = nil }
+        return t
+    }
+
+    private func nextOccurrence(now: LocalDateTime) -> OrgTimestamp {
         guard let r = repeater else { return self }
         switch r.kind {
         case .cumulate:
