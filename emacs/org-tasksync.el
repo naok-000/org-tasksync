@@ -1300,159 +1300,10 @@ Lisp implementation `org-id-uuid' gives the same kind of ID."
         (when (and org-id-track-globally buffer-file-name)
           (org-id-add-location id buffer-file-name))))))
 
-(cl-defstruct (org-tasksync--heading-pos (:constructor org-tasksync--heading-pos-make) (:copier nil))
-  "Where a heading with a given ID is."
-  buffer file marker level)
-
-(defun org-tasksync--heading-pos-parent (pos)
-  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
-    (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker pos))
-     (org-tasksync--parent-id))))
-
-(defun org-tasksync--id-positions (buffers)
-  "Hash table id -> positions of its headings in BUFFERS, in document order.
-BUFFERS is a list of (BUFFER . RELFILE)."
-  (let ((positions (make-hash-table :test 'equal)))
-    (pcase-dolist (`(,buf . ,relfile) buffers)
-      (with-current-buffer buf
-        (org-tasksync--do-headings
-          (when-let* ((id (org-entry-get nil "ID")))
-            (push (org-tasksync--heading-pos-make :buffer buf :file relfile
-                                            :marker (point-marker) :level (org-current-level))
-                  (gethash id positions))))))
-    (maphash (lambda (id ps) (puthash id (nreverse ps) positions)) positions)
-    positions))
-
-(defun org-tasksync--position-to-keep (id positions renamed)
-  "The position among POSITIONS that keeps ID; the others get new IDs.
-It is the one whose file and parent match the cache, else the first one
-whose parent kept its ID (RENAMED holds the new IDs given so far), else
-the first one."
-  (let* ((cached (gethash id (org-tasksync--cache)))
-         (matching (and cached (cl-remove-if-not
-                              (lambda (p)
-                                (and (equal (org-tasksync--heading-pos-file p) (org-tasksync-cached-file cached))
-                                     (equal (org-tasksync--heading-pos-parent p)
-                                            (org-tasksync-cached-parent cached))))
-                              positions))))
-    (or (and (= (length matching) 1) (car matching))
-        (cl-find-if-not (lambda (p) (gethash (org-tasksync--heading-pos-parent p) renamed)) positions)
-        (car positions))))
-
-(defun org-tasksync--subtree-ids ()
-  "IDs of the heading at point and of the headings below it, in order."
-  (save-excursion
-    (org-back-to-heading t)
-    (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
-          ids)
-      (while (and (< (point) end) (not (eobp)))
-        (when-let* ((id (org-entry-get nil "ID"))) (push id ids))
-        (outline-next-heading))
-      (nreverse ids))))
-
 (defun org-tasksync--same-place-p (parent file parent2 file2)
   "Non-nil if PARENT and FILE name the same place as PARENT2 and FILE2.
 The file only matters for a heading without a parent (protocol §3.1)."
   (and (equal parent parent2) (or parent (equal file file2))))
-
-(defun org-tasksync--unedited-subtree-p (pos)
-  "Non-nil if every heading of the subtree at POS reads as the cache says.
-Such a copy holds no edit made since the last sync."
-  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
-    (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker pos))
-     (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
-           (ok t))
-       (while (and ok (< (point) end) (not (eobp)))
-         (let* ((entry (org-tasksync--read-entry (org-tasksync--heading-pos-file pos)))
-                (cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
-           (setq ok (and cached
-                         (cl-every (lambda (f) (org-tasksync--unchanged-field-p
-                                                cached f (org-tasksync-entry-get entry f)))
-                                   org-tasksync-fields))))
-         (outline-next-heading))
-       ok))))
-
-(defun org-tasksync--heading-pos-subtree-ids (pos)
-  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
-    (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker pos))
-     (org-tasksync--subtree-ids))))
-
-(defun org-tasksync--move-leftover (state positions-by-id)
-  "A position that a sync interrupted while moving a heading left behind, or nil.
-Writing a heading moved by another device cuts it from one buffer and
-inserts it into another; Emacs stopping after saving only the second
-leaves two copies.  The leftover is the copy where the cache says the
-heading was, when the other copy is where the merged state wants it, the
-leftover holds no edit since the last sync, and every heading of its
-subtree is in the other copy too."
-  (catch 'found
-    (maphash
-     (lambda (id positions)
-       (let ((cached (gethash id (org-tasksync--cache))))
-         (when (and (= (length positions) 2) cached (org-tasksync--created-p state id))
-           (let* ((at (lambda (parent file)
-                        (cl-remove-if-not
-                         (lambda (p) (org-tasksync--same-place-p
-                                      (org-tasksync--heading-pos-parent p) (org-tasksync--heading-pos-file p)
-                                      parent file))
-                         positions)))
-                  (merged (funcall at (org-tasksync-effective-parent state id)
-                                   (org-tasksync-effective-file state id)))
-                  ;; With a prior, a sync that stopped before saving every
-                  ;; file moved the heading away from the prior place
-                  (old (if (org-tasksync-cached-prior-read-back cached)
-                           (funcall at (org-tasksync-cached-prior-parent cached)
-                                    (org-tasksync-cached-prior-file cached))
-                         (funcall at (org-tasksync-cached-parent cached)
-                                  (org-tasksync-cached-file cached)))))
-             (when (and (= (length merged) 1) (= (length old) 1)
-                        (not (eq (car merged) (car old)))
-                        (org-tasksync--unedited-subtree-p (car old))
-                        (cl-subsetp (org-tasksync--heading-pos-subtree-ids (car old))
-                                    (org-tasksync--heading-pos-subtree-ids (car merged))
-                                    :test #'equal))
-               (throw 'found (car old)))))))
-     positions-by-id)
-    nil))
-
-(defun org-tasksync--remove-move-leftovers (state buffers)
-  "Delete the copies of moved headings that an interrupted sync left behind.
-BUFFERS is a list of (BUFFER . RELFILE)."
-  (let (pos)
-    (while (setq pos (org-tasksync--move-leftover state (org-tasksync--id-positions buffers)))
-      (with-current-buffer (org-tasksync--heading-pos-buffer pos)
-        (org-with-wide-buffer
-         (goto-char (org-tasksync--heading-pos-marker pos))
-         (org-tasksync--cut-subtree))))))
-
-(defun org-tasksync--fix-duplicate-ids (buffers)
-  "Give a new ID to all but one heading of each ID used twice in BUFFERS.
-Copying a subtree in org copies its IDs.  IDs are decided from the top
-level down, so that the children of a heading that got a new ID get new
-IDs too.  Return the number of headings that got a new ID."
-  (let ((renamed (make-hash-table :test 'equal))
-        (fixed 0)
-        dups)
-    (maphash (lambda (id ps) (when (cdr ps) (push (cons id ps) dups)))
-             (org-tasksync--id-positions buffers))
-    (setq dups (sort dups (lambda (a b)
-                            (< (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr a)))
-                               (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr b)))))))
-    (pcase-dolist (`(,id . ,positions) dups)
-      (let ((keep (org-tasksync--position-to-keep id positions renamed)))
-        (dolist (p positions)
-          (unless (eq p keep)
-            (let ((new (org-tasksync--new-id)))
-              (with-current-buffer (org-tasksync--heading-pos-buffer p)
-                (org-with-wide-buffer
-                 (goto-char (org-tasksync--heading-pos-marker p))
-                 (org-entry-put nil "ID" new)))
-              (puthash new t renamed)
-              (cl-incf fixed))))))
-    fixed))
 
 ;;;; Writing org entries
 
@@ -2028,6 +1879,155 @@ logs."
   "Entries of the buffers RUN read, in document order."
   (cl-loop for (buf . rel) in (org-tasksync--run-buffers run)
            append (with-current-buffer buf (org-tasksync--parse-buffer rel))))
+
+(cl-defstruct (org-tasksync--heading-pos (:constructor org-tasksync--heading-pos-make) (:copier nil))
+  "Where a heading with a given ID is."
+  buffer file marker level)
+
+(defun org-tasksync--heading-pos-parent (pos)
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
+    (org-with-wide-buffer
+     (goto-char (org-tasksync--heading-pos-marker pos))
+     (org-tasksync--parent-id))))
+
+(defun org-tasksync--id-positions (buffers)
+  "Hash table id -> positions of its headings in BUFFERS, in document order.
+BUFFERS is a list of (BUFFER . RELFILE)."
+  (let ((positions (make-hash-table :test 'equal)))
+    (pcase-dolist (`(,buf . ,relfile) buffers)
+      (with-current-buffer buf
+        (org-tasksync--do-headings
+          (when-let* ((id (org-entry-get nil "ID")))
+            (push (org-tasksync--heading-pos-make :buffer buf :file relfile
+                                            :marker (point-marker) :level (org-current-level))
+                  (gethash id positions))))))
+    (maphash (lambda (id ps) (puthash id (nreverse ps) positions)) positions)
+    positions))
+
+(defun org-tasksync--position-to-keep (id positions renamed)
+  "The position among POSITIONS that keeps ID; the others get new IDs.
+It is the one whose file and parent match the cache, else the first one
+whose parent kept its ID (RENAMED holds the new IDs given so far), else
+the first one."
+  (let* ((cached (gethash id (org-tasksync--cache)))
+         (matching (and cached (cl-remove-if-not
+                              (lambda (p)
+                                (and (equal (org-tasksync--heading-pos-file p) (org-tasksync-cached-file cached))
+                                     (equal (org-tasksync--heading-pos-parent p)
+                                            (org-tasksync-cached-parent cached))))
+                              positions))))
+    (or (and (= (length matching) 1) (car matching))
+        (cl-find-if-not (lambda (p) (gethash (org-tasksync--heading-pos-parent p) renamed)) positions)
+        (car positions))))
+
+(defun org-tasksync--subtree-ids ()
+  "IDs of the heading at point and of the headings below it, in order."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
+          ids)
+      (while (and (< (point) end) (not (eobp)))
+        (when-let* ((id (org-entry-get nil "ID"))) (push id ids))
+        (outline-next-heading))
+      (nreverse ids))))
+
+(defun org-tasksync--unedited-subtree-p (pos)
+  "Non-nil if every heading of the subtree at POS reads as the cache says.
+Such a copy holds no edit made since the last sync."
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
+    (org-with-wide-buffer
+     (goto-char (org-tasksync--heading-pos-marker pos))
+     (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
+           (ok t))
+       (while (and ok (< (point) end) (not (eobp)))
+         (let* ((entry (org-tasksync--read-entry (org-tasksync--heading-pos-file pos)))
+                (cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
+           (setq ok (and cached
+                         (cl-every (lambda (f) (org-tasksync--unchanged-field-p
+                                                cached f (org-tasksync-entry-get entry f)))
+                                   org-tasksync-fields))))
+         (outline-next-heading))
+       ok))))
+
+(defun org-tasksync--heading-pos-subtree-ids (pos)
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
+    (org-with-wide-buffer
+     (goto-char (org-tasksync--heading-pos-marker pos))
+     (org-tasksync--subtree-ids))))
+
+(defun org-tasksync--move-leftover (state positions-by-id)
+  "A position that a sync interrupted while moving a heading left behind, or nil.
+Writing a heading moved by another device cuts it from one buffer and
+inserts it into another; Emacs stopping after saving only the second
+leaves two copies.  The leftover is the copy where the cache says the
+heading was, when the other copy is where the merged state wants it, the
+leftover holds no edit since the last sync, and every heading of its
+subtree is in the other copy too."
+  (catch 'found
+    (maphash
+     (lambda (id positions)
+       (let ((cached (gethash id (org-tasksync--cache))))
+         (when (and (= (length positions) 2) cached (org-tasksync--created-p state id))
+           (let* ((at (lambda (parent file)
+                        (cl-remove-if-not
+                         (lambda (p) (org-tasksync--same-place-p
+                                      (org-tasksync--heading-pos-parent p) (org-tasksync--heading-pos-file p)
+                                      parent file))
+                         positions)))
+                  (merged (funcall at (org-tasksync-effective-parent state id)
+                                   (org-tasksync-effective-file state id)))
+                  ;; With a prior, a sync that stopped before saving every
+                  ;; file moved the heading away from the prior place
+                  (old (if (org-tasksync-cached-prior-read-back cached)
+                           (funcall at (org-tasksync-cached-prior-parent cached)
+                                    (org-tasksync-cached-prior-file cached))
+                         (funcall at (org-tasksync-cached-parent cached)
+                                  (org-tasksync-cached-file cached)))))
+             (when (and (= (length merged) 1) (= (length old) 1)
+                        (not (eq (car merged) (car old)))
+                        (org-tasksync--unedited-subtree-p (car old))
+                        (cl-subsetp (org-tasksync--heading-pos-subtree-ids (car old))
+                                    (org-tasksync--heading-pos-subtree-ids (car merged))
+                                    :test #'equal))
+               (throw 'found (car old)))))))
+     positions-by-id)
+    nil))
+
+(defun org-tasksync--remove-move-leftovers (state buffers)
+  "Delete the copies of moved headings that an interrupted sync left behind.
+BUFFERS is a list of (BUFFER . RELFILE)."
+  (let (pos)
+    (while (setq pos (org-tasksync--move-leftover state (org-tasksync--id-positions buffers)))
+      (with-current-buffer (org-tasksync--heading-pos-buffer pos)
+        (org-with-wide-buffer
+         (goto-char (org-tasksync--heading-pos-marker pos))
+         (org-tasksync--cut-subtree))))))
+
+(defun org-tasksync--fix-duplicate-ids (buffers)
+  "Give a new ID to all but one heading of each ID used twice in BUFFERS.
+Copying a subtree in org copies its IDs.  IDs are decided from the top
+level down, so that the children of a heading that got a new ID get new
+IDs too.  Return the number of headings that got a new ID."
+  (let ((renamed (make-hash-table :test 'equal))
+        (fixed 0)
+        dups)
+    (maphash (lambda (id ps) (when (cdr ps) (push (cons id ps) dups)))
+             (org-tasksync--id-positions buffers))
+    (setq dups (sort dups (lambda (a b)
+                            (< (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr a)))
+                               (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr b)))))))
+    (pcase-dolist (`(,id . ,positions) dups)
+      (let ((keep (org-tasksync--position-to-keep id positions renamed)))
+        (dolist (p positions)
+          (unless (eq p keep)
+            (let ((new (org-tasksync--new-id)))
+              (with-current-buffer (org-tasksync--heading-pos-buffer p)
+                (org-with-wide-buffer
+                 (goto-char (org-tasksync--heading-pos-marker p))
+                 (org-entry-put nil "ID" new)))
+              (puthash new t renamed)
+              (cl-incf fixed))))))
+    fixed))
 
 (defun org-tasksync--resolve-duplicates (run)
   "Give copied IDs new values, when the buffers RUN read contain some."
