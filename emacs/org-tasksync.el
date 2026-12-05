@@ -1566,7 +1566,8 @@ A field that differs from READ-BACK in the org file is a local edit."
   (file nil :documentation "effective file written")
   (read-back nil :documentation "alist field -> value as org read it back after writing")
   (merged nil :documentation "alist field -> value of the merged state when this heading
-was last recorded as written or shown")
+was last recorded as written or shown; nil when it was recorded as read
+only, with nothing written (deferred)")
   (body-key nil :documentation "op key of the operation that set the body written")
   (conflicts-seen nil :documentation "op keys of the conflicts that need no new CONFLICT drawer: written, or resolved")
   (prior-read-back nil :documentation "READ-BACK before this sync recorded the heading
@@ -2045,11 +2046,17 @@ IDs too.  Return the number of headings that got a new ID."
         (when (buffer-modified-p (car b)) (org-tasksync--touch run (car b)))))))
 
 (defun org-tasksync--drop-unknown-keyword (run entry node)
-  "ENTRY, or a copy of it with the TODO keyword of NODE taken out of its
-title, when org does not know that keyword in the buffer of ENTRY and so
-read it as the start of the title.  Keywords set with #+TODO differ from
-file to file.  ENTRY itself is left as `org-tasksync--parse-buffer' keeps it."
-  (let* ((todo (and node (org-tasksync-node-get node "todo")))
+  "ENTRY, or a copy of it with the TODO keyword written into the file
+taken out of its title, when org does not know that keyword in the
+buffer of ENTRY and so read it as the start of the title.  Keywords set
+with #+TODO differ from file to file.  The keyword written is the merged
+one the cache records, or else the one of NODE.  ENTRY itself is left as
+`org-tasksync--parse-buffer' keeps it."
+  (let* ((merged (let ((cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
+                   (and cached (org-tasksync-cached-merged cached))))
+         (todo (if merged
+                   (cdr (assoc "todo" merged))
+                 (and node (org-tasksync-node-get node "todo"))))
          (buf (car (rassoc (org-tasksync-entry-file entry) (org-tasksync--run-buffers run))))
          (title (org-tasksync-entry-get entry "title")))
     (if (not (and todo buf (not (org-tasksync-entry-get entry "todo"))
@@ -2226,9 +2233,14 @@ chose to discard local changes: step 4 writes those headings again."
                  (when (and (not (gethash id (org-tasksync--run-entries run)))
                             (member (org-tasksync-cached-file cached) checked-files)
                             (not (org-tasksync-cached-get cached "archived"))
-                            ;; Rewritten by a sync that stopped before saving
+                            ;; Being moved by a sync that stopped before saving
                             ;; every file: step 4 writes it again.
-                            (not (org-tasksync-cached-prior-read-back cached))
+                            (not (and (org-tasksync-cached-prior-read-back cached)
+                                      (not (org-tasksync--same-place-p
+                                            (org-tasksync-cached-prior-parent cached)
+                                            (org-tasksync-cached-prior-file cached)
+                                            (org-tasksync-cached-parent cached)
+                                            (org-tasksync-cached-file cached)))))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
                             ;; Absent from both files while the merged state moves
@@ -2243,11 +2255,14 @@ chose to discard local changes: step 4 writes those headings again."
                (org-tasksync--cache))
       (append
        (cl-loop for id in vanished append (org-tasksync--archived-edit-ops run id))
-       ;; Archiving the topmost heading is enough: it covers its subtree.
+       ;; Archiving the topmost heading is enough: it covers its subtree.  A
+       ;; parent archived in the merged state and gone from the org files
+       ;; took the heading with it.
        (cl-loop for id in vanished
                 for parent = (org-tasksync-cached-parent (gethash id (org-tasksync--cache)))
                 unless (or (member parent vanished)
-                           (and parent (org-tasksync-effectively-archived-p state parent)))
+                           (and parent (org-tasksync-effectively-archived-p state parent)
+                                (not (gethash parent (org-tasksync--run-entries run)))))
                 collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
 
 (defun org-tasksync--archived-edit-ops (run id)
@@ -2602,13 +2617,13 @@ only this device has it."
           ('hidden (org-tasksync--record-hidden state id))
           ;; Read, and its edits recorded, but its target file is unsaved:
           ;; cached where it is and as read, like a waiting heading.  Nothing
-          ;; was written, so what describes the writing stays as before.
+          ;; was written: no merged values, so the cache does not count as
+          ;; current, and the CONFLICT drawers stay as before.
           ('deferred
            (when entry
              (let* ((before (gethash id (org-tasksync--cache)))
                     (cached (org-tasksync--record-in-cache state id entry t)))
-               (setf (org-tasksync-cached-merged cached)
-                     (and before (org-tasksync-cached-merged before))
+               (setf (org-tasksync-cached-merged cached) nil
                      (org-tasksync-cached-conflicts-seen cached)
                      (and before (org-tasksync-cached-conflicts-seen before)))
                ;; The body shown is the merged one when step 3 recorded it as
