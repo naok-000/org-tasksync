@@ -294,8 +294,10 @@
   (dolist (c (cdr (assq 'cases (org-tasksync-test--testdata "repeat.json"))))
     (let ((ts (cdr (assq 'ts c)))
           (now (cdr (assq 'now c)))
-          (expect (cdr (assq 'expect c))))
+          (expect (cdr (assq 'expect c)))
+          (min-org (cdr (assq 'org c))))
       (ert-info ((format "%s at %s" ts now))
+       (unless (and min-org (version< org-version min-org))
         (with-temp-buffer
           (org-mode)
           (insert "* TODO task\nSCHEDULED: " (org-tasksync-ts-to-org ts) "\n")
@@ -305,7 +307,7 @@
               (org-todo "DONE")))
           (goto-char (point-min))
           (should (equal (org-get-todo-state) "TODO"))
-          (should (equal (org-tasksync-ts-normalize (org-entry-get nil "SCHEDULED")) expect)))))))
+          (should (equal (org-tasksync-ts-normalize (org-entry-get nil "SCHEDULED")) expect))))))))
 
 ;;;; Exchanging changes
 
