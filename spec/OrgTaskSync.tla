@@ -229,6 +229,19 @@ MovedAway(C, ent, p, seen, n) ==
     ELSE IF C[p].readBack.arch /\ p \notin ent THEN TRUE
     ELSE MovedAway(C, ent, C[p].parent, seen \cup {p}, n - 1)
 
+RECURSIVE GetsArchiveOp(_, _, _, _, _, _, _)
+\* Whether the vanished heading h gets an archive operation.  Not when it
+\* is archived already, moved away inside an archived subtree, under an
+\* effective parent in the merged state that is vanished and gets one, or
+\* under an effective parent archived in the merged state and gone from
+\* the files.
+GetsArchiveOp(M, X, C, ent, V, h, n) ==
+    LET p == X.ep[h]
+    IN /\ ~M[h].arch
+       /\ ~MovedAway(C, ent, C[h].parent, {}, NHeads)
+       /\ ~(n > 0 /\ p # Nil /\ p \in V /\ GetsArchiveOp(M, X, C, ent, V, p, n - 1))
+       /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
+
 \* `org-tasksync--vanished-ops' with `--vanished-p'.  The prior place of the
 \* cache is always empty here: it only survives a sync that stopped before
 \* saving.  Archive files, and so the edits read from them, are not modeled.
@@ -236,16 +249,7 @@ VanishedOps(M, X, C, D, ent) ==
     IF D # {} THEN <<>>
     ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
                                          /\ M[h].created})
-             \* Archived already, moved away inside an archived subtree, under a
-             \* vanished effective parent in the merged state, or under a parent
-             \* archived in the merged state and gone from the files: no archive
-             \* operation.
-             Archive(h) == LET p == C[h].parent
-                           IN /\ ~M[h].arch
-                              /\ ~MovedAway(C, ent, p, {}, NHeads)
-                              /\ X.ep[h] \notin V
-                              /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
-         IN Cat([h \in Heads |-> IF h \in V /\ Archive(h)
+         IN Cat([h \in Heads |-> IF h \in V /\ GetsArchiveOp(M, X, C, ent, V, h, NHeads)
                                  THEN <<SetArchOp(h, TRUE)>> ELSE <<>>], NHeads)
 
 -----------------------------------------------------------------------------

@@ -1270,8 +1270,14 @@ current buffer."
   (org-with-wide-buffer
    (goto-char (point-min))
    (let ((locations (list org-archive-location)))
-     (while (re-search-forward "^[ \t]*:ARCHIVE:[ \t]+\\(.*[^ \t]\\)[ \t]*$" nil t)
-       (push (match-string-no-properties 1) locations))
+     ;; The search only finds candidates: such a line in a block is no property
+     (while (re-search-forward "^[ \t]*:ARCHIVE:" nil t)
+       (when-let* ((location (save-excursion
+                               (if (org-before-first-heading-p)
+                                   (goto-char (point-min))
+                                 (org-back-to-heading t))
+                               (org-entry-get nil "ARCHIVE"))))
+         (push location locations)))
      (delete-dups locations))))
 
 (defun org-tasksync--own-archive-regions ()
@@ -1310,15 +1316,22 @@ Headings archived inside this file, under a heading of
 skipped."
   (declare (indent 0))
   (let ((archives (make-symbol "archives")))
+    ;; Markers, as BODY may insert text before an archive heading
     `(org-with-wide-buffer
-      (let ((,archives (org-tasksync--own-archive-regions)))
-        (goto-char (point-min))
-        (while (re-search-forward org-outline-regexp-bol nil t)
-          (save-excursion
-            (beginning-of-line)
-            (when (and (org-at-heading-p)
-                       (not (org-tasksync--in-regions-p (point) ,archives)))
-              ,@body)))))))
+      (let ((,archives (mapcar (lambda (r) (cons (copy-marker (car r) t) (copy-marker (cdr r))))
+                               (org-tasksync--own-archive-regions))))
+        (unwind-protect
+            (progn
+              (goto-char (point-min))
+              (while (re-search-forward org-outline-regexp-bol nil t)
+                (save-excursion
+                  (beginning-of-line)
+                  (when (and (org-at-heading-p)
+                             (not (org-tasksync--in-regions-p (point) ,archives)))
+                    ,@body))))
+          (dolist (r ,archives)
+            (set-marker (car r) nil)
+            (set-marker (cdr r) nil)))))))
 
 (defun org-tasksync--parse-buffer (relfile)
   "Return the entries of the current buffer, in document order.
@@ -1567,13 +1580,10 @@ Return the level for the new heading, or nil when PARENT-ID is not here."
   (widen)
   (cond
    ((null parent-id)
-    ;; Before the archive headings at the end, or the heading would be archived
-    (let ((regions (org-tasksync--own-archive-regions))
-          (pos (point-max))
-          region)
-      (while (setq region (cl-find pos regions :key #'cdr))
-        (setq pos (car region)))
-      (goto-char pos))
+    ;; Before the archive headings, or the heading could be archived or
+    ;; take an archive heading of a lower level as its child
+    (goto-char (or (cl-loop for r in (org-tasksync--own-archive-regions) minimize (car r))
+                   (point-max)))
     (unless (bolp) (insert "\n"))
     1)
    ((org-tasksync--goto-id parent-id)
@@ -2083,10 +2093,12 @@ Such a copy holds no edit made since the last sync."
   "A position that a sync interrupted while moving a heading left behind, or nil.
 Writing a heading moved by another device cuts it from one buffer and
 inserts it into another; Emacs stopping after saving only the second
-leaves two copies.  The leftover is the copy at one of the
-`org-tasksync--shown-places', when the other copy is where the merged
-state wants it, the leftover holds no edit since the last sync, and
-every heading of its subtree is in the other copy too."
+leaves two copies.  The leftover is the copy where the cache says the
+heading was, when the other copy is where the merged state wants it, the
+leftover holds no edit since the last sync, and every heading of its
+subtree is in the other copy too.  While `org-tasksync--maybe-unsaved-p',
+only the prior place counts: a copy at the place recorded since may have
+been made on purpose after the stop."
   (catch 'found
     (maphash
      (lambda (id positions)
@@ -2100,11 +2112,13 @@ every heading of its subtree is in the other copy too."
                          positions)))
                   (merged (funcall at (org-tasksync-effective-parent state id)
                                    (org-tasksync-effective-file state id)))
-                  (old (cl-set-difference
-                        (delete-dups (cl-loop for (parent . file) in (org-tasksync--shown-places cached)
-                                              append (funcall at parent file)))
-                        merged)))
+                  (old (if (org-tasksync--maybe-unsaved-p cached)
+                           (funcall at (org-tasksync-cached-prior-parent cached)
+                                    (org-tasksync-cached-prior-file cached))
+                         (funcall at (org-tasksync-cached-parent cached)
+                                  (org-tasksync-cached-file cached)))))
              (when (and (= (length merged) 1) (= (length old) 1)
+                        (not (eq (car merged) (car old)))
                         (org-tasksync--unedited-subtree-p (car old))
                         (cl-subsetp (org-tasksync--heading-pos-subtree-ids (car old))
                                     (org-tasksync--heading-pos-subtree-ids (car merged))
@@ -2384,19 +2398,29 @@ writes those headings again."
                (org-tasksync--cache))
       (append
        (cl-loop for id in vanished append (org-tasksync--archived-edit-ops run id))
-       ;; Archiving the topmost heading is enough: it covers its subtree in
-       ;; the merged state, where another device may have moved the heading
-       ;; out of the subtree it vanished with.  A parent archived in the
-       ;; merged state and gone from the org files took the heading with it.
-       (cl-loop for id in vanished
-                for parent = (org-tasksync-cached-parent (gethash id (org-tasksync--cache)))
-                unless (or (org-tasksync-node-get (org-tasksync--node state id) "archived")
-                           ;; Moved away inside an archived subtree, not deleted.
-                           (org-tasksync--moved-away-with-ancestor-p id entries)
-                           (member (org-tasksync-effective-parent state id) vanished)
-                           (and parent (org-tasksync-effectively-archived-p state parent)
-                                (not (gethash parent entries))))
-                collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
+       (let ((gets-op (make-hash-table :test 'equal)))
+         (dolist (id vanished) (puthash id 'unknown gets-op))
+         (cl-labels
+             ((gets-op-p (id)
+                (let ((known (gethash id gets-op)))
+                  (if (eq known 'unknown)
+                      (puthash id (not (covered-p id)) gets-op)
+                    known)))
+              ;; Archiving the topmost heading of the merged state is
+              ;; enough: it covers its subtree there.  A parent archived in
+              ;; the merged state and gone from the org files took the
+              ;; heading with it.
+              (covered-p (id)
+                (let ((parent (org-tasksync-effective-parent state id)))
+                  (or (org-tasksync-node-get (org-tasksync--node state id) "archived")
+                      ;; Moved away inside an archived subtree, not deleted.
+                      (org-tasksync--moved-away-with-ancestor-p id entries)
+                      (and parent (gethash parent gets-op) (gets-op-p parent))
+                      (and parent (org-tasksync-effectively-archived-p state parent)
+                           (not (gethash parent entries)))))))
+           (cl-loop for id in vanished
+                    when (gets-op-p id)
+                    collect (org-tasksync--make-op "set" id :field "archived" :value t))))))))
 
 (defun org-tasksync--archived-edit-ops (run id)
   "Edits made to ID before `org-archive-subtree' moved it to an archive file.

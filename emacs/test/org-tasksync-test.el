@@ -1730,6 +1730,46 @@ out from under it: the child, carried along with the parent, is found."
                                 (org-tasksync-test--read-org "inbox.org")))
         (should (org-tasksync-test--get id "archived"))))))
 
+
+(ert-deftest org-tasksync-test-nested-archive-headings-stay-nested ()
+  "A new top-level heading goes before the outer of two nested archive headings."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "inbox.org" "* TODO 一つ目\n:PROPERTIES:\n:ARCHIVE:  ::** Inner\n:END:\n* TODO 二つ目\n:PROPERTIES:\n:ARCHIVE:  ::* Outer\n:END:\n* Outer\n** Inner\n")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "n1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "新しいもの") (todo . "TODO")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (should (string-match-p "^\\* TODO 新しいもの\n\\(?:.*\n\\)*\\* Outer\n\\*\\* Inner"
+                              (org-tasksync-test--read-org "inbox.org"))))))
+
+(ert-deftest org-tasksync-test-ids-added-before-an-archive-heading ()
+  "Headings shifted by the IDs added before them are not taken for archived ones."
+  (org-tasksync-test--with-sandbox
+    (let ((org-archive-location "::* Archive"))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org
+         "inbox.org" (concat "* TODO 一\n* TODO 二\n* Archive\n** 古いもの\n"
+                             (make-string 200 ?x) "\n* TODO 三\n"))
+        (org-tasksync-test--sync)
+        (dolist (title '("一" "二" "三"))
+          (should (org-tasksync-test--id-of "inbox.org" title))
+          (should (equal title (org-tasksync-test--get (org-tasksync-test--id-of "inbox.org" title)
+                                                       "title"))))))))
+
+(ert-deftest org-tasksync-test-archive-line-in-a-block-is-not-a-property ()
+  "An ARCHIVE line inside an example block does not make a heading an archive heading."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org
+       "inbox.org" "* TODO 例\n#+begin_example\n:ARCHIVE: ::* Projects\n#+end_example\n* Projects\n** TODO 生きている\n")
+      (org-tasksync-test--sync)
+      (let ((id (org-tasksync-test--id-of "inbox.org" "生きている")))
+        (should id)
+        (should (equal "生きている" (org-tasksync-test--get id "title")))))))
+
 (ert-deftest org-tasksync-test-edits-before-archiving-are-sent ()
   "Edits made just before `org-archive-subtree' reach the other devices."
   (org-tasksync-test--with-sandbox
@@ -1998,6 +2038,30 @@ out from under it: the child, carried along with the parent, is found."
         (org-tasksync-test--sync)
         (should (org-tasksync-test--get c "archived"))
         (should-not (string-match-p "^\\* C" (org-tasksync-test--read-org "inbox.org")))))))
+
+
+(ert-deftest org-tasksync-test-headings-rearranged-while-deleted ()
+  "Headings deleted here while another device rearranges them stay archived."
+  (org-tasksync-test--with-sandbox
+    (let (q p c)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* Q\n** P\n* C\n* 別\n")
+        (org-tasksync-test--sync)
+        (setq q (org-tasksync-test--id-of "inbox.org" "Q")
+              p (org-tasksync-test--id-of "inbox.org" "P")
+              c (org-tasksync-test--id-of "inbox.org" "C"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\* Q") (org-cut-subtree)
+          (re-search-forward "^\\* C") (org-cut-subtree)))
+      (org-tasksync-test--iphone `((op . "move") (id . ,p) (parent . :null) (file . "inbox.org"))
+                                 `((op . "move") (id . ,c) (parent . ,p) (file . :null))
+                                 `((op . "set") (id . ,q) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (let ((state (org-tasksync-test--state)))
+          (should (org-tasksync-effectively-archived-p state p))
+          (should (org-tasksync-effectively-archived-p state c)))
+        (should-not (string-match-p "^\\*+ [PC]$" (org-tasksync-test--read-org "inbox.org")))))))
 
 (ert-deftest org-tasksync-test-edits-before-archiving-on-both-devices ()
   "Edits made just before `org-archive-subtree' are sent though another device archived the heading too."
@@ -2423,6 +2487,33 @@ Lines of an old key next to lines it opens do not stop it."
         (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
                                :key #'org-tasksync-op-op :test #'equal)))
         (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "a.org")))))))
+
+
+(ert-deftest org-tasksync-test-copy-made-after-a-crash-is-kept ()
+  "A copy made after a stopped move, at the place the move recorded, is not a leftover."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        ;; Emacs stops after the first cache save, before saving the org files.
+        (cl-letf (((symbol-function 'save-buffer) (lambda (&rest _) (error "Crash"))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (dolist (buf (buffer-list))
+          (when (buffer-file-name buf) (with-current-buffer buf (set-buffer-modified-p nil)) (kill-buffer buf)))
+        (org-tasksync-test--edit "b.org" (goto-char (point-max))
+          (insert (format "* TODO 移すもの\n:PROPERTIES:\n:ID:       %s\n:END:\n" id))))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "a.org")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (= 2 (cl-loop for f in '("a.org" "b.org")
+                              sum (cl-count-if (lambda (line) (string-match-p "^\\* TODO 移すもの" line))
+                                               (split-string (org-tasksync-test--read-org f) "\n")))))))))
 
 (ert-deftest org-tasksync-test-crash-between-saving-the-files-of-opposite-moves ()
   "Stopping after saving one of two files that swap headings archives neither heading."
