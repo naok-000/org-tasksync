@@ -316,7 +316,7 @@
   (setq org-tasksync-fuzz--clock (* 1796000000 1000))
   (advice-add 'org-tasksync--now-ms :override (lambda () org-tasksync-fuzz--clock))
   (advice-add 'org-tasksync--new-writer :override
-              (lambda () (concat (org-tasksync--device-name) "@fuzz0001")))
+              (lambda () (concat (org-tasksync--checked-device-name) "@fuzz0001")))
   (advice-add 'org-tasksync--append-ops :before #'org-tasksync-fuzz--check-recorded)
   (advice-add 'org-tasksync-sync-local :after #'org-tasksync-fuzz--after-sync)
   (let ((devices '("mac" "linux"))

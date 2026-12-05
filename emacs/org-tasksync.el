@@ -205,8 +205,9 @@ The save hooks then neither add IDs nor schedule another sync.")
 (defvar org-tasksync--log-cache (make-hash-table :test 'equal)
   "Log file name -> `org-tasksync--log' with what was parsed so far.")
 
-(cl-defstruct (org-tasksync--device (:constructor org-tasksync--device-make) (:copier nil))
-  "This device's state, kept in `org-tasksync-cache-file'."
+(cl-defstruct (org-tasksync--cache-data (:constructor org-tasksync--cache-data-make) (:copier nil))
+  "The content of `org-tasksync-cache-file': this device's writer and
+counters, and the cache."
   (writer nil :documentation "writer id \"DEVICE@INSTALL\".  A new install id is
 made whenever the cache file is lost, so that a sequence number is never
 used twice (protocol §1)")
@@ -215,15 +216,15 @@ that cannot be read any more (another key) still count")
   (ts "" :documentation "largest operation timestamp seen.  New operations get
 later timestamps even when a log file has fewer lines than before, as
 after a git branch is reset to an older commit (protocol §5.1)")
-  (entries nil :documentation "hash table id -> `org-tasksync-cached'")
+  (headings nil :documentation "hash table id -> `org-tasksync-cached'")
   (owner nil :documentation "(DIRECTORY ORG-DIRECTORY CACHE-FILE DEVICE) it was loaded for"))
 
-(defvar org-tasksync--device nil
-  "The `org-tasksync--device' loaded by `org-tasksync--ensure-cache'.")
+(defvar org-tasksync--cache-data nil
+  "The `org-tasksync--cache-data' loaded by `org-tasksync--ensure-cache'.")
 
 (defun org-tasksync--cache ()
   "Hash table id -> `org-tasksync-cached': what was last written to org."
-  (org-tasksync--device-entries org-tasksync--device))
+  (org-tasksync--cache-data-headings org-tasksync--cache-data))
 
 (defvar org-tasksync--bulk-decision nil
   "`accept' or `discard' for a sync after a bulk change was held.
@@ -258,7 +259,7 @@ Only `org-tasksync-accept-bulk-changes' and
     (user-error "Set `org-tasksync-directory' first"))
   (expand-file-name "log" org-tasksync-directory))
 
-(defun org-tasksync--device-name ()
+(defun org-tasksync--checked-device-name ()
   "Return `org-tasksync-device' after checking that it is a valid name."
   (unless (and (stringp org-tasksync-device)
                (string-match-p (concat "\\`" org-tasksync--device-re "\\'") org-tasksync-device))
@@ -269,11 +270,11 @@ Only `org-tasksync-accept-bulk-changes' and
 (defun org-tasksync--writer ()
   "Return this device's writer id, loading or creating it as needed."
   (org-tasksync--ensure-cache)
-  (org-tasksync--device-writer org-tasksync--device))
+  (org-tasksync--cache-data-writer org-tasksync--cache-data))
 
 (defun org-tasksync--new-writer ()
   "A writer id with a new install id, such as \"mac@k3f9qa1z\"."
-  (concat (org-tasksync--device-name) "@"
+  (concat (org-tasksync--checked-device-name) "@"
           (mapconcat (lambda (b) (char-to-string (aref "abcdefghijklmnopqrstuvwxyz0123456789"
                                                        (% b 36))))
                      (org-tasksync--random-bytes 8) "")))
@@ -1305,28 +1306,28 @@ Lisp implementation `org-id-uuid' gives the same kind of ID."
   "Where a heading with a given ID is."
   buffer file marker level)
 
-(defun org-tasksync--heading-pos-parent (place)
-  (with-current-buffer (org-tasksync--heading-pos-buffer place)
+(defun org-tasksync--heading-pos-parent (pos)
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
     (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker place))
+     (goto-char (org-tasksync--heading-pos-marker pos))
      (org-tasksync--parent-id))))
 
-(defun org-tasksync--id-places (buffers)
-  "Hash table id -> places of its headings in BUFFERS, in document order.
+(defun org-tasksync--id-positions (buffers)
+  "Hash table id -> positions of its headings in BUFFERS, in document order.
 BUFFERS is a list of (BUFFER . RELFILE)."
-  (let ((places (make-hash-table :test 'equal)))
+  (let ((positions (make-hash-table :test 'equal)))
     (pcase-dolist (`(,buf . ,relfile) buffers)
       (with-current-buffer buf
         (org-tasksync--do-headings
           (when-let* ((id (org-entry-get nil "ID")))
             (push (org-tasksync--heading-pos-make :buffer buf :file relfile
                                             :marker (point-marker) :level (org-current-level))
-                  (gethash id places))))))
-    (maphash (lambda (id ps) (puthash id (nreverse ps) places)) places)
-    places))
+                  (gethash id positions))))))
+    (maphash (lambda (id ps) (puthash id (nreverse ps) positions)) positions)
+    positions))
 
-(defun org-tasksync--place-to-keep (id places renamed)
-  "The place among PLACES that keeps ID; the others get new IDs.
+(defun org-tasksync--position-to-keep (id positions renamed)
+  "The position among POSITIONS that keeps ID; the others get new IDs.
 It is the one whose file and parent match the cache, else the first one
 whose parent kept its ID (RENAMED holds the new IDs given so far), else
 the first one."
@@ -1336,10 +1337,10 @@ the first one."
                                 (and (equal (org-tasksync--heading-pos-file p) (org-tasksync-cached-file cached))
                                      (equal (org-tasksync--heading-pos-parent p)
                                             (org-tasksync-cached-parent cached))))
-                              places))))
+                              positions))))
     (or (and (= (length matching) 1) (car matching))
-        (cl-find-if-not (lambda (p) (gethash (org-tasksync--heading-pos-parent p) renamed)) places)
-        (car places))))
+        (cl-find-if-not (lambda (p) (gethash (org-tasksync--heading-pos-parent p) renamed)) positions)
+        (car positions))))
 
 (defun org-tasksync--subtree-ids ()
   "IDs of the heading at point and of the headings below it, in order."
@@ -1357,16 +1358,16 @@ the first one."
 The file only matters for a heading without a parent (protocol §3.1)."
   (and (equal parent parent2) (or parent (equal file file2))))
 
-(defun org-tasksync--unedited-subtree-p (place)
-  "Non-nil if every heading of the subtree at PLACE reads as the cache says.
+(defun org-tasksync--unedited-subtree-p (pos)
+  "Non-nil if every heading of the subtree at POS reads as the cache says.
 Such a copy holds no edit made since the last sync."
-  (with-current-buffer (org-tasksync--heading-pos-buffer place)
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
     (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker place))
+     (goto-char (org-tasksync--heading-pos-marker pos))
      (let ((end (save-excursion (org-tasksync--end-of-subtree) (point)))
            (ok t))
        (while (and ok (< (point) end) (not (eobp)))
-         (let* ((entry (org-tasksync--read-entry (org-tasksync--heading-pos-file place)))
+         (let* ((entry (org-tasksync--read-entry (org-tasksync--heading-pos-file pos)))
                 (cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
            (setq ok (and cached
                          (cl-every (lambda (f) (org-tasksync--unchanged-field-p
@@ -1375,14 +1376,14 @@ Such a copy holds no edit made since the last sync."
          (outline-next-heading))
        ok))))
 
-(defun org-tasksync--heading-pos-subtree-ids (place)
-  (with-current-buffer (org-tasksync--heading-pos-buffer place)
+(defun org-tasksync--heading-pos-subtree-ids (pos)
+  (with-current-buffer (org-tasksync--heading-pos-buffer pos)
     (org-with-wide-buffer
-     (goto-char (org-tasksync--heading-pos-marker place))
+     (goto-char (org-tasksync--heading-pos-marker pos))
      (org-tasksync--subtree-ids))))
 
-(defun org-tasksync--move-leftover (state places-by-id)
-  "A place that a sync interrupted while moving a heading left behind, or nil.
+(defun org-tasksync--move-leftover (state positions-by-id)
+  "A position that a sync interrupted while moving a heading left behind, or nil.
 Writing a heading moved by another device cuts it from one buffer and
 inserts it into another; Emacs stopping after saving only the second
 leaves two copies.  The leftover is the copy where the cache says the
@@ -1391,15 +1392,15 @@ leftover holds no edit since the last sync, and every heading of its
 subtree is in the other copy too."
   (catch 'found
     (maphash
-     (lambda (id places)
+     (lambda (id positions)
        (let ((cached (gethash id (org-tasksync--cache))))
-         (when (and (= (length places) 2) cached (org-tasksync--created-p state id))
+         (when (and (= (length positions) 2) cached (org-tasksync--created-p state id))
            (let* ((at (lambda (parent file)
                         (cl-remove-if-not
                          (lambda (p) (org-tasksync--same-place-p
                                       (org-tasksync--heading-pos-parent p) (org-tasksync--heading-pos-file p)
                                       parent file))
-                         places)))
+                         positions)))
                   (merged (funcall at (org-tasksync-effective-parent state id)
                                    (org-tasksync-effective-file state id)))
                   ;; Before the rewrite that Emacs stopped in, if the cache
@@ -1416,17 +1417,17 @@ subtree is in the other copy too."
                                     (org-tasksync--heading-pos-subtree-ids (car merged))
                                     :test #'equal))
                (throw 'found (car old)))))))
-     places-by-id)
+     positions-by-id)
     nil))
 
 (defun org-tasksync--remove-move-leftovers (state buffers)
   "Delete the copies of moved headings that an interrupted sync left behind.
 BUFFERS is a list of (BUFFER . RELFILE)."
-  (let (place)
-    (while (setq place (org-tasksync--move-leftover state (org-tasksync--id-places buffers)))
-      (with-current-buffer (org-tasksync--heading-pos-buffer place)
+  (let (pos)
+    (while (setq pos (org-tasksync--move-leftover state (org-tasksync--id-positions buffers)))
+      (with-current-buffer (org-tasksync--heading-pos-buffer pos)
         (org-with-wide-buffer
-         (goto-char (org-tasksync--heading-pos-marker place))
+         (goto-char (org-tasksync--heading-pos-marker pos))
          (org-tasksync--cut-subtree))))))
 
 (defun org-tasksync--fix-duplicate-ids (buffers)
@@ -1438,13 +1439,13 @@ IDs too.  Return the number of headings that got a new ID."
         (fixed 0)
         dups)
     (maphash (lambda (id ps) (when (cdr ps) (push (cons id ps) dups)))
-             (org-tasksync--id-places buffers))
+             (org-tasksync--id-positions buffers))
     (setq dups (sort dups (lambda (a b)
                             (< (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr a)))
                                (apply #'min (mapcar #'org-tasksync--heading-pos-level (cdr b)))))))
-    (pcase-dolist (`(,id . ,places) dups)
-      (let ((keep (org-tasksync--place-to-keep id places renamed)))
-        (dolist (p places)
+    (pcase-dolist (`(,id . ,positions) dups)
+      (let ((keep (org-tasksync--position-to-keep id positions renamed)))
+        (dolist (p positions)
           (unless (eq p keep)
             (let ((new (org-tasksync--new-id)))
               (with-current-buffer (org-tasksync--heading-pos-buffer p)
@@ -1740,11 +1741,11 @@ before the rewrite counts too: Emacs may have stopped in between."
 (defun org-tasksync--ensure-cache ()
   "Load the cache unless it is loaded for the current settings."
   (let ((owner (list (expand-file-name org-tasksync-directory) (org-tasksync--org-dir)
-                     (expand-file-name org-tasksync-cache-file) (org-tasksync--device-name))))
-    (unless (and org-tasksync--device (equal owner (org-tasksync--device-owner org-tasksync--device)))
+                     (expand-file-name org-tasksync-cache-file) (org-tasksync--checked-device-name))))
+    (unless (and org-tasksync--cache-data (equal owner (org-tasksync--cache-data-owner org-tasksync--cache-data)))
       (org-tasksync--lock-cache-file)
       (org-tasksync--load-cache)
-      (setf (org-tasksync--device-owner org-tasksync--device) owner))))
+      (setf (org-tasksync--cache-data-owner org-tasksync--cache-data) owner))))
 
 (defun org-tasksync--lock-cache-file ()
   "Claim `org-tasksync-cache-file' for this Emacs, or signal a `user-error'.
@@ -1779,17 +1780,17 @@ belong to the current log directory, org directory and device name."
     (if (and (equal (plist-get data :version) org-tasksync--cache-file-version)
              (equal (plist-get data :directory) (expand-file-name org-tasksync-directory))
              (equal (plist-get data :org-directory) (org-tasksync--org-dir))
-             (hash-table-p (plist-get data :entries))
+             (hash-table-p (plist-get data :headings))
              (stringp (plist-get data :writer))
-             (string-prefix-p (concat (org-tasksync--device-name) "@") (plist-get data :writer)))
-        (setq org-tasksync--device
-              (org-tasksync--device-make :entries (plist-get data :entries)
-                                         :writer (plist-get data :writer)
-                                         :seq (or (plist-get data :seq) 0)
-                                         :ts (or (plist-get data :ts) "")))
-      (setq org-tasksync--device
-            (org-tasksync--device-make :entries (make-hash-table :test 'equal)
-                                       :writer (org-tasksync--new-writer)))
+             (string-prefix-p (concat (org-tasksync--checked-device-name) "@") (plist-get data :writer)))
+        (setq org-tasksync--cache-data
+              (org-tasksync--cache-data-make :headings (plist-get data :headings)
+                                             :writer (plist-get data :writer)
+                                             :seq (or (plist-get data :seq) 0)
+                                             :ts (or (plist-get data :ts) "")))
+      (setq org-tasksync--cache-data
+            (org-tasksync--cache-data-make :headings (make-hash-table :test 'equal)
+                                           :writer (org-tasksync--new-writer)))
       ;; Saved now, so that Emacs stopping before the end of this sync does
       ;; not make the next start use yet another writer id for this install
       (org-tasksync--save-cache))))
@@ -1803,10 +1804,10 @@ belong to the current log directory, org directory and device name."
       (prin1 (list :version org-tasksync--cache-file-version
                    :directory (expand-file-name org-tasksync-directory)
                    :org-directory (org-tasksync--org-dir)
-                   :writer (org-tasksync--device-writer org-tasksync--device)
-                   :seq (org-tasksync--device-seq org-tasksync--device)
-                   :ts (org-tasksync--device-ts org-tasksync--device)
-                   :entries (org-tasksync--cache))
+                   :writer (org-tasksync--cache-data-writer org-tasksync--cache-data)
+                   :seq (org-tasksync--cache-data-seq org-tasksync--cache-data)
+                   :ts (org-tasksync--cache-data-ts org-tasksync--cache-data)
+                   :headings (org-tasksync--cache))
              (current-buffer)))))
 
 (defun org-tasksync--record-in-cache (state id read-back &optional where-read)
@@ -2284,26 +2285,26 @@ It is written when the keywords change, and again after
 
 (defun org-tasksync--note-ts (ts)
   "Remember TS as seen, when it is later than the `ts' of this device."
-  (when (string< (org-tasksync--device-ts org-tasksync--device) ts)
-    (setf (org-tasksync--device-ts org-tasksync--device) ts)))
+  (when (string< (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)
+    (setf (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)))
 
 (defun org-tasksync--number-ops (ops all-ops)
   "Give OPS this device's writer id, sequence numbers and timestamps.
 The sequence numbers follow this writer's in ALL-OPS, and the timestamps
 the `ts' of this device."
   (let* ((writer (org-tasksync--writer))
-         (seq (max (org-tasksync--device-seq org-tasksync--device)
+         (seq (max (org-tasksync--cache-data-seq org-tasksync--cache-data)
                    (or (cl-loop for op in all-ops
                                 when (equal (org-tasksync-op-dev op) writer)
                                 maximize (org-tasksync-op-seq op))
                        0)))
-         (ms (max (org-tasksync--now-ms) (1+ (org-tasksync--ts-to-ms (org-tasksync--device-ts org-tasksync--device))))))
+         (ms (max (org-tasksync--now-ms) (1+ (org-tasksync--ts-to-ms (org-tasksync--cache-data-ts org-tasksync--cache-data))))))
     (dolist (op ops)
       (setf (org-tasksync-op-seq op) (cl-incf seq)
             (org-tasksync-op-dev op) writer
             (org-tasksync-op-ts op) (org-tasksync--ms-to-ts ms))
       (cl-incf ms))
-    (setf (org-tasksync--device-seq org-tasksync--device) seq)
+    (setf (org-tasksync--cache-data-seq org-tasksync--cache-data) seq)
     (org-tasksync--note-ts (org-tasksync--ms-to-ts (1- ms)))
     ops))
 
@@ -2492,7 +2493,7 @@ archive file."
             (org-tasksync--insert-subtree cut nil))
           :waiting)))))
 
-(defun org-tasksync--place-absent (run id)
+(defun org-tasksync--insert-absent (run id)
   "Put the heading of ID, missing from the org files, under its effective
 parent in its effective file.
 Return an `org-tasksync--outcome'."
@@ -2563,7 +2564,7 @@ Return an `org-tasksync--outcome'."
      ;; cached, or it would look deleted once unarchived.
      ((org-tasksync-effectively-archived-p state id)
       (org-tasksync--outcome (if cached 'hidden 'unchanged)))
-     (t (org-tasksync--place-absent run id)))))
+     (t (org-tasksync--insert-absent run id)))))
 
 (defun org-tasksync--write-overwritten-body (run id)
   "Keep the local body that the merged state replaced in a CONFLICT drawer.
@@ -2687,7 +2688,7 @@ Return the number of local changes recorded."
   (interactive)
   (unless org-tasksync-directory
     (user-error "Set `org-tasksync-directory' first"))
-  (org-tasksync--device-name)
+  (org-tasksync--checked-device-name)
   (org-tasksync--ensure-cache)
   (let* ((org-tasksync--inhibit-save-hooks t)
          ;; Step 1.
@@ -2852,7 +2853,7 @@ recorded local changes, or a sync found git running meanwhile."
       (setq org-tasksync--push-pending t)
     (let* ((default-directory (file-name-as-directory (expand-file-name org-tasksync-directory)))
            (process-environment (append (list (concat "ORG_TASKSYNC_WRITER=" (org-tasksync--writer))
-                                              (concat "ORG_TASKSYNC_DEVICE=" (org-tasksync--device-name))
+                                              (concat "ORG_TASKSYNC_DEVICE=" (org-tasksync--checked-device-name))
                                               (concat "GIT=" org-tasksync-git-program)
                                               "GIT_TERMINAL_PROMPT=0")
                                         process-environment))
@@ -2948,7 +2949,7 @@ git finishes."
   :lighter " Sync"
   (if org-tasksync-mode
       (progn
-        (org-tasksync--device-name)
+        (org-tasksync--checked-device-name)
         (add-hook 'before-save-hook #'org-tasksync--before-save)
         (add-hook 'after-save-hook #'org-tasksync--after-save)
         (when org-tasksync-interval

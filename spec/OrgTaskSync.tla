@@ -286,7 +286,7 @@ UpdatePresent(c, st, h) ==
            THEN Record(st3, h, O3[h].parent, O3[h].file, O3[h], nv)
            ELSE st3
 
-\* `org-tasksync--place-absent' (no archive files: `--bring-back' finds nothing).
+\* `org-tasksync--insert-absent' (no archive files: `--bring-back' finds nothing).
 PlaceAbsent(c, st, h) ==
     LET O    == st.org
         n    == c.M[h]

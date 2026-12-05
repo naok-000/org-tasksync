@@ -30,7 +30,7 @@
           (org-adapt-indentation nil)
           (org-tags-column 0)
           (system-time-locale "C")
-          (org-tasksync--device nil))
+          (org-tasksync--cache-data nil))
      (make-directory org-directory t)
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
      ,@body))

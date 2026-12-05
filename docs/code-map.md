@@ -52,7 +52,7 @@
 | `ApplyAll` | `org-tasksync--apply` |
 | `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p`、`org-tasksync--outcome` |
 | `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--shown-outcome` |
-| `PlaceAbsent` | `org-tasksync--place-absent`、`org-tasksync--move-into-place`、`org-tasksync--insert-new` |
+| `PlaceAbsent` | `org-tasksync--insert-absent`、`org-tasksync--move-into-place`、`org-tasksync--insert-new` |
 | `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
 | `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync--record-hidden`、`org-tasksync-cached` |
 | `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |

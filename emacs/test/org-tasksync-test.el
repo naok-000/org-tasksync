@@ -79,7 +79,7 @@
           (org-tags-column 0)
           (system-time-locale "C")
           (org-tasksync--log-cache (make-hash-table :test 'equal))
-          (org-tasksync--device nil))
+          (org-tasksync--cache-data nil))
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
      (unwind-protect (progn ,@body)
        (dolist (b (buffer-list))
@@ -99,7 +99,7 @@
           (org-tasksync-files nil)
           (org-tasksync-cache-file (expand-file-name (concat "state-" ,device ".eld")
                                                      org-tasksync-test--base))
-          (org-tasksync--device nil))
+          (org-tasksync--cache-data nil))
      (make-directory org-directory t)
      ,@body))
 
@@ -653,7 +653,7 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (should-error (org-tasksync-sync-local)))
       ;; Emacs restarts: the buffer is gone, the cache was not saved.
       (kill-buffer (find-buffer-visiting (org-tasksync-test--file "inbox.org")))
-      (setq org-tasksync--device nil)
+      (setq org-tasksync--cache-data nil)
       (should (= 2 (with-temp-buffer
                      (insert-file-contents (org-tasksync-test--file "inbox.org"))
                      (count-matches "^:ID:" (point-min) (point-max)))))
