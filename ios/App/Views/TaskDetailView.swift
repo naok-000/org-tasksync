@@ -17,10 +17,11 @@ struct TaskDetailView: View {
     @State private var loadedBody = ""
     @State private var loadedTags = ""
     @State private var confirmArchive = false
-    @FocusState private var focus: Field?
+    @FocusState private var focus: Input?
     @Environment(\.scenePhase) private var scenePhase
 
-    enum Field: Hashable { case title, body, tags }
+    /// The text inputs, for focus.
+    enum Input: Hashable { case title, body, tags }
 
     var body: some View {
         if let node = model.node(id) {
@@ -180,7 +181,7 @@ struct TaskDetailView: View {
         tagsText = node.tags.joined(separator: " ")
     }
 
-    private func commit(_ field: Field) {
+    private func commit(_ field: Input) {
         guard loaded, let node = model.node(id) else { return }
         switch field {
         case .title:
