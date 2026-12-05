@@ -239,7 +239,9 @@ VanishedOps(M, C, D, ent) ==
 -----------------------------------------------------------------------------
 (* Step 4: writing the merged state (`org-tasksync--apply') *)
 
-\* `org-tasksync--record-in-cache'.  `shown' is the heading as read back.
+\* `org-tasksync--record-in-cache', and `--record-hidden' when `shown' has
+\* arch TRUE for a heading not in the org files.  `shown' is the heading as
+\* read back; p and f are the merged place, or the place read for `waiting'.
 Record(st, h, p, f, shown, written) == [st EXCEPT !.cache[h] = Cached(p, f, shown, written)]
 
 \* `org-tasksync--update-present', with `--move-into-place' and
@@ -272,7 +274,8 @@ UpdatePresent(c, st, h) ==
         IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
     ELSE
         \* The parent is not there: put the subtree back under its old
-        \* parent in `here' and write the fields where it is (:waiting).
+        \* parent in `here' and write the fields where it is: the `waiting'
+        \* outcome, recorded with where-read.
         LET O2 == IF backFits THEN MoveSub(O, h, here, en.parent) ELSE DelSub(O, h)
             O3 == IF O2[h].in THEN WriteFields(O2, h, n, O2[h]) ELSE O2
             st3 == [st EXCEPT !.org = O3, !.lost = @ \cup (IF backFits THEN {} ELSE sub)]
@@ -297,6 +300,7 @@ PlaceAbsent(c, st, h) ==
     ELSE st
 
 \* `org-tasksync--apply-node' with `--cache-current-p' and `--shown-as-merged-p'.
+\* Returning st unchanged stands for the `unchanged' and `deferred' outcomes.
 ApplyNode(c, st, h) ==
     LET n      == c.M[h]
         nv     == [val |-> n.val, arch |-> n.arch]

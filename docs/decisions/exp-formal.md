@@ -60,11 +60,11 @@ TLCは、初期状態から、許された一歩をどう並べても到達で�
 | `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--moved-away-with-ancestor-p` |
 | `SortIds`、`Before` | `org-tasksync--ids-to-write` |
 | `ApplyAll` | `org-tasksync--apply` |
-| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p` |
-| `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--read-back` |
+| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p`、`org-tasksync--outcome` |
+| `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--shown-outcome` |
 | `PlaceAbsent` | `org-tasksync--place-absent`、`org-tasksync--insert-new` |
 | `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
-| `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync-cached` |
+| `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync--record-hidden`、`org-tasksync-cached` |
 | `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |
 | `Shown` | `org-tasksync--read-entry`での読み返し |
 | `EditVal`、`ToggleArchive`、`Refile`、`Delete`、`Add`、`Save` | ユーザーの操作。`org-tasksync-fuzz--emacs-step`と同じ種類 |
@@ -121,7 +121,7 @@ TLCが示した反例は6つである。そのうち3つは本物の不具合で
    - 判断：見出し1を消すことはアーカイブの操作になり、アーカイブは同期の時点の子孫に及ぶ。別の端末が先に子を外へ移していれば、子は残る。これはプロトコルの決まりどおりの結果で、変更が失われたのではない。性質2を、消した部分木の一番上がアーカイブされていればよい、と書き直した。
 3. 未保存のファイルへ移した見出しのアーカイブが取り消される。本物の不具合で、直した。手順は次の節に書いた。
    - 再現：`org-tasksync-test-archive-while-moved-into-unsaved-file`
-   - 修正：`org-tasksync--apply-node`で、未保存のファイルがある間は、保存したファイルから消えた見出しを、アーカイブされていても`hidden`と記録せず、次の同期を待つようにした。この判定は、それまで`org-tasksync--place-absent`だけにあり、アーカイブされた見出しの分岐はその前で終わっていた。
+   - 修正：`org-tasksync--apply-node`で、未保存のファイルがある間は、保存したファイルから消えた見出しを、アーカイブされていても`hidden`の結果にせず、`deferred`の結果として次の同期を待つようにした。この判定は、それまで`org-tasksync--place-absent`だけにあり、アーカイブされた見出しの分岐はその前で終わっていた。
 4. 同時の移動の循環で、片方の移動が効かない。性質が強すぎた。`MCWide`で見つかった。
    - 反例：Aのユーザーが見出し1を見出し3の下へ移した。同じころ、iPhoneが見出し3を見出し1の下へ移した。Aの同期は見出し1の移動を書いたが、マージした状態では見出し1と見出し3の親が循環し、IDの小さい見出し1の親が無視された。見出し1は最上位に置かれ、Aのユーザーの移動は効かなかった。
    - 判断：プロトコル§3.1の、循環の中でIDが最も小さい見出しの親を無視する決まりどおりの結果である。移動の操作はログに残り、どの端末でも同じ解き方になる。性質2を、移動はマージした状態の親の記録が新しい親になっていればよい、と書き直した。
@@ -159,7 +159,7 @@ TLCが示した8手の反例を、端末の操作として書く。AをMac、B�
 | キャッシュの値を、読み返した値ではなく書いた値と比べる | 性質1に反する。6手 | TBD |
 | 未保存のファイルがあっても、消えた見出しをアーカイブする | 性質2に反する。4手 | TBD |
 | 親を置けない見出しの場所を、今の場所ではなくマージした場所で記録する | 見つからない | TBD |
-| `hidden`の記録で、アーカイブの印を付けない | 見つからない | TBD |
+| `org-tasksync--record-hidden`で、アーカイブの印を付けない | 見つからない | TBD |
 
 見つからなかった2つは、親を別の未保存のファイルに置いたまま子を動かすような、`MCSmall`の操作2回では作れない場面で問題になる。
 
