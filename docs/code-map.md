@@ -32,3 +32,31 @@
   - 作るとき：`TaskActions.create`
   - 表示と編集：`OpDescriber.swift`、`ios/App/Views/TaskDetailView.swift`
 - ベクター：`testdata/reduce.json` に、そのフィールドを含む例を足す。
+
+## TLA+のモデルとの対応
+
+`spec/OrgTaskSync.tla`は、Emacsの同期の手順を写したモデルである。何を確かめたかは`docs/decisions/exp-formal.md`にある。モデルは`emacs/org-tasksync.el`と手で合わせている。同期の手順を変えたら、この表の同じ行の演算子も変え、`spec/check.sh`でTLCを動かす。CIはモデルを調べるが、モデルとコードがずれたことは検出しない。直し忘れると、TLCは古い設計を確かめ続ける。
+
+| `spec/OrgTaskSync.tla` | `emacs/org-tasksync.el` |
+| --- | --- |
+| `Merge`、`Node` | `org-tasksync-reduce`、`org-tasksync--set-field` |
+| `Key`、`Less` | `org-tasksync--op<` |
+| `EffParent`、`Walk` | `org-tasksync--tree`、`org-tasksync-effective-parent` |
+| `Derive` | `org-tasksync-effective-file`、`org-tasksync-effectively-archived-p`、`org-tasksync--ancestors` |
+| `Stamp`、`MaxTs` | `org-tasksync--number-ops` |
+| `SyncF` | `org-tasksync-sync-local` |
+| `SyncF`の`ent` | `org-tasksync--collect`、`org-tasksync--take-file` |
+| `DiffOps` | `org-tasksync--diff-entry`、`org-tasksync--field-ops`、`org-tasksync--move-ops`、`org-tasksync--merged-place-p` |
+| `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--moved-away-with-ancestor-p` |
+| `SortIds`、`Before` | `org-tasksync--ids-to-write` |
+| `ApplyAll` | `org-tasksync--apply` |
+| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p`、`org-tasksync--outcome` |
+| `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--shown-outcome` |
+| `PlaceAbsent` | `org-tasksync--place-absent`、`org-tasksync--insert-new` |
+| `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
+| `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync--record-hidden`、`org-tasksync-cached` |
+| `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |
+| `Shown` | `org-tasksync--read-entry`での読み返し |
+| `EditVal`、`ToggleArchive`、`Refile`、`Delete`、`Add`、`Save` | ユーザーの操作。`org-tasksync-fuzz--emacs-step`と同じ種類 |
+| `PhoneAction` | iPhoneアプリの操作。`org-tasksync-fuzz--iphone-step`と同じ種類 |
+| `Deliver` | ログの転送。`git pull`やSyncthing |
