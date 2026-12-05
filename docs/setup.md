@@ -130,6 +130,7 @@ GitHub の Settings → Developer settings → Fine-grained personal access toke
 
 - 転送方法：GitHub
 - オーナー / リポジトリ名 / ブランチ（`main`）/ ログのフォルダ（`log`）
+  - ログのフォルダは、Emacs側と同じ `log` にします。Emacsは `org-tasksync-directory` の下の `log` を読み書きするので、ほかのフォルダにすると、どのEmacsも読まない別の履歴ができます。アプリはこの食い違いを検出できず、エラーも出ません。
 - アクセストークン
 - この端末の名前：既定は `iphone`。英数字と `-` `_` で付けます。最初の操作を記録するまでのみ変更できます。アプリを入れ直すと、同じ名前でも別の `writer` として記録されるので、名前が重なっても問題はありません。
 - 暗号化：使う場合はオンにして鍵を入れます（「新しい鍵を作る」で作った鍵をコピーし、Emacs の `org-tasksync-encryption-key` にも設定します）。
