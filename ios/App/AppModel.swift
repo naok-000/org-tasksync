@@ -105,7 +105,7 @@ final class AppModel {
 
     // MARK: Actions
 
-    /// Record `drafts`.  Return false, with the reason in `phase`, when nothing
+    /// Record `drafts`.  Return false, with the reason in `actionError`, when nothing
     /// was recorded; the caller then keeps what the user typed.
     @discardableResult
     func perform(_ drafts: [OpDraft]) -> Bool {

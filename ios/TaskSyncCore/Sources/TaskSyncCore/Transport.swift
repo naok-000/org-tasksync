@@ -149,7 +149,11 @@ public struct GitHubTransport: LogTransport {
         r.httpBody = try JSONEncoder().encode(body)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, status) = try await send(r)
-        if status == 409 || status == 422 { throw TransportError.conflict }
+        // 409: the sha is not the current one.  422 with a message about the sha:
+        // the file exists and no sha was given.  Other 422s are real errors.
+        if status == 409 || (status == 422 && Self.message(data).localizedCaseInsensitiveContains("sha")) {
+            throw TransportError.conflict
+        }
         guard status == 200 || status == 201 else { throw TransportError.http(status, Self.message(data)) }
         struct Response: Decodable {
             struct Content: Decodable { var sha: String }

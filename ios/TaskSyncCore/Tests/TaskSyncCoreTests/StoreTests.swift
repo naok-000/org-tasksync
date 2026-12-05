@@ -195,6 +195,24 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(phone.state.nodes["m"])
     }
 
+    /// Encrypted lines not sent yet keep their bytes: a key that becomes invalid
+    /// does not turn them into plaintext, and setting the key again does not
+    /// encrypt them with a new nonce, which a retry of a lost reply would reject.
+    func testUnsentEncryptedLinesKeepTheirBytes() throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(UUID().uuidString.utf8) + Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.dropFirst(36).reversed()) }
+        }
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = Reversing()
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        let line = phone.ownLines.first!
+        phone.cipher = nil
+        XCTAssertEqual(phone.ownLines.first, line)
+        phone.cipher = Reversing()
+        XCTAssertEqual(phone.ownLines.first, line)
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -85,12 +85,18 @@ public enum TaskActions {
             if let s = node.scheduledTimestamp, s.repeater == nil {
                 drafts.append(.set(node.id, "scheduled", .null))
             }
-            var body = node.body
-            for (range, ts) in OrgTimestamp.repeatingActive(in: body).reversed() {
-                body.replaceSubrange(range, with: ts.repeated(now: now).orgString)
+            func shifted(_ text: String) -> String {
+                var text = text
+                for (range, ts) in OrgTimestamp.repeatingActive(in: text).reversed() {
+                    text.replaceSubrange(range, with: ts.repeated(now: now).orgString)
+                }
+                return text
             }
-            if body != node.body {
-                drafts.append(.set(node.id, "body", .string(body), base: node.bodyKey))
+            if shifted(node.title) != node.title {
+                drafts.append(.set(node.id, "title", .string(shifted(node.title))))
+            }
+            if shifted(node.body) != node.body {
+                drafts.append(.set(node.id, "body", .string(shifted(node.body)), base: node.bodyKey))
             }
             // org sets the state given by REPEAT_TO_STATE, or else, with the default
             // org-todo-repeat-to-state (nil), the first keyword; the Emacs-wide
@@ -117,7 +123,7 @@ public enum TaskActions {
 
     /// Dismiss a body that lost a concurrent edit (§5.3).
     public static func resolve(_ conflict: Conflict, of node: TaskNode) -> [OpDraft] {
-        [.set(node.id, TaskNode.conflictField(conflict.stamp.key), .string("resolved"))]
+        [.set(node.id, TaskNode.conflictField(conflict.stamp.key), .string(TaskNode.resolved))]
     }
 
     public static func unarchive(_ node: TaskNode) -> [OpDraft] {

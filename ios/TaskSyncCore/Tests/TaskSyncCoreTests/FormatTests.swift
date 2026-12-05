@@ -76,4 +76,15 @@ final class CodecTests: XCTestCase {
         XCTAssertEqual(LineCodec.decode(Substring(line), writer: op.dev, cipher: nil), .undecryptable)
     }
     #endif
+
+    /// Same lines as the Emacs test org-tasksync-test-duplicate-key-content.
+    func testDuplicateKeyContent() throws {
+        let data = try testdata("format.json")
+        for c in data["duplicate_lines"]!.arrayValue! {
+            let o = c.objectValue!
+            let text = o["lines"]!.arrayValue!.compactMap(\.stringValue).joined(separator: "\n") + "\n"
+            let ops = LineCodec.parse(text, writer: "iphone@bbbbbb", cipher: nil).ops
+            XCTAssertEqual(Reducer.reduce(ops).duplicateKeyOps, o["dropped"]!.integral, o["name"]!.stringValue!)
+        }
+    }
 }

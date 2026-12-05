@@ -31,6 +31,18 @@ public struct Op: Hashable, Sendable, Codable {
         self.ts = ts; self.dev = dev; self.seq = seq
     }
 
+    /// Whether two ops under one (dev, seq) are the same (§3): numbers count by
+    /// value, as the Emacs package compares them.
+    public func sameContent(as other: Op) -> Bool {
+        func canonical(_ o: Op) -> Op {
+            var c = o
+            c.value = o.value?.canonical
+            c.fields = o.fields?.mapValues(\.canonical)
+            return c
+        }
+        return canonical(self) == canonical(other)
+    }
+
     /// Identity of an operation, and the form of `base`: "dev:seq".
     public var key: String { "\(dev):\(seq)" }
 

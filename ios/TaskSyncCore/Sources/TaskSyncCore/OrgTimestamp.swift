@@ -62,6 +62,7 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
     public init?(string: String) {
         let parts = string.split(separator: "-")
         guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts.allSatisfy({ $0.allSatisfy(\.isASCIIDigit) }),
               let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
               (1...12).contains(m), d >= 1, d <= CivilDate(year: y, month: m + 1, day: 0).day
         else { return nil }

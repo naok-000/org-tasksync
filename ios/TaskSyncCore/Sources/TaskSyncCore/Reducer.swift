@@ -42,21 +42,25 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
 
     public var scheduledTimestamp: OrgTimestamp? { scheduled.flatMap { OrgTimestamp($0) } }
     public var deadlineTimestamp: OrgTimestamp? { deadline.flatMap { OrgTimestamp($0) } }
-    /// org repeats an entry when its planning dates or the active timestamps in
-    /// its body have a repeater.
+    /// org repeats an entry when its planning dates, or the active timestamps
+    /// in its title or body, have a repeater.
     public var isRepeating: Bool {
         scheduledTimestamp?.repeater != nil || deadlineTimestamp?.repeater != nil
+            || !OrgTimestamp.repeatingActive(in: title).isEmpty
             || !OrgTimestamp.repeatingActive(in: body).isEmpty
     }
 
     /// Conflicts no device has dealt with yet (§5.3).
     public var openConflicts: [Conflict] {
-        conflicts.filter { extra[TaskNode.conflictField($0.stamp.key)] != .string("resolved") }
+        conflicts.filter { extra[TaskNode.conflictField($0.stamp.key)] != .string(TaskNode.resolved) }
     }
 
     /// Field recording that the conflict with `key` was dealt with.
-    public static func conflictField(_ key: String) -> String { "conflict:" + key }
-    public static func isConflictField(_ field: String) -> Bool { field.hasPrefix("conflict:") }
+    static let conflictPrefix = "conflict:"
+    /// Value of a conflict field once the conflict is dealt with (§5.3).
+    public static let resolved = "resolved"
+    public static func conflictField(_ key: String) -> String { conflictPrefix + key }
+    public static func isConflictField(_ field: String) -> Bool { field.hasPrefix(conflictPrefix) }
 
     /// Key of the op that set the body: what an edit of the body uses as `base`.
     public var bodyKey: String? { stamps["body"]?.key }
@@ -267,7 +271,7 @@ public enum Reducer {
         for op in ops {
             switch byKey[op.key] {
             case .none: byKey[op.key] = op
-            case .some(let prev?) where prev != op: byKey[op.key] = .some(nil)
+            case .some(let prev?) where !prev.sameContent(as: op): byKey[op.key] = .some(nil)
             default: break
             }
         }

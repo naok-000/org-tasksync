@@ -119,4 +119,14 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-12 +1w")),
                                 .set("t", "todo", .string("TODO"))])
     }
+
+    /// org shifts a repeating timestamp in the heading too; checked with org-todo.
+    func testCompletingShiftsRepeatingTimestampInTitle() {
+        let state = Reducer.reduce([Op(op: .create, id: "t", parent: nil, file: "inbox.org",
+                                       fields: ["title": .string("Pay rent <2026-12-05 Sat +1w>"), "todo": .string("TODO")],
+                                       ts: "2026-12-01T00:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)])
+        let drafts = TaskActions.complete(state.nodes["t"]!, keywords: state.keywords,
+                                          now: LocalDateTime(string: "2026-12-05 09:00")!)
+        XCTAssertEqual(drafts, [.set("t", "title", .string("Pay rent <2026-12-12 Sat +1w>"))])
+    }
 }

@@ -10,6 +10,16 @@ public enum JSONValue: Hashable, Sendable, Codable {
     case array([JSONValue])
     case object([String: JSONValue])
 
+    /// The same value with integral doubles as ints, so that 2.0 equals 2.
+    public var canonical: JSONValue {
+        switch self {
+        case .double(let d) where d == d.rounded() && abs(d) < 9e15: return .int(Int(d))
+        case .array(let a): return .array(a.map(\.canonical))
+        case .object(let o): return .object(o.mapValues(\.canonical))
+        default: return self
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() {

@@ -33,7 +33,8 @@ public final class TaskStore {
         /// Other writers' logs by file name.
         var remote: [String: RemoteLog] = [:]
         var lastSync: Date?
-        /// Largest op timestamp seen, so that a shorter copy of a log cannot move
+        /// Largest op timestamp seen, so that a log read in a shorter form, as after
+        /// a branch reset, cannot move
         /// the clock back (§5.1).
         var lastTs: String?
     }
@@ -69,6 +70,9 @@ public final class TaskStore {
 
     struct DestinationChanged: Error {}
 
+    /// The encoded own lines, as they will be sent.
+    var ownLines: [String] { data.own.map(\.line) }
+
     public var cipher: LineCipher? {
         didSet {
             // Lines we could not read before may be readable with the new key.
@@ -79,15 +83,18 @@ public final class TaskStore {
         }
     }
 
-    /// Encode the own lines not sent yet with the current cipher, so that lines
-    /// recorded before encryption was turned on do not go out in plaintext.
-    /// Sent lines stay as they are: logs are append-only (§1).
+    /// Encrypt the plaintext own lines not sent yet, so that lines recorded
+    /// before encryption was turned on do not go out in plaintext.  Lines are
+    /// never decrypted or encrypted again: a sent line may lack its reply, and
+    /// the retry must send the same bytes.  Sent lines stay: logs are append-only (§1).
     private func reencodeUnsent() {
+        guard let cipher else { return }
         var sentPerFile = data.pushed.mapValues(\.lines)
         var changed = false
         for i in data.own.indices {
             let file = data.own[i].file
             if let n = sentPerFile[file], n > 0 { sentPerFile[file] = n - 1; continue }
+            guard !data.own[i].line.hasPrefix(LineCodec.encryptedPrefix) else { continue }
             if let line = try? LineCodec.encode(data.own[i].op, cipher: cipher), line != data.own[i].line {
                 data.own[i].line = line
                 changed = true
@@ -262,15 +269,19 @@ public final class TaskStore {
         // Logs gone from the listing are dropped, as Emacs loses them on a pull:
         // every device then reads the same files.
         data.remote = data.remote.filter { name, _ in files.contains { $0.name == name } }
+        // Files fetched before a failing one are kept, so the state and the clock
+        // must include them whether or not the loop finishes
+        defer {
+            rebuild()
+            if let ts = state.maxTs, ts > (data.lastTs ?? "") { data.lastTs = ts }
+            save()
+        }
         for f in files {
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
             try checkDestination(gen)
             data.remote[f.name] = RemoteLog(sha: f.sha, parsed: LineCodec.parse(text, writer: w, cipher: cipher))
         }
-        rebuild()
-        if let ts = state.maxTs, ts > (data.lastTs ?? "") { data.lastTs = ts }
-        save()
     }
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
