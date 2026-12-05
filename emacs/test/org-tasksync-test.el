@@ -1209,6 +1209,26 @@ edited here meanwhile is not taken back."
         (should (= 1 (cl-count "create" (org-tasksync--read-all-ops)
                                :key #'org-tasksync-op-op :test #'equal)))))))
 
+(ert-deftest org-tasksync-test-listed-file-renamed-outside-emacs ()
+  "Headings of a listed file renamed outside Emacs come back once it is read."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--write-org "home.org" "* TODO 家事\n")
+      (let ((org-agenda-files (list (org-tasksync-test--file "work.org")
+                                    (org-tasksync-test--file "home.org"))))
+        (org-tasksync-test--sync)
+        (let ((id (org-tasksync-test--id-of "work.org" "仕事")))
+          (kill-buffer (find-file-noselect (org-tasksync-test--file "work.org")))
+          (rename-file (org-tasksync-test--file "work.org") (org-tasksync-test--file "projects.org"))
+          (org-tasksync-sync-local)
+          (should (org-tasksync-test--get id "archived"))
+          (setq org-agenda-files (list (org-tasksync-test--file "projects.org")
+                                       (org-tasksync-test--file "home.org")))
+          (org-tasksync-test--sync)
+          (should-not (org-tasksync-test--get id "archived"))
+          (should (equal "projects.org" (org-tasksync-effective-file (org-tasksync-test--state) id))))))))
+
 (ert-deftest org-tasksync-test-file-that-is-its-own-archive-is-synced ()
   (org-tasksync-test--with-sandbox
     (let ((org-archive-location "::* Archive"))
