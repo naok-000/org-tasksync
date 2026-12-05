@@ -45,31 +45,7 @@ TLCは、初期状態から、許された一歩をどう並べても到達で�
 
 ### モデルとコードの対応
 
-コードを変えたら、対応する演算子も同じように変える。
-
-| `spec/OrgTaskSync.tla` | `emacs/org-tasksync.el` |
-| --- | --- |
-| `Merge`、`Node` | `org-tasksync-reduce`、`org-tasksync--set-field` |
-| `Key`、`Less` | `org-tasksync--op<` |
-| `EffParent`、`Walk` | `org-tasksync--tree`、`org-tasksync-effective-parent` |
-| `Derive` | `org-tasksync-effective-file`、`org-tasksync-effectively-archived-p`、`org-tasksync--ancestors` |
-| `Stamp`、`MaxTs` | `org-tasksync--number-ops` |
-| `SyncF` | `org-tasksync-sync-local` |
-| `SyncF`の`ent` | `org-tasksync--collect`、`org-tasksync--take-file` |
-| `DiffOps` | `org-tasksync--diff-entry`、`org-tasksync--field-ops`、`org-tasksync--move-ops`、`org-tasksync--merged-place-p` |
-| `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--moved-away-with-ancestor-p` |
-| `SortIds`、`Before` | `org-tasksync--ids-to-write` |
-| `ApplyAll` | `org-tasksync--apply` |
-| `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p`、`org-tasksync--outcome` |
-| `UpdatePresent` | `org-tasksync--update-present`、`org-tasksync--move-into-place`、`org-tasksync--buffer-with-id`、`org-tasksync--update-in-place`、`org-tasksync--shown-outcome` |
-| `PlaceAbsent` | `org-tasksync--place-absent`、`org-tasksync--insert-new` |
-| `WriteFields` | `org-tasksync--write-entry`、`org-tasksync--write-heading-line` |
-| `Record`、`Cached`、`NoCached` | `org-tasksync--record-in-cache`、`org-tasksync--record-hidden`、`org-tasksync-cached` |
-| `Sub`、`MoveSub`、`DelSub` | `org-tasksync--cut-subtree`、`org-tasksync--insert-subtree`、`org-tasksync--goto-insertion-point` |
-| `Shown` | `org-tasksync--read-entry`での読み返し |
-| `EditVal`、`ToggleArchive`、`Refile`、`Delete`、`Add`、`Save` | ユーザーの操作。`org-tasksync-fuzz--emacs-step`と同じ種類 |
-| `PhoneAction` | iPhoneアプリの操作。`org-tasksync-fuzz--iphone-step`と同じ種類 |
-| `Deliver` | ログの転送。`git pull`やSyncthing |
+`spec/OrgTaskSync.tla`の演算子と、それが写す`emacs/org-tasksync.el`の関数の対応表は、`docs/code-map.md`の「TLA+のモデルとの対応」にある。
 
 ### モデルにしていないもの
 
@@ -106,7 +82,7 @@ VISIONの2の1、どこで操作しても最終的に全端末で同じ状態に
 | `MCSmall`で`ClockJump`を`TRUE`にしたもの | 同上 | 同上 | 2,270,601 | 583,781 | 14 | 5分52秒 |
 | `MCWide` | F1に見出し1、その下に見出し2、F2に見出し3 | ユーザーの操作3回、同期3回 | TBD | TBD | TBD | TBD |
 
-どの構成でも、Orgが`w`を`b`と読み返すこと、iPhoneのアーカイブの取り消し、ログの残り全部を一度に配ることを含む。3つとも、3つの不具合の修正を入れた後のモデルで、違反は見つからなかった。CIの`tla`ジョブは`MCSmall`を調べ、GitHubのランナーで2分40秒かかった。
+どの構成でも、Orgが`w`を`b`と読み返すこと、iPhoneのアーカイブの取り消し、ログの残り全部を一度に配ることを含む。`MCSmall`の2つの実行では、違反は見つからなかった。`ClockJump`の実行は反例5の修正をモデルに入れる前のもので、修正後に測り直す。`MCWide`は、反例5の修正を入れたモデルで調べている途中である。CIの`tla`ジョブは`MCSmall`を調べ、GitHubのランナーで2分40秒かかった。
 
 ### 見つかった反例
 
@@ -193,7 +169,7 @@ TLCが確かめたのは、上の大きさの中で起こりうるすべての�
 
 - 増えたもの：`spec/`の6ファイルと、CIの`tla`ジョブ。
 - `emacs/org-tasksync.el`の変更は、関数1つの追加と、条件の移動だけである。
-- 保守の負担：同期の手順を変えるたびに、対応表の演算子を直し、`spec/check.sh`を動かす必要がある。TLA+を読めない人がこれを続けるのは難しい。直し忘れてもCIは失敗しないので、モデルとコードはずれうる。
+- 保守の負担：同期の手順を変えるたびに、`docs/code-map.md`の対応表の演算子を直し、`spec/check.sh`を動かす必要がある。TLA+を読めない人がこれを続けるのは難しい。直し忘れてもCIは失敗しないので、モデルとコードはずれうる。
 
 ## 未解決の点、やめた案
 
