@@ -1403,11 +1403,11 @@ subtree is in the other copy too."
                          positions)))
                   (merged (funcall at (org-tasksync-effective-parent state id)
                                    (org-tasksync-effective-file state id)))
-                  ;; Before the rewrite that Emacs stopped in, if the cache
-                  ;; was saved with it
-                  (prior (org-tasksync-cached-prior cached))
-                  (old (if prior
-                           (funcall at (nth 1 prior) (nth 2 prior))
+                  ;; With a prior, a sync that stopped before saving every
+                  ;; file moved the heading away from the prior place
+                  (old (if (org-tasksync-cached-prior-read-back cached)
+                           (funcall at (org-tasksync-cached-prior-parent cached)
+                                    (org-tasksync-cached-prior-file cached))
                          (funcall at (org-tasksync-cached-parent cached)
                                   (org-tasksync-cached-file cached)))))
              (when (and (= (length merged) 1) (= (length old) 1)
@@ -1716,10 +1716,15 @@ A field that differs from READ-BACK in the org file is a local edit."
   (parent nil :documentation "effective parent written")
   (file nil :documentation "effective file written")
   (read-back nil :documentation "alist field -> value as org read it back after writing")
-  (written nil :documentation "alist field -> value written, from the merged state")
+  (merged nil :documentation "alist field -> value of the merged state when this heading
+was last recorded as written or shown")
   (body-key nil :documentation "op key of the operation that set the body written")
   (conflicts-seen nil :documentation "op keys of the conflicts that need no new CONFLICT drawer: written, or resolved")
-  (prior nil :documentation "(READ-BACK PARENT FILE) before this sync rewrote the heading, until its file is saved"))
+  (prior-read-back nil :documentation "READ-BACK before this sync recorded the heading
+again, until the org files are saved.  Non-nil exactly while the prior
+slots are kept")
+  (prior-parent nil :documentation "PARENT before this sync, kept with PRIOR-READ-BACK")
+  (prior-file nil :documentation "FILE before this sync, kept with PRIOR-READ-BACK"))
 
 (defun org-tasksync-cached-get (cached field)
   "Value of FIELD in the READ-BACK of CACHED."
@@ -1731,12 +1736,12 @@ A field that differs from READ-BACK in the org file is a local edit."
 While the file of a rewritten heading is not saved yet, the value from
 before the rewrite counts too: Emacs may have stopped in between."
   (or (org-tasksync--same-in-org-p field value (org-tasksync-cached-get cached field))
-      (let ((prior (car (org-tasksync-cached-prior cached))))
+      (let ((prior (org-tasksync-cached-prior-read-back cached)))
         (and prior (let ((cell (assoc field prior)))
                      (org-tasksync--same-in-org-p
                       field value (if cell (cdr cell) (org-tasksync--default field))))))))
 
-(defconst org-tasksync--cache-file-version 4)
+(defconst org-tasksync--cache-file-version 5)
 
 (defun org-tasksync--ensure-cache ()
   "Load the cache unless it is loaded for the current settings."
@@ -1811,23 +1816,27 @@ belong to the current log directory, org directory and device name."
              (current-buffer)))))
 
 (defun org-tasksync--record-in-cache (state id read-back &optional where-read)
-  "Record in the cache that the org files now show ID as in STATE.
-READ-BACK is the entry org reads after writing, or nil to record the
-written values.  Org may read a heading differently from what was written
+  "Record in the cache what the org files contain for ID: the values of ID
+in STATE, as org read them back in READ-BACK.
+READ-BACK is the entry org reads now, or nil to record the merged values
+as read back.  Org may read a heading differently from what was written
 \(a title that starts with a TODO keyword, an unknown keyword, a body
 starting with a drawer); comparing later edits with READ-BACK keeps that
-from looking like an edit.  WHERE-READ non-nil records the place of
-READ-BACK instead of the place of the merged state.  Return the cache entry."
+from looking like an edit.  The place recorded is that of the merged
+state, or with WHERE-READ non-nil the place of READ-BACK: for a heading
+that was not moved, because its target file is deferred or its parent is
+not there (waiting).  The cache entry before goes to the prior slots.
+Return the cache entry."
   (let* ((node (org-tasksync--node state id))
          (before (gethash id (org-tasksync--cache)))
-         (written (cl-loop for f in org-tasksync-fields
-                           collect (cons f (org-tasksync-node-get node f)))))
+         (merged (cl-loop for f in org-tasksync-fields
+                          collect (cons f (org-tasksync-node-get node f)))))
     (puthash id
              (org-tasksync-cached--make
               :id id
-              :prior (and before (list (org-tasksync-cached-read-back before)
-                                       (org-tasksync-cached-parent before)
-                                       (org-tasksync-cached-file before)))
+              :prior-read-back (and before (org-tasksync-cached-read-back before))
+              :prior-parent (and before (org-tasksync-cached-parent before))
+              :prior-file (and before (org-tasksync-cached-file before))
               :parent (if where-read (org-tasksync-entry-parent read-back)
                         (org-tasksync-effective-parent state id))
               :file (if where-read (org-tasksync-entry-file read-back)
@@ -1835,8 +1844,8 @@ READ-BACK instead of the place of the merged state.  Return the cache entry."
               :read-back (if read-back
                              (cl-loop for f in org-tasksync-fields
                                       collect (cons f (org-tasksync-entry-get read-back f)))
-                           written)
-              :written written
+                           merged)
+              :merged merged
               :body-key (org-tasksync--body-key node)
               :conflicts-seen (mapcar (lambda (c) (plist-get c :key))
                                         (org-tasksync-node-conflicts node)))
@@ -2125,8 +2134,9 @@ merged state, when there is one (otherwise the edit is known already)."
          (file (org-tasksync-entry-file entry))
          (at (lambda (p f) (org-tasksync--same-place-p parent file p f))))
     (unless (or (funcall at (org-tasksync-cached-parent cached) (org-tasksync-cached-file cached))
-                (let ((prior (org-tasksync-cached-prior cached)))
-                  (and prior (funcall at (nth 1 prior) (nth 2 prior))))
+                (and (org-tasksync-cached-prior-read-back cached)
+                     (funcall at (org-tasksync-cached-prior-parent cached)
+                              (org-tasksync-cached-prior-file cached)))
                 (org-tasksync--merged-place-p state id at))
       (list (org-tasksync--make-op "move" id :parent parent :file file)))))
 
@@ -2220,7 +2230,7 @@ chose to discard local changes: step 4 writes those headings again."
                             (not (org-tasksync-cached-get cached "archived"))
                             ;; Rewritten by a sync that stopped before saving
                             ;; every file: step 4 writes it again.
-                            (not (org-tasksync-cached-prior cached))
+                            (not (org-tasksync-cached-prior-read-back cached))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
                             ;; Absent from both files while the merged state moves
@@ -2340,14 +2350,14 @@ the `ts' of this device."
 (defun org-tasksync--cache-current-p (id node entry)
   "Non-nil if the cache records NODE as written for ID, and ENTRY as read back."
   (let ((cached (gethash id (org-tasksync--cache))))
-    (and cached (org-tasksync-cached-written cached)
+    (and cached (org-tasksync-cached-merged cached)
          (equal (org-tasksync-cached-parent cached) (org-tasksync-entry-parent entry))
          (equal (org-tasksync-cached-file cached) (org-tasksync-entry-file entry))
          (equal (org-tasksync-cached-body-key cached) (org-tasksync--body-key node))
-         ;; WRITTEN and the node both hold values from the logs, READ-BACK and
+         ;; MERGED and the node both hold values from the logs, READ-BACK and
          ;; ENTRY both values read from org: no `org-tasksync--same-in-org-p'.
          (cl-every (lambda (cell) (equal (cdr cell) (org-tasksync-node-get node (car cell))))
-                   (org-tasksync-cached-written cached))
+                   (org-tasksync-cached-merged cached))
          (cl-every (lambda (cell) (equal (cdr cell) (org-tasksync-entry-get entry (car cell))))
                    (org-tasksync-cached-read-back cached)))))
 
@@ -2599,8 +2609,8 @@ only this device has it."
            (when entry
              (let* ((before (gethash id (org-tasksync--cache)))
                     (cached (org-tasksync--record-in-cache state id entry t)))
-               (setf (org-tasksync-cached-written cached)
-                     (and before (org-tasksync-cached-written before))
+               (setf (org-tasksync-cached-merged cached)
+                     (and before (org-tasksync-cached-merged before))
                      (org-tasksync-cached-conflicts-seen cached)
                      (and before (org-tasksync-cached-conflicts-seen before)))
                ;; The body shown is the merged one when step 3 recorded it as
@@ -2685,7 +2695,10 @@ ALL-OPS are the ops read in step 1."
       (when (org-tasksync--run-touched run) (org-tasksync--save-cache)))
     (org-tasksync--save-touched run)
     (unless (org-tasksync--run-held run)
-      (maphash (lambda (_id cached) (setf (org-tasksync-cached-prior cached) nil))
+      (maphash (lambda (_id cached)
+                 (setf (org-tasksync-cached-prior-read-back cached) nil
+                       (org-tasksync-cached-prior-parent cached) nil
+                       (org-tasksync-cached-prior-file cached) nil))
                (org-tasksync--cache))
       (org-tasksync--save-cache)
       (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas)))
