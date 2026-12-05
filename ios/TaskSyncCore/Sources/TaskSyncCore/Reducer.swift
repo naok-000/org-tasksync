@@ -229,7 +229,11 @@ public struct TaskState: Sendable {
 
     public func children(of id: String?) -> [TaskNode] {
         visibleNodes.filter { effectiveParents[$0.id] == id }
-            .sorted { ($0.createdStamp?.ts ?? "", $0.id) < ($1.createdStamp?.ts ?? "", $1.id) }
+            // Creation order, as Emacs inserts new headings (protocol §5 order, then id)
+            .sorted {
+                let a = $0.createdStamp, b = $1.createdStamp
+                return (a?.ts ?? "", a?.dev ?? "", a?.seq ?? 0, $0.id) < (b?.ts ?? "", b?.dev ?? "", b?.seq ?? 0, $1.id)
+            }
     }
 
     /// Ids of `id` and everything below it.

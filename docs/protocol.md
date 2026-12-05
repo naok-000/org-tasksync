@@ -100,6 +100,8 @@ Emacs パッケージ（`emacs/org-tasksync.el`）と iOS アプリ（`ios/`）�
 
 ### 3.3 端末の設定
 
+`#` で始まる ID は、org ファイルに書かない擬似的な見出しのために予約する。どの端末も、`#` で始まる ID の見出しを表示せず、org ファイルにも書かない。今使っているのは `#config/<writer>` だけである。
+
 ID が `#config/<writer>` の擬似的な見出しに、その `writer` の設定を置く。各端末は自分の `writer` の ID にだけ書く。
 
 - `keywords`：`{"active":["TODO",…],"done":["DONE","CANCELLED"]}`。Emacs が自分の `org-todo-keywords` を書く。
@@ -122,8 +124,9 @@ DATE [HH:MM[-HH:MM]] [REPEATER] [WARNING]
 
 - REPEATER: `+N単位` / `++N単位` / `.+N単位`（単位は `h d w m y`）。習慣の `/3d` も付けられる。
 - WARNING: `-N単位` / `--N単位`。
-- 時刻は 2 桁にそろえる（`9:00` は `09:00`）。
+- 時刻は 2 桁にそろえる（`9:00` は `09:00`）。REPEATER の数は先頭の 0 を除く（`+01w` は `+1w`）。
 - 日付は端末のローカル時刻として扱う。org と同じく、タイムゾーンを持たない。
+- 読む側は、先頭が日付でない値と、月が 1〜12、日が 1〜31 の範囲にない値を、日付がないものとして扱う。範囲にない時刻、REPEATER、WARNING は除く。曜日と、知らない語も除く。`testdata/format.json` に例がある。
 
 ## 5. 状態の組み立て（マージ）
 

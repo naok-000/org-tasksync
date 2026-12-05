@@ -34,6 +34,24 @@
 ;;   4. write the merged state into the org files (`org-tasksync--apply').
 ;; The cache `org-tasksync-cache-file' remembers what step 4 wrote, so
 ;; that step 3 can tell local edits from changes made by other devices.
+;;
+;; Terms used in names and comments:
+;;   writer        "DEVICE@INSTALL", the author of a log (protocol §1).
+;;   op            one operation, a line of a log (`org-tasksync-op').
+;;   op key        "DEV:SEQ", which identifies an op; the protocol's `base'
+;;                 of a body edit is the op key of the body it replaced.
+;;   stamp         the op that last set a field, kept per field of a node.
+;;   merged state  the result of all ops (`org-tasksync-state'); a node
+;;                 (`org-tasksync-node') per heading id.
+;;   entry         a heading as read from an org buffer (`org-tasksync-entry').
+;;   cache         per heading, what this device last wrote and read back
+;;                 (`org-tasksync-cached', in `org-tasksync--cache').
+;;   deferred file a file whose buffer has unsaved changes; a sync neither
+;;                 reads nor writes it.
+;;   internal id   an id starting with "#", for pseudo headings such as
+;;                 "#config/WRITER"; they are never written into org files.
+;;   conflict      a body that lost to a concurrent edit; Emacs shows it as
+;;                 a CONFLICT drawer.
 
 ;;; Code:
 
@@ -53,6 +71,9 @@
   "Directory holding the synchronized logs (it contains log/).
 Usually a clone of a private Git repository."
   :type '(choice (const nil) directory))
+
+(defconst org-tasksync--device-re "[A-Za-z0-9_-]\\{1,64\\}"
+  "Device names (protocol §1).")
 
 (defcustom org-tasksync-device
   (let ((name (replace-regexp-in-string
@@ -154,7 +175,7 @@ records nothing and asks; see `org-tasksync-accept-bulk-changes' and
   "Prefix of the pseudo headings that carry each device's settings.")
 
 (defconst org-tasksync--log-file-re
-  "\\`\\([A-Za-z0-9_-]\\{1,64\\}@[a-z0-9]\\{6,16\\}\\)\\.\\([0-9]\\{4\\}-[0-9]\\{2\\}\\)\\.jsonl\\'"
+  (concat "\\`\\(" org-tasksync--device-re "@[a-z0-9]\\{6,16\\}\\)\\.\\([0-9]\\{4\\}-[0-9]\\{2\\}\\)\\.jsonl\\'")
   "Log file names: WRITER.YYYY-MM.jsonl, where WRITER is DEVICE@INSTALL.")
 
 (defvar org-tasksync--applying nil
@@ -218,7 +239,7 @@ read later, as hybrid logical clocks require (protocol §5.1).")
 (defun org-tasksync--device-name ()
   "Return `org-tasksync-device' after checking that it is a valid name."
   (unless (and (stringp org-tasksync-device)
-               (string-match-p "\\`[A-Za-z0-9_-]\\{1,64\\}\\'" org-tasksync-device))
+               (string-match-p (concat "\\`" org-tasksync--device-re "\\'") org-tasksync-device))
     (user-error "org-tasksync: invalid device name %S (use only A-Z a-z 0-9 _ -)"
                 org-tasksync-device))
   org-tasksync-device)
@@ -247,6 +268,10 @@ read later, as hybrid logical clocks require (protocol §5.1).")
 
 ;;;; Time
 
+(defconst org-tasksync--ts-re
+  "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)T\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\)\\.\\([0-9]\\{3\\}\\)Z\\'"
+  "Operation timestamps (protocol §3), with a group for each number.")
+
 (defun org-tasksync--now-ms ()
   (car (time-convert nil 1000)))
 
@@ -257,7 +282,7 @@ read later, as hybrid logical clocks require (protocol §5.1).")
 (defun org-tasksync--ts-to-ms (ts)
   "Milliseconds since 1970 of operation timestamp TS, or 0 if it is malformed."
   (if (and (stringp ts)
-           (string-match "\\`\\([0-9]\\{4\\}\\)-\\([0-9]\\{2\\}\\)-\\([0-9]\\{2\\}\\)T\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\):\\([0-9]\\{2\\}\\)\\.\\([0-9]\\{3\\}\\)Z\\'" ts))
+           (string-match org-tasksync--ts-re ts))
       (let ((n (lambda (i) (string-to-number (match-string i ts)))))
         (+ (* 1000 (car (time-convert
                          (encode-time (list (funcall n 6) (funcall n 5) (funcall n 4)
@@ -266,10 +291,6 @@ read later, as hybrid logical clocks require (protocol §5.1).")
                          1)))
            (funcall n 7)))
     0))
-
-(defconst org-tasksync--ts-re
-  "\\`[0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}T[0-9]\\{2\\}:[0-9]\\{2\\}:[0-9]\\{2\\}\\.[0-9]\\{3\\}Z\\'"
-  "Operation timestamps (protocol §3).")
 
 ;;;; Operations
 
@@ -318,6 +339,10 @@ read later, as hybrid logical clocks require (protocol §5.1).")
            (lambda (a b) (string< (car a) (car b)))))
     ("archived" (and value (not (eq value :false)) t))
     (_ value)))
+
+(defun org-tasksync--default (field)
+  "Value of FIELD when no operation set it."
+  (org-tasksync--normalize field nil))
 
 (defun org-tasksync--value-to-json (field value)
   "VALUE of FIELD in the form `json-serialize' writes as protocol §3.2 says."
@@ -772,7 +797,7 @@ the SIZE-BEFORE bytes before them were all parsed already."
 
 (defun org-tasksync-node-get (node field)
   (gethash field (org-tasksync-node-values node)
-           (org-tasksync--normalize field nil)))
+           (org-tasksync--default field)))
 
 (defun org-tasksync--set-field (node field value op &optional fill-only)
   "Set FIELD of NODE to VALUE, as done by OP.
@@ -916,32 +941,40 @@ node with the smallest id of a cycle left by concurrent moves."
 
 ;;;; Timestamps
 
-(defconst org-tasksync--time-re
-  "\\`\\([0-9]\\{1,2\\}\\):\\([0-9]\\{2\\}\\)\\(?:-\\([0-9]\\{1,2\\}\\):\\([0-9]\\{2\\}\\)\\)?\\'")
+(defconst org-tasksync--date-re
+  "\\`[0-9]\\{4\\}-\\(0[1-9]\\|1[0-2]\\)-\\(0[1-9]\\|[12][0-9]\\|3[01]\\)\\'")
+(defconst org-tasksync--clock-re "\\`\\([01]?[0-9]\\|2[0-3]\\):\\([0-5][0-9]\\)\\'")
 (defconst org-tasksync--repeater-re
-  "\\`\\(?:\\.\\+\\|\\+\\+\\|\\+\\)[0-9]+[hdwmy]\\(?:/[0-9]+[hdwmy]\\)?\\'")
+  "\\`\\(\\.\\+\\|\\+\\+\\|\\+\\)\\([0-9]+\\)\\([hdwmy]\\)\\(/[0-9]+[hdwmy]\\)?\\'")
 (defconst org-tasksync--warning-re "\\`--?[0-9]+[hdwmy]\\'")
 
+(defun org-tasksync--clock (token)
+  "TOKEN such as \"9:05\" as \"09:05\", or nil if it is not a time of day."
+  (and (string-match org-tasksync--clock-re token)
+       (format "%02d:%s" (string-to-number (match-string 1 token)) (match-string 2 token))))
+
 (defun org-tasksync-ts-normalize (s)
-  "Normalize org timestamp S (\"<2026-12-05 Sat 9:00 +1w>\") to protocol form."
-  (when (and (stringp s)
-             (string-match "\\([0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}\\)" s))
-    (let* ((date (match-string 1 s))
-           (rest (substring s (match-end 0)))
-           (tokens (split-string (replace-regexp-in-string "[]<>[]" " " rest) "[ \t]+" t))
-           time rep warn)
-      (dolist (tok tokens)
+  "Normalize org timestamp S (\"<2026-12-05 Sat 9:00 +1w>\") to protocol form.
+Return nil when S does not start with a valid date.  Day names and unknown
+tokens are dropped.  The iPhone app parses timestamps the same way
+\(testdata/format.json)."
+  (let ((tokens (and (stringp s)
+                     (split-string (replace-regexp-in-string "[]<>[]" " " s) "[ \t]+" t)))
+        time rep warn)
+    (when (and tokens (string-match-p org-tasksync--date-re (car tokens)))
+      (dolist (tok (cdr tokens))
         (cond
-         ((and (not time) (string-match org-tasksync--time-re tok))
-          (setq time (concat (format "%02d:%s" (string-to-number (match-string 1 tok))
-                                     (match-string 2 tok))
-                             (if (match-string 3 tok)
-                                 (format "-%02d:%s" (string-to-number (match-string 3 tok))
-                                         (match-string 4 tok))
-                               ""))))
-         ((and (not rep) (string-match-p org-tasksync--repeater-re tok)) (setq rep tok))
+         ((and (not time) (string-match-p "\\`[0-9].*:" tok)
+               (org-tasksync--clock (car (split-string tok "-"))))
+          (let* ((parts (split-string tok "-"))
+                 (end (and (cdr parts) (org-tasksync--clock (cadr parts)))))
+            (setq time (concat (org-tasksync--clock (car parts)) (if end (concat "-" end) "")))))
+         ((and (not rep) (string-match org-tasksync--repeater-re tok))
+          (setq rep (concat (match-string 1 tok)
+                            (number-to-string (string-to-number (match-string 2 tok)))
+                            (match-string 3 tok) (or (match-string 4 tok) ""))))
          ((and (not warn) (string-match-p org-tasksync--warning-re tok)) (setq warn tok))))
-      (string-join (delq nil (list date time rep warn)) " "))))
+      (string-join (delq nil (list (car tokens) time rep warn)) " "))))
 
 (defun org-tasksync-ts-to-org (ts)
   "Convert normalized TS into an active org timestamp string."
@@ -998,7 +1031,7 @@ opened in BODY, gets a leading space."
 
 (defun org-tasksync-entry-get (entry field)
   (gethash field (org-tasksync-entry-values entry)
-           (org-tasksync--normalize field nil)))
+           (org-tasksync--default field)))
 
 (defun org-tasksync--read-properties ()
   (let ((range (org-get-property-block)) props)
@@ -1238,14 +1271,17 @@ Return non-nil on success."
     (when (eobp) (insert "\n"))))
 
 (defun org-tasksync--write-heading-line (values archived-tag)
+  "Rewrite the heading line at point from the field VALUES (a hash table).
+ARCHIVED-TAG non-nil adds `org-archive-tag'."
+  (let ((todo (gethash "todo" values)))
+    (when (and todo (not (member todo org-todo-keywords-1)))
+      (org-tasksync--warn-once
+       (cons 'keyword todo)
+       (format "TODO keyword %s is not in `org-todo-keywords' here, so headings using it show it as part of the title. Use the same `org-todo-keywords' on every Emacs." todo))))
   (save-excursion
     (org-back-to-heading t)
     (let* ((level (org-current-level))
            (todo (gethash "todo" values))
-           (_ (when (and todo (not (member todo org-todo-keywords-1)))
-                (org-tasksync--warn-once
-                 (cons 'keyword todo)
-                 (format "TODO keyword %s is not in `org-todo-keywords' here, so headings using it show it as part of the title. Use the same `org-todo-keywords' on every Emacs." todo))))
            (prio (gethash "priority" values))
            (tags (append (gethash "tags" values)
                          (and archived-tag (list org-archive-tag))))
@@ -1323,7 +1359,7 @@ RENDERED lists the keys of conflicts already written as drawers."
   (let* ((new (org-tasksync-node-values node))
          (get-new (lambda (f) (org-tasksync-node-get node f)))
          (get-old (lambda (f) (if entry (org-tasksync-entry-get entry f)
-                                (org-tasksync--normalize f nil))))
+                                (org-tasksync--default f))))
          (changed (lambda (f) (not (org-tasksync--same-in-org-p
                                     f (funcall get-new f) (funcall get-old f)))))
          (archived-tag (and (eq org-tasksync-archive-method 'tag) (funcall get-new "archived"))))
@@ -1461,7 +1497,7 @@ A field that differs from READ-BACK in the org file is a local edit."
 (defun org-tasksync-cached-get (cached field)
   "Value of FIELD in the READ-BACK of CACHED."
   (let ((cell (assoc field (org-tasksync-cached-read-back cached))))
-    (if cell (cdr cell) (org-tasksync--normalize field nil))))
+    (if cell (cdr cell) (org-tasksync--default field))))
 
 (defconst org-tasksync--cache-file-version 3)
 
@@ -1548,6 +1584,8 @@ comparing later edits with SHOWN keeps that from looking like an edit."
           (or org-tasksync-files (org-agenda-files t))))
 
 (defun org-tasksync--file-buffer (file)
+  "Buffer visiting FILE, opened if needed.
+An unmodified buffer whose file changed on disk is reverted first."
   (let ((buf (find-buffer-visiting file)))
     ;; A file changed on disk behind an unmodified buffer: read it again.
     (when (and buf (not (buffer-modified-p buf)) (file-exists-p file)
@@ -1635,8 +1673,10 @@ left out (protocol §3.1)."
   (list :active (delete-dups (append (plist-get a :active) (plist-get b :active) nil))
         :done (delete-dups (append (plist-get a :done) (plist-get b :done) nil))))
 
-(defun org-tasksync--read-file (run file)
-  "Read FILE into RUN, unless its buffer has unsaved changes."
+(defun org-tasksync--take-file (run file)
+  "Add FILE to the files RUN reads, unless its buffer has unsaved changes.
+Headings without an ID get one, and the file is saved with them.  The
+TODO keywords of its buffer join those of RUN."
   (with-current-buffer (org-tasksync--file-buffer file)
     (let ((rel (org-tasksync--relative file)))
       (if (buffer-modified-p)
@@ -1690,7 +1730,7 @@ files are then written again from the logs."
       (if (or (file-exists-p file)
               ;; A buffer not saved yet may hold a heading cut from another file
               (let ((buf (find-buffer-visiting file))) (and buf (buffer-modified-p buf))))
-          (org-tasksync--read-file run file)
+          (org-tasksync--take-file run file)
         (let ((rel (org-tasksync--relative file)))
           (when (member rel known)
             (push rel (org-tasksync--run-missing run))))))
@@ -1819,16 +1859,21 @@ waiting there to be saved."
                unless (member (org-tasksync-cached-parent (gethash id org-tasksync--cache)) vanished)
                collect (org-tasksync--make-op "set" id :field "archived" :value t)))))
 
+(defconst org-tasksync--config-refresh-ms (* 30 24 3600 1000)
+  "Age after which this device writes its keywords again.
+It must stay below the 60 days after which other devices ignore them
+\(protocol §3.3).")
+
 (defun org-tasksync--keyword-ops (run)
   "An operation for this device's TODO keywords, when other devices need it.
-It is written when the keywords change, and every 30 days so that the
-configuration does not expire on the other devices (protocol §3.3)."
+It is written when the keywords change, and again after
+`org-tasksync--config-refresh-ms'."
   (let* ((kw (org-tasksync--run-keywords run))
          (node (org-tasksync--node (org-tasksync--run-state run) (org-tasksync--config-id)))
          (op (and node (gethash "keywords" (org-tasksync-node-stamps node)))))
     (unless (and op (equal kw (org-tasksync-node-get node "keywords"))
                  (< (- (org-tasksync--now-ms) (org-tasksync--ts-to-ms (org-tasksync-op-ts op)))
-                    (* 30 24 3600 1000)))
+                    org-tasksync--config-refresh-ms))
       (list (org-tasksync--make-op "set" (org-tasksync--config-id)
                                    :field "keywords" :value kw)))))
 
