@@ -113,8 +113,8 @@ def cache_str(C):
     out = []
     for h, b in enumerate(C, 1):
         if b["has"]:
-            out.append(f'h{h}:{b["file"]}/{b["parent"] or "top"} read={b["vals"]["val"]}'
-                       f'{"/A" if b["vals"]["arch"] else ""} wrote={b["written"]["val"]}'
+            out.append(f'h{h}:{b["file"]}/{b["parent"] or "top"} read={b["readBack"]["val"]}'
+                       f'{"/A" if b["readBack"]["arch"] else ""} wrote={b["written"]["val"]}'
                        f'{"/A" if b["written"]["arch"] else ""}')
     return "; ".join(out)
 

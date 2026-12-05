@@ -165,20 +165,20 @@ WriteFields(O, h, n, old) ==
     ELSE O
 
 -----------------------------------------------------------------------------
-(* The state cache, `org-tasksync--bases' *)
+(* The cache, `org-tasksync--cache' of `org-tasksync-cached' entries *)
 
-NoBase == [has |-> FALSE, parent |-> Nil, file |-> Inbox,
-           vals |-> [val |-> "-", arch |-> FALSE], written |-> [val |-> "-", arch |-> FALSE]]
-Base(p, f, shown, written) ==
+NoCached == [has |-> FALSE, parent |-> Nil, file |-> Inbox,
+             readBack |-> [val |-> "-", arch |-> FALSE], written |-> [val |-> "-", arch |-> FALSE]]
+Cached(p, f, shown, written) ==
     [has |-> TRUE, parent |-> p, file |-> f,
-     vals |-> [val |-> shown.val, arch |-> shown.arch], written |-> written]
+     readBack |-> [val |-> shown.val, arch |-> shown.arch], written |-> written]
 
 -----------------------------------------------------------------------------
 VARIABLES
     log,      \* log[w]: the ops writer w appended
     got,      \* got[d][w]: how many of w's ops device d has received
     org,      \* org[e][h]: heading h in the org buffers of Emacs e
-    cache,    \* cache[e][h]: org-tasksync--bases
+    cache,    \* cache[e][h]: org-tasksync--cache
     dirty,    \* dirty[e]: files of e with unsaved changes
     touched,  \* ghost: <<h, kind>> the user changed on e since its last full sync
     snap,     \* ghost: org[e] as it was after e's last sync looked at it
@@ -210,8 +210,8 @@ DiffOps(h, M, X, O, C) ==
     ELSE
       LET e  == O[h]
           b  == C[h]
-          fv == IF e.val = b.vals.val \/ e.val = M[h].val THEN <<>> ELSE <<SetValOp(h, e.val)>>
-          fa == IF e.arch = b.vals.arch \/ e.arch = M[h].arch THEN <<>> ELSE <<SetArchOp(h, e.arch)>>
+          fv == IF e.val = b.readBack.val \/ e.val = M[h].val THEN <<>> ELSE <<SetValOp(h, e.val)>>
+          fa == IF e.arch = b.readBack.arch \/ e.arch = M[h].arch THEN <<>> ELSE <<SetArchOp(h, e.arch)>>
           At(p, f) == e.parent = p /\ (p # Nil \/ e.file = f)
           mv == IF At(b.parent, b.file) \/ At(X.ep[h], X.ef[h]) THEN <<>>
                 ELSE <<MoveOp(h, e.parent, e.file)>>
@@ -221,13 +221,13 @@ RECURSIVE MovedAway(_, _, _, _, _)
 \* `org-tasksync--moved-away-with-ancestor-p', walking up from p.
 MovedAway(C, ent, p, seen, n) ==
     IF n = 0 \/ p = Nil \/ p \in seen \/ ~C[p].has THEN FALSE
-    ELSE IF C[p].vals.arch /\ p \notin ent THEN TRUE
+    ELSE IF C[p].readBack.arch /\ p \notin ent THEN TRUE
     ELSE MovedAway(C, ent, C[p].parent, seen \cup {p}, n - 1)
 
 \* `org-tasksync--vanished-ops'
 VanishedOps(M, C, D, ent) ==
     IF D # {} THEN <<>>
-    ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].vals.arch
+    ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
                                          /\ M[h].created /\ ~M[h].arch
                                          /\ ~MovedAway(C, ent, C[h].parent, {}, NHeads)})
          IN Cat([h \in Heads |-> IF h \in V /\ C[h].parent \notin V
@@ -236,8 +236,8 @@ VanishedOps(M, C, D, ent) ==
 -----------------------------------------------------------------------------
 (* Step 4: writing the merged state (`org-tasksync--apply') *)
 
-\* `org-tasksync--record-base'.  `shown' is the heading as read back.
-Record(st, h, p, f, shown, written) == [st EXCEPT !.cache[h] = Base(p, f, shown, written)]
+\* `org-tasksync--record-in-cache'.  `shown' is the heading as read back.
+Record(st, h, p, f, shown, written) == [st EXCEPT !.cache[h] = Cached(p, f, shown, written)]
 
 \* `org-tasksync--update-present', with `--move-into-place' and
 \* `--update-in-place'.  c is the context of the run.
@@ -293,7 +293,7 @@ PlaceAbsent(c, st, h) ==
         IN Record([st EXCEPT !.org = O3], h, ep, ef, O3[h], nv)
     ELSE st
 
-\* `org-tasksync--apply-node' with `--base-current-p' and `--shown-as-merged-p'.
+\* `org-tasksync--apply-node' with `--cache-current-p' and `--shown-as-merged-p'.
 ApplyNode(c, st, h) ==
     LET n      == c.M[h]
         nv     == [val |-> n.val, arch |-> n.arch]
@@ -303,7 +303,7 @@ ApplyNode(c, st, h) ==
         en     == c.E[h]
         b      == c.C[h]
         cached == hasE /\ b.has /\ b.parent = en.parent /\ b.file = en.file
-                  /\ b.written = nv /\ b.vals = [val |-> en.val, arch |-> en.arch]
+                  /\ b.written = nv /\ b.readBack = [val |-> en.val, arch |-> en.arch]
         sam    == hasE /\ en.parent = ep /\ en.file = ef
                   /\ (cached \/ (n.val = en.val /\ n.arch = en.arch))
     IN
@@ -311,7 +311,7 @@ ApplyNode(c, st, h) ==
     ELSE IF hasE THEN UpdatePresent(c, st, h)
     ELSE IF b.has /\ b.file \in c.D THEN st
     \* Missing while a file has unsaved changes: it may have been pasted there.
-    ELSE IF c.D # {} /\ b.has /\ ~b.vals.arch THEN st
+    ELSE IF c.D # {} /\ b.has /\ ~b.readBack.arch THEN st
     ELSE IF c.X.earch[h] THEN
         (IF b.has THEN Record(st, h, ep, ef, [val |-> n.val, arch |-> TRUE], nv) ELSE st)
     ELSE PlaceAbsent(c, st, h)
@@ -440,8 +440,8 @@ InitOps ==
            EXCEPT !.ts = i, !.seq = i, !.key = Key(i, "A", i)]]
 InitOrg == [h \in Heads |-> IF h \in InitHeads THEN Heading(InitFile[h], InitTree[h], "a", FALSE) ELSE Absent]
 InitCache == [h \in Heads |-> IF h \in InitHeads
-                              THEN Base(InitTree[h], InitFile[h], InitOrg[h], [val |-> "a", arch |-> FALSE])
-                              ELSE NoBase]
+                              THEN Cached(InitTree[h], InitFile[h], InitOrg[h], [val |-> "a", arch |-> FALSE])
+                              ELSE NoCached]
 
 Init ==
     /\ log = [w \in Writers |-> IF w = "A" THEN InitOps ELSE <<>>]
