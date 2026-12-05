@@ -422,6 +422,56 @@ The iPhone test testDuplicateKeyContent reads the same lines."
           (should (= 2 (org-current-level)))
           (should (equal (save-excursion (org-up-heading-safe) (org-get-heading t t t t)) "親A")))))))
 
+
+(ert-deftest org-tasksync-test-failed-move-keeps-the-heading ()
+  "A move into a read-only buffer that fails leaves the heading where it was."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n* TODO 残す\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (read-only-mode 1))
+        (should-error (org-tasksync-sync-local))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+          (should (string-match-p "^\\* TODO 移すもの" (buffer-string)))
+          (save-buffer))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (read-only-mode -1))
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO 移すもの" (org-tasksync-test--read-org "b.org")))
+        (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "a.org")))
+        (should-not (org-tasksync-test--get id "archived"))))))
+
+
+(ert-deftest org-tasksync-test-failed-unarchive-keeps-the-archived-heading ()
+  "Bringing a heading back into a read-only buffer that fails leaves it in the archive file."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-archive-method 'move)
+          id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO しまう\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "しまう")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac" (org-tasksync-test--sync))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . :false)))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (read-only-mode 1))
+        (should-error (org-tasksync-sync-local))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org_archive"))
+          (should (string-match-p "^\\* TODO しまう" (buffer-string))))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+          (read-only-mode -1))
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* TODO しまう" (org-tasksync-test--read-org "inbox.org")))
+        (should-not (string-match-p "しまう" (org-tasksync-test--read-org "inbox.org_archive")))))))
+
 (ert-deftest org-tasksync-test-remote-change-cannot-be-undone ()
   "Undo in a buffer does not reverse a change written from another device."
   (org-tasksync-test--with-sandbox
@@ -1663,6 +1713,23 @@ out from under it: the child, carried along with the parent, is found."
         (org-tasksync-test--sync)
         (should (string-match-p "^\\* TODO 片付ける" (org-tasksync-test--read-org "inbox.org")))))))
 
+
+(ert-deftest org-tasksync-test-archive-heading-named-by-a-property ()
+  "Headings archived under a heading of the same file that an ARCHIVE property names stay archived."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-archive-method 'move)
+          id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  ::* Cold Storage\n:END:\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける")))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\* Cold Storage\n\\(?:.*\n\\)*\\*\\* TODO 片付ける"
+                                (org-tasksync-test--read-org "inbox.org")))
+        (should (org-tasksync-test--get id "archived"))))))
+
 (ert-deftest org-tasksync-test-edits-before-archiving-are-sent ()
   "Edits made just before `org-archive-subtree' reach the other devices."
   (org-tasksync-test--with-sandbox
@@ -1916,6 +1983,22 @@ out from under it: the child, carried along with the parent, is found."
         (should (= 1 (org-tasksync-sync-local)))
         (should (org-tasksync-test--get p "archived"))))))
 
+
+(ert-deftest org-tasksync-test-child-moved-out-of-a-deleted-subtree ()
+  "A child that another device moves out of a subtree deleted here is archived too."
+  (org-tasksync-test--with-sandbox
+    (let (c)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n* 別\n")
+        (org-tasksync-test--sync)
+        (setq c (org-tasksync-test--id-of "inbox.org" "C"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "^\\* P") (org-cut-subtree)))
+      (org-tasksync-test--iphone `((op . "move") (id . ,c) (parent . :null) (file . "inbox.org")))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get c "archived"))
+        (should-not (string-match-p "^\\* C" (org-tasksync-test--read-org "inbox.org")))))))
+
 (ert-deftest org-tasksync-test-edits-before-archiving-on-both-devices ()
   "Edits made just before `org-archive-subtree' are sent though another device archived the heading too."
   (org-tasksync-test--with-sandbox
@@ -2120,6 +2203,29 @@ out from under it: the child, carried along with the parent, is found."
     (with-timeout (30 (error "git timed out"))
       (while (eq result 'pending) (accept-process-output nil 0.05)))
     result))
+
+
+(ert-deftest org-tasksync-test-wrong-key-stops-sync ()
+  "An Emacs whose key opens no encrypted line of the other writers writes nothing.
+Lines of an old key next to lines it opens do not stop it."
+  (org-tasksync-test--with-sandbox
+    (let ((old (base64-encode-string (make-string 32 ?k) t))
+          (new (base64-encode-string (make-string 32 ?n) t)))
+      (let ((org-tasksync-encryption-key old))
+        (org-tasksync-test--as "mac"
+          (org-tasksync-test--write-org "inbox.org" "* TODO 秘密\n")
+          (org-tasksync-test--sync)))
+      (let ((org-tasksync-encryption-key new))
+        (org-tasksync-test--as "linux"
+          (org-tasksync-test--write-org "inbox.org" "* TODO 秘密の写し\n")
+          (should-error (org-tasksync-sync-local) :type 'user-error)
+          (should-not (org-tasksync-test--own-log-files)))
+        (org-tasksync-test--as "mac"
+          (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO 新しい鍵で\n"))
+          (org-tasksync-test--sync))
+        (org-tasksync-test--as "linux"
+          (org-tasksync-test--sync)
+          (should (string-match-p "新しい鍵で" (org-tasksync-test--read-org "inbox.org"))))))))
 
 (ert-deftest org-tasksync-test-git-transport ()
   (skip-unless (executable-find "git"))

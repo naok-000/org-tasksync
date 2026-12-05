@@ -237,12 +237,13 @@ VanishedOps(M, X, C, D, ent) ==
     ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
                                          /\ M[h].created})
              \* Archived already, moved away inside an archived subtree, under a
-             \* vanished parent, or under a parent archived in the merged state
-             \* and gone from the files: no archive operation.
+             \* vanished effective parent in the merged state, or under a parent
+             \* archived in the merged state and gone from the files: no archive
+             \* operation.
              Archive(h) == LET p == C[h].parent
                            IN /\ ~M[h].arch
                               /\ ~MovedAway(C, ent, p, {}, NHeads)
-                              /\ p \notin V
+                              /\ X.ep[h] \notin V
                               /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
          IN Cat([h \in Heads |-> IF h \in V /\ Archive(h)
                                  THEN <<SetArchOp(h, TRUE)>> ELSE <<>>], NHeads)
@@ -399,8 +400,9 @@ TopDeleted(s, del, h, n) ==
 \* No lost edit: after a sync that read a heading changed since the last
 \* sync, the merged state has the change.  A deletion counts once no file
 \* has unsaved changes (deletions are not recorded before that, by design),
-\* and is recorded as the archiving of the top of the deleted subtree: a
-\* heading moved out of it on another device meanwhile stays.  A move is
+\* and is recorded as the archiving of the top of the deleted subtree.  A
+\* heading moved out of it on another device meanwhile is archived too, but
+\* this does not check that.  A move is
 \* kept when the merged parent link is the new one, even if the effective
 \* parent differs: a cycle of concurrent moves is broken by ignoring one
 \* link (protocol §3.1).

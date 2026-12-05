@@ -687,8 +687,10 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
 
 (cl-defstruct (org-tasksync--log (:constructor org-tasksync--log-make) (:copier nil))
   "What was parsed of one log file."
+  writer
   (offset 0) (digest nil :documentation "SHA-1 of the first OFFSET bytes")
   encryption-key ops
+  (decrypted 0 :documentation "encrypted lines that the key opened")
   (undecryptable 0) (unsupported 0) (invalid 0))
 
 (defun org-tasksync--parse-line (line writer key log)
@@ -699,6 +701,8 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
                 'invalid))
          ;; Arrays parse as vectors, so a list is an object; {} is nil.
          (op (and (listp obj) (org-tasksync--json-to-op obj))))
+    (when (and (stringp json) (string-prefix-p org-tasksync--encrypted-prefix line))
+      (cl-incf (org-tasksync--log-decrypted log)))
     (cond ((eq json 'undecryptable) (cl-incf (org-tasksync--log-undecryptable log)) nil)
           ((eq op 'unsupported) (cl-incf (org-tasksync--log-unsupported log)) nil)
           ((or (null op) (not (equal (org-tasksync-op-dev op) writer)))
@@ -743,7 +747,7 @@ parsed again from the start."
                    (equal (org-tasksync--log-digest log)
                           (secure-hash 'sha1 (current-buffer) 1
                                        (1+ (org-tasksync--log-offset log)))))
-        (setq log (org-tasksync--log-make :encryption-key key
+        (setq log (org-tasksync--log-make :writer writer :encryption-key key
                                           :digest (secure-hash 'sha1 ""))))
       ;; Only complete lines; a last line without "\n" is still being written.
       (goto-char (point-max))
@@ -814,10 +818,14 @@ This spares the next sync decrypting them again.  It is done only when
 the SIZE-BEFORE bytes before them were all parsed already."
   (let ((log (or (gethash file org-tasksync--log-cache)
                  (and (null size-before)
-                      (puthash file (org-tasksync--log-make :encryption-key key) org-tasksync--log-cache)))))
+                      (puthash file (org-tasksync--log-make :writer (org-tasksync--writer)
+                                                            :encryption-key key)
+                               org-tasksync--log-cache)))))
     (when (and log (equal (org-tasksync--log-encryption-key log) key)
                (eql (org-tasksync--log-offset log) (or size-before 0)))
       (setf (org-tasksync--log-ops log) (append (org-tasksync--log-ops log) ops)
+            (org-tasksync--log-decrypted log) (+ (org-tasksync--log-decrypted log)
+                                                 (if key (length ops) 0))
             (org-tasksync--log-offset log) (org-tasksync--file-size file)
             (org-tasksync--log-digest log) (with-temp-buffer
                                              (set-buffer-multibyte nil)
@@ -1241,42 +1249,60 @@ the 10 of [#10], as that number; numeric priorities stay below ?A."
   (cl-remove-if (lambda (c) (org-tasksync--resolved-p node (plist-get c :key)))
                 (org-tasksync-node-conflicts node)))
 
-(defun org-tasksync--own-archive-region ()
-  "(BEG . END) of the heading `org-archive-subtree' moves subtrees under,
-when `org-archive-location' is in the current buffer's file, else nil."
-  (ignore-errors
-    (pcase-let ((`(,file . ,heading) (org-archive--compute-location org-archive-location)))
-      (when (and buffer-file-name heading (not (string-empty-p heading))
-                 (equal (expand-file-name file) (expand-file-name buffer-file-name)))
-        (org-with-wide-buffer
-         (goto-char (point-min))
-         ;; The search `org-archive-subtree' makes for the heading
-         (when (re-search-forward
-                (concat "^" (regexp-quote heading) "\\([ \t]+:\\(" org-tag-re ":\\)+\\)?[ \t]*$")
-                nil t)
-           (beginning-of-line)
-           (cons (point) (save-excursion (org-tasksync--end-of-subtree) (point)))))))))
+(defun org-tasksync--archive-locations ()
+  "`org-archive-location' (or #+ARCHIVE) and every ARCHIVE property of the
+current buffer."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (let ((locations (list org-archive-location)))
+     (while (re-search-forward "^[ \t]*:ARCHIVE:[ \t]+\\(.*[^ \t]\\)[ \t]*$" nil t)
+       (push (match-string-no-properties 1) locations))
+     (delete-dups locations))))
+
+(defun org-tasksync--own-archive-regions ()
+  "(BEG . END) of each heading of the current buffer that `org-archive-subtree'
+moves subtrees under: those that `org-tasksync--archive-locations' name in
+the current buffer's file."
+  (when buffer-file-name
+    (org-with-wide-buffer
+     (let (regions)
+       (dolist (location (org-tasksync--archive-locations))
+         (pcase-let ((`(,file . ,heading)
+                      (ignore-errors (org-archive--compute-location location))))
+           (when (and file heading (not (string-empty-p heading))
+                      (equal (expand-file-name file) (expand-file-name buffer-file-name)))
+             (goto-char (point-min))
+             ;; The search `org-archive-subtree' makes for the heading
+             (when (re-search-forward
+                    (concat "^" (regexp-quote heading) "\\([ \t]+:\\(" org-tag-re ":\\)+\\)?[ \t]*$")
+                    nil t)
+               (beginning-of-line)
+               (push (cons (point) (save-excursion (org-tasksync--end-of-subtree) (point)))
+                     regions)))))
+       (delete-dups regions)))))
+
+(defun org-tasksync--in-regions-p (pos regions)
+  (cl-some (lambda (r) (and (<= (car r) pos) (< pos (cdr r)))) regions))
 
 (defun org-tasksync--in-own-archive-p ()
-  "Non-nil if point is under the heading of `org-tasksync--own-archive-region'."
-  (let ((region (org-tasksync--own-archive-region)))
-    (and region (<= (car region) (point)) (< (point) (cdr region)))))
+  "Non-nil if point is under a heading of `org-tasksync--own-archive-regions'."
+  (org-tasksync--in-regions-p (point) (org-tasksync--own-archive-regions)))
 
 (defmacro org-tasksync--do-headings (&rest body)
   "Run BODY at the beginning of every heading of the current buffer.
-Headings archived inside this file, under the heading of
-`org-tasksync--own-archive-region', count as in an archive file and are
+Headings archived inside this file, under a heading of
+`org-tasksync--own-archive-regions', count as in an archive file and are
 skipped."
   (declare (indent 0))
-  (let ((archive (make-symbol "archive")))
+  (let ((archives (make-symbol "archives")))
     `(org-with-wide-buffer
-      (let ((,archive (org-tasksync--own-archive-region)))
+      (let ((,archives (org-tasksync--own-archive-regions)))
         (goto-char (point-min))
         (while (re-search-forward org-outline-regexp-bol nil t)
           (save-excursion
             (beginning-of-line)
             (when (and (org-at-heading-p)
-                       (not (and ,archive (<= (car ,archive) (point)) (< (point) (cdr ,archive)))))
+                       (not (org-tasksync--in-regions-p (point) ,archives)))
               ,@body)))))))
 
 (defun org-tasksync--parse-buffer (relfile)
@@ -1497,6 +1523,19 @@ CONFLICTS-SEEN lists the op keys of the conflicts that need no new drawer."
     (delete-region beg end)
     (cons text level)))
 
+(defun org-tasksync--move-subtree (fn)
+  "Cut the subtree at point and call FN with the cut, a (TEXT . LEVEL) pair.
+When FN returns nil or signals, the subtree goes back where it was.
+Return what FN returns."
+  (let* ((cut (org-tasksync--cut-subtree))
+         (at (point-marker))
+         (placed nil))
+    (unwind-protect (setq placed (funcall fn cut))
+      (unless placed
+        (with-current-buffer (marker-buffer at)
+          (save-excursion (goto-char at) (insert (car cut))))))
+    placed))
+
 (defun org-tasksync--relevel (text from to)
   "TEXT, a subtree whose top heading has level FROM, moved to level TO."
   (if (= from to) text
@@ -1513,8 +1552,13 @@ Return the level for the new heading, or nil when PARENT-ID is not here."
   (widen)
   (cond
    ((null parent-id)
-    ;; Before an archive heading at the end, or the heading would be archived
-    (goto-char (or (car (org-tasksync--own-archive-region)) (point-max)))
+    ;; Before the archive headings at the end, or the heading would be archived
+    (let ((regions (org-tasksync--own-archive-regions))
+          (pos (point-max))
+          region)
+      (while (setq region (cl-find pos regions :key #'cdr))
+        (setq pos (car region)))
+      (goto-char pos))
     (unless (bolp) (insert "\n"))
     1)
    ((org-tasksync--goto-id parent-id)
@@ -1548,19 +1592,12 @@ Return nil (inserting nothing) when the parent is not in this buffer."
           (or (org-entry-get nil "ARCHIVE" 'inherit) org-archive-location)))))
 
 (defun org-tasksync--archive-files ()
-  "Absolute names of the archive files of the current buffer.
-They come from `org-archive-location' (or #+ARCHIVE) and from every
-ARCHIVE property in the buffer."
-  (org-with-wide-buffer
-   (goto-char (point-min))
-   (let ((locations (list org-archive-location)))
-     (while (re-search-forward "^[ \t]*:ARCHIVE:[ \t]+\\(.*[^ \t]\\)[ \t]*$" nil t)
-       (push (match-string-no-properties 1) locations))
-     (delete-dups
-      (delq nil (mapcar (lambda (loc)
-                          (let ((file (ignore-errors (car (org-archive--compute-location loc)))))
-                            (and file (expand-file-name file))))
-                        locations))))))
+  "Absolute names of the files of `org-tasksync--archive-locations'."
+  (delete-dups
+   (delq nil (mapcar (lambda (loc)
+                       (let ((file (ignore-errors (car (org-archive--compute-location loc)))))
+                         (and file (expand-file-name file))))
+                     (org-tasksync--archive-locations)))))
 
 (defun org-tasksync--find-in-archives (id run)
   "Find ID in the archive files of RUN.  Return its buffer or nil."
@@ -2309,15 +2346,16 @@ headings again."
                (org-tasksync--cache))
       (append
        (cl-loop for id in vanished append (org-tasksync--archived-edit-ops run id))
-       ;; Archiving the topmost heading is enough: it covers its subtree.  A
-       ;; parent archived in the merged state and gone from the org files
-       ;; took the heading with it.
+       ;; Archiving the topmost heading is enough: it covers its subtree in
+       ;; the merged state, where another device may have moved the heading
+       ;; out of the subtree it vanished with.  A parent archived in the
+       ;; merged state and gone from the org files took the heading with it.
        (cl-loop for id in vanished
                 for parent = (org-tasksync-cached-parent (gethash id (org-tasksync--cache)))
                 unless (or (org-tasksync-node-get (org-tasksync--node state id) "archived")
                            ;; Moved away inside an archived subtree, not deleted.
                            (org-tasksync--moved-away-with-ancestor-p id entries)
-                           (member parent vanished)
+                           (member (org-tasksync-effective-parent state id) vanished)
                            (and parent (org-tasksync-effectively-archived-p state parent)
                                 (not (gethash parent entries))))
                 collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
@@ -2511,12 +2549,11 @@ PARENT is not in TARGET (yet)."
     (with-current-buffer here
       (org-tasksync--goto-id id)
       (or (and (eq here target) (equal (org-tasksync--parent-id) parent))
-          (let ((cut (org-tasksync--cut-subtree)))
+          (progn
             (org-tasksync--touch run here)
             (org-tasksync--touch run target)
-            (or (with-current-buffer target (org-tasksync--insert-subtree cut parent))
-                (progn (org-tasksync--insert-subtree cut (org-tasksync-entry-parent entry))
-                       nil)))))))
+            (org-tasksync--move-subtree
+             (lambda (cut) (with-current-buffer target (org-tasksync--insert-subtree cut parent)))))))))
 
 (defun org-tasksync--archive-by-moving (run id buf)
   "Move the subtree of ID in BUF with `org-archive-subtree'."
@@ -2582,21 +2619,19 @@ archive file."
          (from (org-tasksync--find-in-archives id run)))
     (if (not from)
         :absent
-      (let ((cut (with-current-buffer from
-                   (org-tasksync--goto-id id)
-                   (org-tasksync--cut-subtree))))
-        (org-tasksync--touch run from)
-        (if (with-current-buffer target
-              (org-tasksync--insert-subtree cut (org-tasksync-effective-parent state id)))
-            (with-current-buffer target
-              (let ((entry (org-tasksync--read-entry (org-tasksync-effective-file state id))))
-                (org-tasksync--write-entry (org-tasksync--node state id)
-                                           entry (org-tasksync--conflicts-seen id entry)))
-              :placed)
-          (with-current-buffer from
-            (goto-char (point-max))
-            (org-tasksync--insert-subtree cut nil))
-          :waiting)))))
+      (org-tasksync--touch run from)
+      (if (with-current-buffer from
+            (org-tasksync--goto-id id)
+            (org-tasksync--move-subtree
+             (lambda (cut)
+               (with-current-buffer target
+                 (org-tasksync--insert-subtree cut (org-tasksync-effective-parent state id))))))
+          (with-current-buffer target
+            (let ((entry (org-tasksync--read-entry (org-tasksync-effective-file state id))))
+              (org-tasksync--write-entry (org-tasksync--node state id)
+                                         entry (org-tasksync--conflicts-seen id entry)))
+            :placed)
+        :waiting))))
 
 (defun org-tasksync--insert-absent (run id)
   "Put the heading of ID, missing from the org files, under its effective
@@ -2823,6 +2858,13 @@ Return the number of local changes recorded."
     (when (and (null (org-tasksync--encryption-key))
                (cl-some (lambda (log) (> (org-tasksync--log-undecryptable log) 0)) logs))
       (user-error "org-tasksync: the logs are encrypted; set `org-tasksync-encryption-key' or `org-tasksync-encryption-key-file'"))
+    ;; A wrong key is as bad as none.  Lines of an old key next to lines
+    ;; the key opens are not a reason to stop.
+    (let ((others (cl-remove (org-tasksync--writer) logs
+                             :key #'org-tasksync--log-writer :test #'equal)))
+      (when (and (cl-some (lambda (log) (> (org-tasksync--log-undecryptable log) 0)) others)
+                 (cl-every (lambda (log) (= (org-tasksync--log-decrypted log) 0)) others))
+        (user-error "org-tasksync: the key opens no encrypted line of the other devices; check `org-tasksync-encryption-key' or `org-tasksync-encryption-key-file'")))
     (setq local-ops (org-tasksync--keeping-views (org-tasksync--sync-steps run all-ops)))
     (setq org-tasksync--last-sync (current-time)
           org-tasksync--last-error nil
