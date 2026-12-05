@@ -30,6 +30,22 @@ jobs:
         run: emacs --batch -Q -L emacs -L emacs/test -l emacs/test/org-tasksync-fuzz.el --eval '(org-tasksync-fuzz-run 40 40)' 2>&1 | grep -E '^(===|fuzz:)|recorded|want|got|error' ; test ${PIPESTATUS[0]} -eq 0
         shell: bash
 
+  tla:
+    name: TLA+ model of the sync (TLC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Download TLC
+        run: |
+          curl -sSLf -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c
+      - name: Model-check
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" spec/check.sh MCSmall
+
   swift-core:
     name: TaskSyncCore (swift test)
     runs-on: macos-15

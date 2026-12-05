@@ -1338,5 +1338,60 @@ edited here meanwhile is not taken back."
               (should (buffer-modified-p base)))
           (kill-buffer capture))))))
 
+;;;; Cases found by the TLA+ model (spec/OrgTaskSync.tla)
+
+(ert-deftest org-tasksync-test-child-left-behind-by-parent-moved-to-another-file ()
+  "One sync applies a parent moved to another file and its child moved
+out from under it: the child, carried along with the parent, is found."
+  (org-tasksync-test--with-sandbox
+    (let (p c)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P")
+              c (org-tasksync-test--id-of "inbox.org" "C")))
+      (org-tasksync-test--as "linux" (org-tasksync-test--sync))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\*\\* C") (org-cut-subtree)
+          (goto-char (point-max)) (org-paste-subtree 1))
+        (let (text)
+          (org-tasksync-test--edit "inbox.org"
+            (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
+          (org-tasksync-test--write-org "a.org" text))
+        (should (= 2 (org-tasksync-sync-local))))
+      (org-tasksync-test--as "linux"
+        (org-tasksync-sync-local)
+        (should (string-match-p "\\`\\* C\n" (org-tasksync-test--read-org "inbox.org")))
+        (should (string-match-p "\\`\\* P\n" (org-tasksync-test--read-org "a.org")))
+        (should-not (string-match-p "\\* C" (org-tasksync-test--read-org "a.org")))
+        (should (equal p (org-tasksync-test--id-of "a.org" "P")))
+        (should (equal c (org-tasksync-test--id-of "inbox.org" "C")))))))
+
+;; Mac moves P into a file it has not saved yet; meanwhile the iPhone
+;; archives P.  P is in no saved file, so the sync does not know where it
+;; is, and once the file is saved P must not look unarchived here.
+(ert-deftest org-tasksync-test-archive-while-moved-into-unsaved-file ()
+  (org-tasksync-test--with-sandbox
+    (let (p text)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* P\n** C\n")
+        (org-tasksync-test--sync)
+        (setq p (org-tasksync-test--id-of "inbox.org" "P"))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward "^\\* P") (org-cut-subtree) (setq text (current-kill 0)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+          (insert text)))
+      (org-tasksync-test--iphone `((op . "set") (id . ,p) (field . "archived") (value . t)))
+      (org-tasksync-test--as "mac"
+        (should (= 0 (org-tasksync-sync-local)))
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "a.org"))
+          (save-buffer))
+        ;; Only the move is recorded.
+        (should (= 1 (org-tasksync-sync-local)))
+        (should (org-tasksync-test--get p "archived"))
+        (should (equal "a.org" (org-tasksync-node-file
+                                (org-tasksync--node (org-tasksync-test--state) p))))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

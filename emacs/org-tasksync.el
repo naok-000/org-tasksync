@@ -1891,17 +1891,22 @@ the merged values were written last time and ENTRY is what org read back."
   (with-current-buffer buf
     (if (org-tasksync--goto-id id) (org-tasksync--read-entry file) :written)))
 
+(defun org-tasksync--buffer-with-id (run id buffers)
+  "The first of BUFFERS, or else of the buffers RUN changed, with a heading ID.
+A moved ancestor may have carried the heading to one of the latter."
+  (cl-find-if (lambda (b) (with-current-buffer b (org-tasksync--goto-id id)))
+              ;; The final nil copies the touched list, which `delete-dups' would modify.
+              (delete-dups (append buffers (org-tasksync--run-touched run) nil))))
+
 (defun org-tasksync--move-into-place (run id entry target parent)
   "Make the heading of ID a child of PARENT (nil: top level) in buffer TARGET.
-ENTRY tells where it was when the files were read; a moved ancestor may
-have carried it to TARGET since.  Return t when it is in place, or nil,
-leaving it where it was, when it is not found or PARENT is not in TARGET
-\(yet)."
-  (when-let* ((here (cl-find-if (lambda (b) (with-current-buffer b (org-tasksync--goto-id id)))
-                                (delete-dups
-                                 (list target (org-tasksync--file-buffer
-                                               (org-tasksync--absolute
-                                                (org-tasksync-entry-file entry))))))))
+ENTRY tells where it was when the files were read.  Return t when it is
+in place, or nil, leaving it where it was, when it is not found or
+PARENT is not in TARGET (yet)."
+  (when-let* ((here (org-tasksync--buffer-with-id
+                     run id (list target (org-tasksync--file-buffer
+                                          (org-tasksync--absolute
+                                           (org-tasksync-entry-file entry)))))))
     (with-current-buffer here
       (org-tasksync--goto-id id)
       (or (and (eq here target) (equal (org-tasksync--parent-id) parent))
@@ -1953,8 +1958,7 @@ Return what `org-tasksync--apply-node' returns."
 Its parent is not there yet, so it cannot go where it belongs.  Return
 \(:waiting . ENTRY), ENTRY being what org reads after writing, or nil
 when the heading is not found."
-  (when-let* ((buf (cl-find-if (lambda (b) (with-current-buffer b (org-tasksync--goto-id id)))
-                               (delete-dups buffers))))
+  (when-let* ((buf (org-tasksync--buffer-with-id run id buffers)))
     (with-current-buffer buf
       (let ((tick (buffer-modified-tick))
             (rel (org-tasksync--relative buffer-file-name)))
@@ -2002,10 +2006,7 @@ Return what `org-tasksync--apply-node' returns."
          (base (gethash id org-tasksync--bases))
          (file (org-tasksync-effective-file state id))
          (deferred (org-tasksync--run-deferred run)))
-    (unless (or (member file deferred)
-                ;; Gone from the org files, maybe cut to be pasted into a
-                ;; buffer not saved yet: wait for that buffer.
-                (and deferred base (not (org-tasksync-base-get base "archived"))))
+    (unless (member file deferred)
       (let* ((target (org-tasksync--file-buffer (org-tasksync--absolute file)))
              (placed
               (cond
@@ -2055,6 +2056,12 @@ Return what `org-tasksync--apply-node' returns."
      ;; Its file has unsaved changes: the heading there was not read, and
      ;; its base must stay as it is until it can be compared again.
      ((org-tasksync--in-deferred-file-p run id) nil)
+     ;; Gone from the org files, maybe cut to be pasted into a buffer not
+     ;; saved yet: wait for that buffer.
+     ((and (org-tasksync--run-deferred run)
+           (let ((base (gethash id org-tasksync--bases)))
+             (and base (not (org-tasksync-base-get base "archived")))))
+      nil)
      ;; Not shown and not in the org files.  A heading written before (it
      ;; was deleted or moved to an archive file) is recorded as archived; one
      ;; never written gets no base, or it would look deleted once unarchived.
