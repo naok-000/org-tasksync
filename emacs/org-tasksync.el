@@ -226,7 +226,9 @@ after a git branch is reset to an older commit (protocol §5.1)")
   (org-tasksync--device-entries org-tasksync--device))
 
 (defvar org-tasksync--bulk-decision nil
-  "`accept' or `discard' for the next sync after a bulk change was held.")
+  "`accept' or `discard' for a sync after a bulk change was held.
+Only `org-tasksync-accept-bulk-changes' and
+`org-tasksync-discard-local-changes' bind it, around their sync.")
 
 (defvar org-tasksync--warned nil
   "Warnings already shown in this session, so each is shown once.")
@@ -772,16 +774,28 @@ the file is parsed again from the start."
 (defun org-tasksync--file-size (file)
   (and (file-exists-p file) (file-attribute-size (file-attributes file))))
 
-(defun org-tasksync--end-last-line (file)
-  "Add a newline to FILE if its last line has none.
-A crash can leave a line half written; a new line must not be glued to it."
+(defun org-tasksync--cut-unterminated-line (file)
+  "Delete the last line of FILE, this device's log, if it has no newline.
+A crash can leave a line without its newline.  No reader took it, so its
+sequence number is used again; completing it would make two lines under
+one (dev, seq)."
   (let ((size (org-tasksync--file-size file)))
     (when (and size (> size 0)
                (with-temp-buffer
                  (set-buffer-multibyte nil)
                  (insert-file-contents-literally file nil (1- size))
                  (/= (char-before (point-max)) ?\n)))
-      (write-region "\n" nil file t 'silent))))
+      (let ((tmp (concat file ".tmp"))
+            (coding-system-for-write 'binary)
+            (write-region-inhibit-fsync nil))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert-file-contents-literally file)
+          (goto-char (point-max))
+          (delete-region (if (search-backward "\n" nil t) (1+ (point)) (point-min)) (point-max))
+          (write-region nil nil tmp nil 'silent))
+        ;; A rename, so that a crash leaves the old file or the new one
+        (rename-file tmp file t)))))
 
 (defun org-tasksync--note-appended (file ops key size-before)
   "Record OPS, just appended to FILE, as parsed in `org-tasksync--log-cache'.
@@ -810,7 +824,7 @@ They are numbered by `org-tasksync--number-ops' already."
     (make-directory (org-tasksync--log-dir) t)
     (pcase-dolist (`(,file . ,file-ops) (nreverse by-file))
       (setq file-ops (nreverse file-ops))
-      (org-tasksync--end-last-line file)
+      (org-tasksync--cut-unterminated-line file)
       (let ((size-before (org-tasksync--file-size file))
             (coding-system-for-write 'utf-8-unix)
             ;; The cache is saved after this: the log must reach the disk
@@ -2194,6 +2208,9 @@ chose to discard local changes: step 4 writes those headings again."
                  (when (and (not (gethash id (org-tasksync--run-entries run)))
                             (member (org-tasksync-cached-file cached) checked-files)
                             (not (org-tasksync-cached-get cached "archived"))
+                            ;; Rewritten by a sync that stopped before saving
+                            ;; every file: step 4 writes it again.
+                            (not (org-tasksync-cached-prior cached))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
                             ;; Absent from both files while the merged state moves
@@ -2210,7 +2227,9 @@ chose to discard local changes: step 4 writes those headings again."
        (cl-loop for id in vanished append (org-tasksync--archived-edit-ops run id))
        ;; Archiving the topmost heading is enough: it covers its subtree.
        (cl-loop for id in vanished
-                unless (member (org-tasksync-cached-parent (gethash id (org-tasksync--cache))) vanished)
+                for parent = (org-tasksync-cached-parent (gethash id (org-tasksync--cache)))
+                unless (or (member parent vanished)
+                           (and parent (org-tasksync-effectively-archived-p state parent)))
                 collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
 
 (defun org-tasksync--archived-edit-ops (run id)
@@ -2564,13 +2583,19 @@ only this device has it."
           ('shown (org-tasksync--record-in-cache state id entry))
           ('hidden (org-tasksync--record-hidden state id))
           ;; Read, and its edits recorded, but its target file is unsaved:
-          ;; cached as read, like a waiting heading
+          ;; cached where it is and as read, like a waiting heading.  Nothing
+          ;; was written, so what describes the writing stays as before.
           ('deferred
            (when entry
              (let* ((before (gethash id (org-tasksync--cache)))
                     (cached (org-tasksync--record-in-cache state id entry t)))
-               ;; Nothing was written: an edit of the body shown is based on
-               ;; the body cached before, not on a merged body never shown
+               (setf (org-tasksync-cached-written cached)
+                     (and before (org-tasksync-cached-written before))
+                     (org-tasksync-cached-conflicts-seen cached)
+                     (and before (org-tasksync-cached-conflicts-seen before)))
+               ;; The body shown is the merged one when step 3 recorded it as
+               ;; a local edit; an edit of another body is based on the body
+               ;; cached before
                (unless (org-tasksync--same-in-org-p
                         "body" (org-tasksync-entry-get entry "body")
                         (org-tasksync-node-get (org-tasksync--node state id) "body"))
@@ -2677,7 +2702,6 @@ Return the number of local changes recorded."
                (cl-some (lambda (log) (> (org-tasksync--log-undecryptable log) 0)) logs))
       (user-error "org-tasksync: the logs are encrypted; set `org-tasksync-encryption-key' or `org-tasksync-encryption-key-file'"))
     (setq local-ops (org-tasksync--keeping-views (org-tasksync--sync-steps run all-ops)))
-    (setq org-tasksync--bulk-decision nil)
     (setq org-tasksync--last-sync (current-time)
           org-tasksync--last-error nil
           org-tasksync--last-report (org-tasksync--report run logs (length local-ops)))
@@ -2711,15 +2735,15 @@ Return the number of local changes recorded."
 (defun org-tasksync-accept-bulk-changes ()
   "Record the local changes the last sync held back, and sync."
   (interactive)
-  (setq org-tasksync--bulk-decision 'accept)
-  (org-tasksync-sync))
+  (let ((org-tasksync--bulk-decision 'accept))
+    (org-tasksync-sync)))
 
 (defun org-tasksync-discard-local-changes ()
   "Write the merged state over the local changes held back, and sync.
 Bodies that differ are kept in CONFLICT drawers."
   (interactive)
-  (setq org-tasksync--bulk-decision 'discard)
-  (org-tasksync-sync))
+  (let ((org-tasksync--bulk-decision 'discard))
+    (org-tasksync-sync)))
 
 (defun org-tasksync--warn-once (key message)
   (unless (member key org-tasksync--warned)
