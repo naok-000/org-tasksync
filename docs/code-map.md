@@ -47,7 +47,7 @@
 | `SyncF` | `org-tasksync-sync-local` |
 | `SyncF`の`ent` | `org-tasksync--collect`、`org-tasksync--take-file` |
 | `DiffOps` | `org-tasksync--diff-entry`、`org-tasksync--field-ops`、`org-tasksync--move-ops`、`org-tasksync--merged-place-p` |
-| `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--moved-away-with-ancestor-p` |
+| `VanishedOps`、`MovedAway` | `org-tasksync--vanished-ops`、`org-tasksync--vanished-p`、`org-tasksync--moved-away-with-ancestor-p` |
 | `SortIds`、`Before` | `org-tasksync--ids-to-write` |
 | `ApplyAll` | `org-tasksync--apply` |
 | `ApplyNode` | `org-tasksync--apply-node`、`org-tasksync--cache-current-p`、`org-tasksync--shown-as-merged-p`、`org-tasksync--in-deferred-file-p`、`org-tasksync--outcome` |

@@ -57,7 +57,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | --- | --- | --- |
 | `org-tasksync-directory` | なし | ログのリポジトリ（`log/` を含むディレクトリ） |
 | `org-tasksync-device` | ホスト名 | この端末の名前。英数字と `-` `_` だけ。ログのファイル名になる |
-| `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期する org ファイル |
+| `org-tasksync-files` | `nil`（＝`org-agenda-files`） | 同期するorgファイル。同期では、`inbox.org`と、ログやキャッシュに名前があるファイルと、orgディレクトリにあってまだディスクにないファイルのバッファも読む。orgディレクトリにある既存のファイルは、開いただけでは同期しない |
 | `org-tasksync-org-directory` | `org-directory` | ログ中のファイル名の基準ディレクトリ |
 | `org-tasksync-archive-method` | `tag` | アーカイブの表し方。`tag` は `:ARCHIVE:` タグ、`move` は `org-archive-subtree` でアーカイブファイルへ移す |
 | `org-tasksync-transport` | `git` | `nil` にすると Git を使わない（Syncthing などでログを運ぶ場合） |
@@ -65,7 +65,7 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 | `org-tasksync-encryption-key` | `nil` | 暗号化の鍵（Base64）を直接書く場合 |
 | `org-tasksync-interval` | `300` | 自動同期の間隔（秒） |
 | `org-tasksync-save-buffers` | `t` | 同期の前に、同期する org バッファの未保存の変更を保存する。org-agenda で状態を変えただけで保存していない変更も送られる。タイマーによる同期では、選択中のウィンドウのバッファは保存しない |
-| `org-tasksync-bulk-limit` | `30` | 1 回の同期で、これより多くの見出しの変更があれば、記録せずに止めて確認する |
+| `org-tasksync-bulk-limit` | `30` | 1回の同期で値の変更や移動を記録する既存の見出しが、これより多ければ、記録せずに止めて確認する。新しい見出しは数えない |
 
 コマンド：
 
@@ -86,11 +86,12 @@ git clone git@github.com:<あなたのID>/org-tasksync-data.git ~/org-tasksync-d
 
 - 普段どおり編集・保存するだけです。保存すると、前回同期したときとの差分がログに追記されます。
 - 他の端末の変更は、該当する見出しだけを書き換えて保存し、開いている org-agenda を描き直します。未保存の変更があるバッファには触りません（`org-tasksync-save-buffers` が `t` なら同期の前に保存されます）。
-- 1 回の同期で多数の見出しが変わる場合は、何も記録せずに止まって警告を出します。org ファイルを git で古い版に戻した、バックアップから戻した、といった場合に、他の端末の新しい変更を巻き戻さないためです。意図した一括編集なら `M-x org-tasksync-accept-bulk-changes` で送ります。
+- 1回の同期で多数の既存の見出しの値や場所が変わる場合は、何も記録せずに止まって警告を出します。新しく作った見出しは数えません。org ファイルを git で古い版に戻した、バックアップから戻した、といった場合に、他の端末の新しい変更を巻き戻さないためです。意図した一括編集なら `M-x org-tasksync-accept-bulk-changes` で送ります。
 - すべての Emacs で同じ `org-todo-keywords` を使ってください。他の Emacs が付けたキーワードを知らない Emacs では、そのキーワードがタイトルの一部として表示されます（警告が出ます）。
 - 繰り返しタスクを Emacs で DONE にしたときは、org-mode が次回の日付を計算し、その結果が送られます。iPhone で DONE にしたときは iPhone が計算した結果が届き、Emacs はそれを書き込むだけです（二重には進みません）。
 - 本文を同時に編集して負けた方は、見出しの下の `:CONFLICT:` ドロワーに残ります。確認したらドロワーごと消してください。消したことは他の端末にも伝わり、そちらのドロワーや iPhone の表示も消えます。iPhone では、詳細画面の退避された本文を左にスワイプして片付けます。
 - 見出しを削除したり `org-archive-subtree` で移したりすると、アーカイブとして記録されます（物理削除はしません）。org ファイルを丸ごと消した場合も、中の見出しがアーカイブされます。ただし、見つからないファイルが全部のとき、または 2 つ以上でかつ半分以上のときは、設定の誤りとみなしてアーカイブせず、ログから作り直します。
+- 見出しを既存のファイルへrefileするときは、そのファイルが同期の対象か確かめてください。同期するファイルの設定にも、ログにもキャッシュにも名前がない既存のファイルへ移すと、その見出しは同期から外れ、ほかの端末ではアーカイブされたように見えます。ファイルを開いただけでは同期の対象になりません。そのファイルを`org-tasksync-files`、それが`nil`なら`org-agenda-files`に入れると、次の同期でアーカイブが解け、新しい場所への移動が送られます。
 - 見出しをコピーして貼ると `:ID:` も複製されます。同期のときに、元の見出しを残して、コピーの側に新しい ID を振ります。
 - iPhone で、この Emacs が知らない TODO キーワードを付けることはありません。iPhone は、すべての Emacs が知っているキーワードだけを選択肢に出します。
 

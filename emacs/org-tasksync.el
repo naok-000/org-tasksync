@@ -30,7 +30,8 @@
 ;;
 ;; A sync runs in four steps (see `org-tasksync-sync-local'):
 ;;   1. read the logs and merge them into a state (`org-tasksync-reduce'),
-;;   2. read the org files, adding missing IDs (`org-tasksync--collect'),
+;;   2. add missing IDs, delete the copy an interrupted move left, rename
+;;      copied IDs, and then read the org files (`org-tasksync--collect'),
 ;;   3. turn local edits into operations (`org-tasksync--local-ops'),
 ;;   4. write the merged state into the org files (`org-tasksync--apply').
 ;; The cache `org-tasksync-cache-file' remembers what step 4 wrote, so
@@ -59,8 +60,9 @@
 ;;                 parent arrives.
 ;;   vanished      a heading the cache has as not archived and that this
 ;;                 sync did not find in the org files: deleted, or moved
-;;                 out by `org-archive-subtree'.  Step 3 sends
-;;                 `set archived = true' for it.
+;;                 out by `org-archive-subtree'.  Step 3 records the edits
+;;                 found in an archive file and, unless the merged state
+;;                 archived it already, sends `set archived = true' for it.
 ;;   hidden        a heading archived in the merged state and absent from
 ;;                 the org files.  Step 4 writes nothing for it and caches
 ;;                 it as archived, so that it does not count as vanished.
@@ -111,9 +113,10 @@ nil means `org-directory'."
 
 (defcustom org-tasksync-files nil
   "Org files that every sync reads.  nil means `org-agenda-files'.
-A sync also reads every org buffer visiting a file in the org directory,
-and the files that the logs or the cache name, such as
-`org-tasksync-inbox-file'."
+A sync also reads the files that the logs or the cache name, such as
+`org-tasksync-inbox-file', and every org buffer visiting a file in the
+org directory that does not exist on disk yet.  Opening another existing
+org file does not bring it into sync."
   :type '(repeat file))
 
 (defconst org-tasksync-inbox-file "inbox.org"
@@ -175,8 +178,9 @@ saved by the timers, since its user may be typing."
   :type 'boolean)
 
 (defcustom org-tasksync-bulk-limit 30
-  "Most headings one sync records changes for without asking.
-More usually means the org files were replaced (a checkout, a restored
+  "Most existing headings one sync records changes for without asking.
+Changes are set and move operations; new headings (creates) do not
+count.  More usually means the org files were replaced (a checkout, a restored
 backup), which would revert newer changes on every device.  Such a sync
 records nothing and asks; see `org-tasksync-accept-bulk-changes' and
 `org-tasksync-discard-local-changes'.  nil means no limit."
@@ -268,7 +272,9 @@ Only `org-tasksync-accept-bulk-changes' and
   org-tasksync-device)
 
 (defun org-tasksync--writer ()
-  "Return this device's writer id, loading or creating it as needed."
+  "Return this device's writer id.
+It loads the cache file first.  A missing cache file, or one made for
+other settings, makes a new writer id."
   (org-tasksync--ensure-cache)
   (org-tasksync--cache-data-writer org-tasksync--cache-data))
 
@@ -724,8 +730,9 @@ sorted keys."
 
 (defun org-tasksync--read-log-file (file writer key)
   "Return the `org-tasksync--log' of FILE, parsing only what was appended.
-Logs are append-only, but if the part already parsed changed after all,
-the file is parsed again from the start."
+Logs are append-only, but when the first OFFSET bytes no longer have the
+SHA-1 in DIGEST, as after the file was rewritten by a git reset, it is
+parsed again from the start."
   (with-temp-buffer
     (set-buffer-multibyte nil)
     (insert-file-contents-literally file)
@@ -1584,7 +1591,23 @@ only, with nothing written (deferred)")
 again, until the org files are saved.  Non-nil exactly while the prior
 slots are kept")
   (prior-parent nil :documentation "PARENT before this sync, kept with PRIOR-READ-BACK")
-  (prior-file nil :documentation "FILE before this sync, kept with PRIOR-READ-BACK"))
+  (prior-file nil :documentation "FILE before this sync, kept with PRIOR-READ-BACK")
+  (prior-conflicts-seen nil :documentation "CONFLICTS-SEEN before this sync, kept with
+PRIOR-READ-BACK"))
+
+(defun org-tasksync--maybe-unsaved-p (cached)
+  "Non-nil if a sync recorded the heading of CACHED again and the org files
+may not have been saved since.  The prior slots are set exactly then: from
+the cache save before that sync saves the org files to the cache save
+after it.  When Emacs stopped in between, the org files may still show
+the prior values, place and CONFLICT drawers."
+  (and (org-tasksync-cached-prior-read-back cached) t))
+
+(defun org-tasksync--recorded-as-read-p (cached)
+  "Non-nil if CACHED records its heading as read only, with nothing written,
+as for a heading whose target file has unsaved changes.  MERGED is nil
+exactly then, and the cache does not count as current for the heading."
+  (null (org-tasksync-cached-merged cached)))
 
 (defun org-tasksync-cached-get (cached field)
   "Value of FIELD in the READ-BACK of CACHED."
@@ -1596,12 +1619,12 @@ slots are kept")
 While the file of a rewritten heading is not saved yet, the value from
 before the rewrite counts too: Emacs may have stopped in between."
   (or (org-tasksync--same-in-org-p field value (org-tasksync-cached-get cached field))
-      (let ((prior (org-tasksync-cached-prior-read-back cached)))
-        (and prior (let ((cell (assoc field prior)))
-                     (org-tasksync--same-in-org-p
-                      field value (if cell (cdr cell) (org-tasksync--default field))))))))
+      (and (org-tasksync--maybe-unsaved-p cached)
+           (let ((cell (assoc field (org-tasksync-cached-prior-read-back cached))))
+             (org-tasksync--same-in-org-p
+              field value (if cell (cdr cell) (org-tasksync--default field)))))))
 
-(defconst org-tasksync--cache-file-version 5)
+(defconst org-tasksync--cache-file-version 6)
 
 (defun org-tasksync--ensure-cache ()
   "Load the cache unless it is loaded for the current settings."
@@ -1697,6 +1720,7 @@ Return the cache entry."
               :prior-read-back (and before (org-tasksync-cached-read-back before))
               :prior-parent (and before (org-tasksync-cached-parent before))
               :prior-file (and before (org-tasksync-cached-file before))
+              :prior-conflicts-seen (and before (org-tasksync-cached-conflicts-seen before))
               :parent (if where-read (org-tasksync-entry-parent read-back)
                         (org-tasksync-effective-parent state id))
               :file (if where-read (org-tasksync-entry-file read-back)
@@ -1716,13 +1740,12 @@ Return the cache entry."
 It is recorded as archived so that it does not look deleted later.  Its
 CONFLICT drawers are those it had when it left the org files: conflicts
 that arrive while it is out have no drawer yet."
-  (let* ((before (gethash id (org-tasksync--cache)))
+  (let* ((seen (org-tasksync--conflicts-seen id nil))
          (cached (org-tasksync--record-in-cache state id nil)))
     (setf (org-tasksync-cached-read-back cached)
           (cons (cons "archived" t)
                 (assoc-delete-all "archived" (copy-alist (org-tasksync-cached-read-back cached))))
-          (org-tasksync-cached-conflicts-seen cached)
-          (and before (org-tasksync-cached-conflicts-seen before)))
+          (org-tasksync-cached-conflicts-seen cached) seen)
     cached))
 
 ;;;; Synchronization
@@ -1766,14 +1789,20 @@ An unmodified buffer whose file changed on disk is reverted first."
 
 ;;;;; Step 2: preparing and reading the org files
 
+(defun org-tasksync--new-file-in-org-dir-p (file)
+  "Non-nil if FILE is in the org directory and does not exist on disk yet.
+Its buffer may hold a heading cut from another file: leaving it out
+would make that heading look deleted.  An existing file is synced only
+when a setting, the logs or the cache name it."
+  (and (not (file-exists-p file))
+       (file-in-directory-p file (org-tasksync--org-dir))))
+
 (defun org-tasksync--org-buffer-files ()
-  "Files of the org buffers in the org directory, saved or not.
-A buffer for a file not saved yet may hold a heading cut from another
-file: leaving it out would make that heading look deleted."
+  "Files of the org buffers that `org-tasksync--new-file-in-org-dir-p' accepts."
   (cl-loop for buf in (buffer-list)
            for file = (buffer-file-name buf)
            when (and file (with-current-buffer buf (derived-mode-p 'org-mode))
-                     (file-in-directory-p file (org-tasksync--org-dir)))
+                     (org-tasksync--new-file-in-org-dir-p file))
            collect (expand-file-name file)))
 
 (defun org-tasksync--candidate-files (state)
@@ -1989,7 +2018,7 @@ subtree is in the other copy too."
                                    (org-tasksync-effective-file state id)))
                   ;; With a prior, a sync that stopped before saving every
                   ;; file moved the heading away from the prior place
-                  (old (if (org-tasksync-cached-prior-read-back cached)
+                  (old (if (org-tasksync--maybe-unsaved-p cached)
                            (funcall at (org-tasksync-cached-prior-parent cached)
                                     (org-tasksync-cached-prior-file cached))
                          (funcall at (org-tasksync-cached-parent cached)
@@ -2055,26 +2084,35 @@ IDs too.  Return the number of headings that got a new ID."
       (dolist (b (org-tasksync--run-buffers run))
         (when (buffer-modified-p (car b)) (org-tasksync--touch run (car b)))))))
 
-(defun org-tasksync--drop-unknown-keyword (run entry node)
+(defun org-tasksync--drop-unknown-keyword (entry node buf)
   "ENTRY, or a copy of it with the TODO keyword written into the file
-taken out of its title, when org does not know that keyword in the
-buffer of ENTRY and so read it as the start of the title.  Keywords set
-with #+TODO differ from file to file.  The keyword written is the merged
-one the cache records, or else the one of NODE.  ENTRY itself is left as
-`org-tasksync--parse-buffer' keeps it."
+taken out of its title, when org does not know that keyword in BUF, the
+buffer ENTRY was read from, and so read it as the start of the title.
+Keywords set with #+TODO differ from file to file, and an archive file
+usually has none.  The values written are the merged ones the cache
+records, or else those of NODE.  The priority cookie written after the
+keyword, which org then reads as part of the title too, goes back to
+the priority field.  ENTRY itself is left as `org-tasksync--parse-buffer'
+keeps it."
   (let* ((merged (let ((cached (gethash (org-tasksync-entry-id entry) (org-tasksync--cache))))
                    (and cached (org-tasksync-cached-merged cached))))
-         (todo (if merged
-                   (cdr (assoc "todo" merged))
-                 (and node (org-tasksync-node-get node "todo"))))
-         (buf (car (rassoc (org-tasksync-entry-file entry) (org-tasksync--run-buffers run))))
+         (written (lambda (f) (if merged (cdr (assoc f merged))
+                                (and node (org-tasksync-node-get node f)))))
+         (todo (funcall written "todo"))
+         (prio (funcall written "priority"))
          (title (org-tasksync-entry-get entry "title")))
     (if (not (and todo buf (not (org-tasksync-entry-get entry "todo"))
                   (not (member todo (buffer-local-value 'org-todo-keywords-1 buf)))
                   (string-prefix-p (concat todo " ") title)))
         entry
-      (let ((values (copy-hash-table (org-tasksync-entry-values entry))))
-        (puthash "title" (substring title (1+ (length todo))) values)
+      (let ((values (copy-hash-table (org-tasksync-entry-values entry)))
+            (title (substring title (1+ (length todo)))))
+        (when (and prio (not (org-tasksync-entry-get entry "priority"))
+                   (string-match (concat "\\`" (regexp-quote (format "[#%s]" prio)) "\\(?: +\\|\\'\\)")
+                                 title))
+          (puthash "priority" prio values)
+          (setq title (substring title (match-end 0))))
+        (puthash "title" title values)
         (puthash "todo" todo values)
         (org-tasksync-entry--make
          :id (org-tasksync-entry-id entry) :parent (org-tasksync-entry-parent entry)
@@ -2104,7 +2142,8 @@ with a TODO keyword org does not know in its buffer is corrected
       (let ((id (org-tasksync-entry-id e)))
         (unless (gethash id (org-tasksync--run-entries run))
           (setq e (org-tasksync--drop-unknown-keyword
-                   run e (org-tasksync--node (org-tasksync--run-state run) id)))
+                   e (org-tasksync--node (org-tasksync--run-state run) id)
+                   (car (rassoc (org-tasksync-entry-file e) (org-tasksync--run-buffers run)))))
           (puthash id e (org-tasksync--run-entries run))
           (push e (org-tasksync--run-entry-list run)))))
     (setf (org-tasksync--run-entry-list run) (nreverse (org-tasksync--run-entry-list run)))
@@ -2134,9 +2173,13 @@ merged state, when there is one (otherwise the edit is known already)."
                     :base (and (equal f "body") (org-tasksync-cached-body-key cached)))))
 
 (defun org-tasksync--resolve-ops (id entry cached node)
-  "Operations for the CONFLICT drawers written for CACHED and deleted since."
+  "Operations for the CONFLICT drawers written for CACHED and deleted since.
+A drawer that the last sync wrote is missing without being deleted while
+the org files may not have been saved since."
   (cl-loop for key in (org-tasksync-cached-conflicts-seen cached)
            unless (or (member key (org-tasksync-entry-conflict-drawers entry))
+                      (and (org-tasksync--maybe-unsaved-p cached)
+                           (not (member key (org-tasksync-cached-prior-conflicts-seen cached))))
                       (org-tasksync--resolved-p node key)
                       (not (cl-find key (org-tasksync-node-conflicts node)
                                     :key (lambda (c) (plist-get c :key)) :test #'equal)))
@@ -2149,7 +2192,7 @@ merged state, when there is one (otherwise the edit is known already)."
          (file (org-tasksync-entry-file entry))
          (at (lambda (p f) (org-tasksync--same-place-p parent file p f))))
     (unless (or (funcall at (org-tasksync-cached-parent cached) (org-tasksync-cached-file cached))
-                (and (org-tasksync-cached-prior-read-back cached)
+                (and (org-tasksync--maybe-unsaved-p cached)
                      (funcall at (org-tasksync-cached-prior-parent cached)
                               (org-tasksync-cached-prior-file cached)))
                 (org-tasksync--merged-place-p state id at))
@@ -2224,38 +2267,44 @@ ARCHIVE tag stays in place, so a child missing below it was deleted."
           (setq p (org-tasksync-cached-parent cached))))
       nil)))
 
+(defun org-tasksync--vanished-p (run id cached checked-files)
+  "Non-nil if the heading ID, cached as CACHED, vanished from the org files.
+It is not archived in the cache, its file is one of CHECKED-FILES, the
+files RUN read in full or found gone, and RUN did not find it."
+  (and (not (gethash id (org-tasksync--run-entries run)))
+       (member (org-tasksync-cached-file cached) checked-files)
+       (not (org-tasksync-cached-get cached "archived"))
+       ;; Being moved by a sync that stopped before saving every file: step
+       ;; 4 writes it again.
+       (not (and (org-tasksync--maybe-unsaved-p cached)
+                 (not (org-tasksync--same-place-p
+                       (org-tasksync-cached-prior-parent cached)
+                       (org-tasksync-cached-prior-file cached)
+                       (org-tasksync-cached-parent cached)
+                       (org-tasksync-cached-file cached)))))
+       (org-tasksync--created-p (org-tasksync--run-state run) id)))
+
 (defun org-tasksync--vanished-ops (run)
-  "Archive operations for headings that disappeared from the org files.
+  "Operations for headings that disappeared from the org files.
 A heading disappears when it is deleted, moved out by
-`org-archive-subtree', or its file is deleted.  Nothing counts as gone
-while a buffer has unsaved changes: a heading cut from one file may be
-waiting there to be saved.  Nothing counts as gone either when the user
-chose to discard local changes: step 4 writes those headings again."
+`org-archive-subtree', or its file is deleted.  The edits found in an
+archive file are recorded even when the merged state archived the
+heading already: once unarchived, it is written from the merged state.
+Nothing counts as gone while a buffer has unsaved changes: a heading cut
+from one file may be waiting there to be saved.  Nothing counts as gone
+either when the user chose to discard local changes: step 4 writes those
+headings again."
   (unless (or (org-tasksync--run-deferred run)
               (eq (org-tasksync--run-bulk-decision run) 'discard))
     (let ((state (org-tasksync--run-state run))
+          (entries (org-tasksync--run-entries run))
           ;; Files read in full, or gone: a cached heading of one of them
           ;; that is not among the entries is no longer in it
           (checked-files (append (mapcar #'cdr (org-tasksync--run-buffers run))
                                  (org-tasksync--run-missing run)))
           vanished)
       (maphash (lambda (id cached)
-                 (when (and (not (gethash id (org-tasksync--run-entries run)))
-                            (member (org-tasksync-cached-file cached) checked-files)
-                            (not (org-tasksync-cached-get cached "archived"))
-                            ;; Being moved by a sync that stopped before saving
-                            ;; every file: step 4 writes it again.
-                            (not (and (org-tasksync-cached-prior-read-back cached)
-                                      (not (org-tasksync--same-place-p
-                                            (org-tasksync-cached-prior-parent cached)
-                                            (org-tasksync-cached-prior-file cached)
-                                            (org-tasksync-cached-parent cached)
-                                            (org-tasksync-cached-file cached)))))
-                            (org-tasksync--created-p state id)
-                            (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
-                            ;; Moved away inside an archived subtree, not deleted.
-                            (not (org-tasksync--moved-away-with-ancestor-p
-                                  id (org-tasksync--run-entries run))))
+                 (when (org-tasksync--vanished-p run id cached checked-files)
                    (push id vanished)))
                (org-tasksync--cache))
       (append
@@ -2265,9 +2314,12 @@ chose to discard local changes: step 4 writes those headings again."
        ;; took the heading with it.
        (cl-loop for id in vanished
                 for parent = (org-tasksync-cached-parent (gethash id (org-tasksync--cache)))
-                unless (or (member parent vanished)
+                unless (or (org-tasksync-node-get (org-tasksync--node state id) "archived")
+                           ;; Moved away inside an archived subtree, not deleted.
+                           (org-tasksync--moved-away-with-ancestor-p id entries)
+                           (member parent vanished)
                            (and parent (org-tasksync-effectively-archived-p state parent)
-                                (not (gethash parent (org-tasksync--run-entries run)))))
+                                (not (gethash parent entries))))
                 collect (org-tasksync--make-op "set" id :field "archived" :value t))))))
 
 (defun org-tasksync--archived-edit-ops (run id)
@@ -2277,7 +2329,10 @@ The ARCHIVE_* properties the archive adds are not edits."
     (with-current-buffer buf
       (org-with-wide-buffer
        (org-tasksync--goto-id id)
-       (let* ((entry (org-tasksync--read-entry (org-tasksync--relative buffer-file-name)))
+       (let* ((entry (org-tasksync--drop-unknown-keyword
+                      (org-tasksync--read-entry (org-tasksync--relative buffer-file-name))
+                      (org-tasksync--node (org-tasksync--run-state run) id)
+                      (current-buffer)))
               (values (org-tasksync-entry-values entry)))
          (puthash "properties"
                   (cl-remove-if (lambda (p) (string-prefix-p "ARCHIVE_" (car p)))
@@ -2321,14 +2376,18 @@ It is written when the keywords change, and again after
             (org-tasksync--vanished-ops run))))
 
 (defun org-tasksync--note-ts (ts)
-  "Remember TS as seen, when it is later than the `ts' of this device."
+  "Remember TS as seen, when it is later than the largest operation
+timestamp seen so far, the `ts' slot of `org-tasksync--cache-data'."
   (when (string< (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)
     (setf (org-tasksync--cache-data-ts org-tasksync--cache-data) ts)))
 
 (defun org-tasksync--number-ops (ops all-ops)
   "Give OPS this device's writer id, sequence numbers and timestamps.
-The sequence numbers follow this writer's in ALL-OPS, and the timestamps
-the `ts' of this device."
+The sequence numbers follow the largest of this writer's in ALL-OPS and
+the `seq' slot of `org-tasksync--cache-data'.  The first timestamp is the
+later of now and 1 ms after the largest timestamp seen, the `ts' slot,
+and each further op gets 1 ms more (protocol §5.1).  Both slots are
+updated."
   (let* ((writer (org-tasksync--writer))
          (seq (max (org-tasksync--cache-data-seq org-tasksync--cache-data)
                    (or (cl-loop for op in all-ops
@@ -2360,15 +2419,24 @@ the `ts' of this device."
                               ((not (eq (nth 2 a) (nth 2 b))) (org-tasksync--op< (nth 2 a) (nth 2 b)))
                               (t (string< (car a) (car b)))))))))
 
-(defun org-tasksync--conflicts-seen (id)
-  "Op keys of the conflicts of ID that need no new CONFLICT drawer."
+(defun org-tasksync--conflicts-seen (id entry)
+  "Op keys of the conflicts of ID that need no new CONFLICT drawer.
+ENTRY is the heading as read now, or nil; the drawers it shows count.
+While the org files may not be saved since a sync wrote drawers
+\(`org-tasksync--maybe-unsaved-p'), of the cache only the conflicts seen
+before that sync count.  A drawer saved after all comes back with its
+heading, as from an archive file, and then counts as shown."
   (let ((cached (gethash id (org-tasksync--cache))))
-    (and cached (org-tasksync-cached-conflicts-seen cached))))
+    (cl-union (and cached (if (org-tasksync--maybe-unsaved-p cached)
+                              (org-tasksync-cached-prior-conflicts-seen cached)
+                            (org-tasksync-cached-conflicts-seen cached)))
+              (and entry (org-tasksync-entry-conflict-drawers entry))
+              :test #'equal)))
 
 (defun org-tasksync--cache-current-p (id node entry)
   "Non-nil if the cache records NODE as written for ID, and ENTRY as read back."
   (let ((cached (gethash id (org-tasksync--cache))))
-    (and cached (org-tasksync-cached-merged cached)
+    (and cached (not (org-tasksync--recorded-as-read-p cached))
          (equal (org-tasksync-cached-parent cached) (org-tasksync-entry-parent entry))
          (equal (org-tasksync-cached-file cached) (org-tasksync-entry-file entry))
          (equal (org-tasksync-cached-body-key cached) (org-tasksync--body-key node))
@@ -2386,7 +2454,7 @@ The values match when ENTRY has the merged values, or when CACHE-MATCHES says
 the merged values were written last time and ENTRY is what org read back."
   (let ((state (org-tasksync--run-state run))
         (node (org-tasksync--node (org-tasksync--run-state run) id))
-        (seen (org-tasksync--conflicts-seen id)))
+        (seen (org-tasksync--conflicts-seen id entry)))
     (and (equal (org-tasksync-entry-parent entry) (org-tasksync-effective-parent state id))
          (equal (org-tasksync-entry-file entry) (org-tasksync-effective-file state id))
          (not (and (org-tasksync-node-get node "archived")
@@ -2477,7 +2545,7 @@ Return an `org-tasksync--outcome'."
       (with-current-buffer target
         (org-tasksync--goto-id id)
         (let ((tick (buffer-modified-tick)))
-          (org-tasksync--write-entry node entry (org-tasksync--conflicts-seen id))
+          (org-tasksync--write-entry node entry (org-tasksync--conflicts-seen id entry))
           (org-tasksync--write-overwritten-body run id)
           (unless (= tick (buffer-modified-tick)) (org-tasksync--touch run target))))
       (if (and (org-tasksync-node-get node "archived") (eq org-tasksync-archive-method 'move))
@@ -2496,8 +2564,9 @@ Its effective parent is not in its effective file yet.  Return a
       (let ((tick (buffer-modified-tick))
             (rel (org-tasksync--relative buffer-file-name)))
         (org-tasksync--goto-id id)
-        (org-tasksync--write-entry (org-tasksync--node (org-tasksync--run-state run) id)
-                                   (org-tasksync--read-entry rel) (org-tasksync--conflicts-seen id))
+        (let ((entry (org-tasksync--read-entry rel)))
+          (org-tasksync--write-entry (org-tasksync--node (org-tasksync--run-state run) id)
+                                     entry (org-tasksync--conflicts-seen id entry)))
         (org-tasksync--write-overwritten-body run id)
         (unless (= tick (buffer-modified-tick)) (org-tasksync--touch run buf))
         (org-tasksync--goto-id id)
@@ -2520,10 +2589,9 @@ archive file."
         (if (with-current-buffer target
               (org-tasksync--insert-subtree cut (org-tasksync-effective-parent state id)))
             (with-current-buffer target
-              (org-tasksync--write-entry (org-tasksync--node state id)
-                                         (org-tasksync--read-entry
-                                          (org-tasksync-effective-file state id))
-                                         (org-tasksync--conflicts-seen id))
+              (let ((entry (org-tasksync--read-entry (org-tasksync-effective-file state id))))
+                (org-tasksync--write-entry (org-tasksync--node state id)
+                                           entry (org-tasksync--conflicts-seen id entry)))
               :placed)
           (with-current-buffer from
             (goto-char (point-max))
@@ -2553,8 +2621,9 @@ Return an `org-tasksync--outcome'."
                         run id entry target (org-tasksync-effective-parent state id))
                        (with-current-buffer target
                          (org-tasksync--goto-id id)
-                         (org-tasksync--write-entry node (org-tasksync--read-entry file)
-                                                    (org-tasksync--conflicts-seen id))
+                         (let ((entry (org-tasksync--read-entry file)))
+                           (org-tasksync--write-entry node entry
+                                                      (org-tasksync--conflicts-seen id entry)))
                          t))))
                (t
                 (pcase (if (and cached (org-tasksync-cached-get cached "archived"))
@@ -2627,10 +2696,10 @@ only this device has it."
           ('deferred
            (when entry
              (let* ((before (gethash id (org-tasksync--cache)))
+                    (seen (org-tasksync--conflicts-seen id entry))
                     (cached (org-tasksync--record-in-cache state id entry t)))
                (setf (org-tasksync-cached-merged cached) nil
-                     (org-tasksync-cached-conflicts-seen cached)
-                     (and before (org-tasksync-cached-conflicts-seen before)))
+                     (org-tasksync-cached-conflicts-seen cached) seen)
                ;; The body shown is the merged one when step 3 recorded it as
                ;; a local edit; an edit of another body is based on the body
                ;; cached before
@@ -2686,18 +2755,18 @@ Moving to headings widens buffers and moves point."
 ALL-OPS are the ops read in step 1."
   ;; The writes that reach the disk, in this order, and what Emacs stopping
   ;; after each one leaves for the next sync:
-  ;;   1. org files that got new IDs (`org-tasksync--take-file'): the
-  ;;      headings keep these IDs, which the creates of the next sync carry.
-  ;;   2. log lines, fsynced (`org-tasksync--append-ops'): the edits are in
-  ;;      the merged state, so they are not recorded again.
-  ;;   3. the cache with the prior slots set, if a buffer changed: the org
-  ;;      files still show the prior values and places, which step 3 does
-  ;;      not take for local edits.
-  ;;   4. the changed org files (`org-tasksync--save-touched'): stopping
-  ;;      between two files leaves a moved heading in both, which step 2
-  ;;      deletes (`org-tasksync--move-leftover'), or in neither, which is
-  ;;      not vanished; step 4 writes it again.
-  ;;   5. the cache with the prior slots cleared.
+  ;;   (a) org files that got new IDs (`org-tasksync--take-file'): the
+  ;;       headings keep these IDs, which the creates of the next sync carry.
+  ;;   (b) log lines, fsynced (`org-tasksync--append-ops'): the edits are in
+  ;;       the merged state, so they are not recorded again.
+  ;;   (c) the cache with the prior slots set, if a buffer changed: the org
+  ;;       files still show the prior values, places and CONFLICT drawers,
+  ;;       which step 3 does not take for local edits.
+  ;;   (d) the changed org files (`org-tasksync--save-touched'): stopping
+  ;;       between two files leaves a moved heading in both, which step 2
+  ;;       deletes (`org-tasksync--move-leftover'), or in neither, which is
+  ;;       not vanished; step 4 writes it again.
+  ;;   (e) the cache with the prior slots cleared.
   (let (local-ops)
     ;; Step 2.  Org checks the structure around folded text after each
     ;; change and can fail on the edits made here (a folded heading at the
@@ -2727,7 +2796,8 @@ ALL-OPS are the ops read in step 1."
       (maphash (lambda (_id cached)
                  (setf (org-tasksync-cached-prior-read-back cached) nil
                        (org-tasksync-cached-prior-parent cached) nil
-                       (org-tasksync-cached-prior-file cached) nil))
+                       (org-tasksync-cached-prior-file cached) nil
+                       (org-tasksync-cached-prior-conflicts-seen cached) nil))
                (org-tasksync--cache))
       (org-tasksync--save-cache)
       (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas)))
@@ -2977,11 +3047,20 @@ git finishes."
     (org-tasksync--git #'org-tasksync--after-git)))
 
 (defun org-tasksync--synced-buffer-p ()
+  "Non-nil if a sync reads the file of the current buffer.
+That is a file of `org-tasksync-files', `org-tasksync-inbox-file', a new
+file in the org directory, or a file the loaded cache has headings in.
+The cache is not loaded here: before the first sync, the files the logs
+name are not known."
   (and buffer-file-name
        (derived-mode-p 'org-mode)
        org-tasksync-directory
-       (or (member (expand-file-name buffer-file-name) (org-tasksync--configured-files))
-           (file-in-directory-p buffer-file-name (org-tasksync--org-dir)))))
+       (let ((file (expand-file-name buffer-file-name)))
+         (or (member file (org-tasksync--configured-files))
+             (equal file (org-tasksync--absolute org-tasksync-inbox-file))
+             (org-tasksync--new-file-in-org-dir-p file)
+             (and org-tasksync--cache-data
+                  (member (org-tasksync--relative file) (org-tasksync--known-files)))))))
 
 (defun org-tasksync--before-save ()
   (when (and (not org-tasksync--inhibit-save-hooks) (org-tasksync--synced-buffer-p))
