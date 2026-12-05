@@ -1,5 +1,11 @@
 import Foundation
 
+/// The fields of a heading (§3.2).  Switching over it makes the compiler list
+/// every place a new field needs handling.
+public enum Field: String, CaseIterable, Sendable {
+    case title, todo, priority, tags, scheduled, deadline, body, properties, archived
+}
+
 /// One line of a log. See docs/protocol.md §3.
 public struct Op: Hashable, Sendable, Codable {
     public enum Kind: String, Sendable, Codable {
@@ -100,18 +106,21 @@ public struct Op: Hashable, Sendable, Codable {
             guard case .array(let a)? = v else { return false }
             return a.allSatisfy { $0.stringValue != nil }
         }
-        switch field {
-        case "title", "body": return value.stringValue != nil
-        case "todo", "priority", "scheduled", "deadline": return value == .null || value.stringValue != nil
-        case "tags": return strings(value)
-        case "properties":
+        guard let f = Field(rawValue: field) else {
+            if field == "keywords" {
+                guard case .object(let o) = value else { return false }
+                return strings(o["active"]) && strings(o["done"])
+            }
+            return true
+        }
+        switch f {
+        case .title, .body: return value.stringValue != nil
+        case .todo, .priority, .scheduled, .deadline: return value == .null || value.stringValue != nil
+        case .tags: return strings(value)
+        case .properties:
             guard case .object(let o) = value else { return false }
             return o.values.allSatisfy { $0.stringValue != nil }
-        case "archived": return value.boolValue != nil
-        case "keywords":
-            guard case .object(let o) = value else { return false }
-            return strings(o["active"]) && strings(o["done"])
-        default: return true
+        case .archived: return value.boolValue != nil
         }
     }
 
@@ -198,8 +207,13 @@ public struct OpDraft: Hashable, Sendable {
         self.base = base; self.parent = parent; self.file = file; self.fields = fields
     }
 
-    public static func set(_ id: String, _ field: String, _ value: JSONValue, base: String? = nil) -> OpDraft {
-        OpDraft(op: .set, id: id, field: field, value: value, base: base)
+    public static func set(_ id: String, _ field: Field, _ value: JSONValue, base: String? = nil) -> OpDraft {
+        OpDraft(op: .set, id: id, field: field.rawValue, value: value, base: base)
+    }
+
+    /// A set of a field that is not a heading field, such as `conflict:KEY`.
+    public static func set(_ id: String, other field: String, _ value: JSONValue) -> OpDraft {
+        OpDraft(op: .set, id: id, field: field, value: value)
     }
 
     public func numbered(ts: String, dev: String, seq: Int) -> Op {

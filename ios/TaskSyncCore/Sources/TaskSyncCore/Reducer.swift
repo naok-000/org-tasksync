@@ -63,21 +63,25 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
     public static func isConflictField(_ field: String) -> Bool { field.hasPrefix(conflictPrefix) }
 
     /// Key of the op that set the body: what an edit of the body uses as `base`.
-    public var bodyKey: String? { stamps["body"]?.key }
+    public var bodyKey: String? { stamps[Field.body.rawValue]?.key }
 
     /// The value of a field in JSON form (as written to the log).
     public func json(_ field: String) -> JSONValue {
+        guard let f = Field(rawValue: field) else { return extra[field] ?? .null }
+        return json(f)
+    }
+
+    public func json(_ field: Field) -> JSONValue {
         switch field {
-        case "title": return .string(title)
-        case "todo": return .optionalString(todo)
-        case "priority": return .optionalString(priority)
-        case "tags": return .strings(tags)
-        case "scheduled": return .optionalString(scheduled)
-        case "deadline": return .optionalString(deadline)
-        case "body": return .string(body)
-        case "properties": return .object(properties.mapValues { .string($0) })
-        case "archived": return .bool(archived)
-        default: return extra[field] ?? .null
+        case .title: return .string(title)
+        case .todo: return .optionalString(todo)
+        case .priority: return .optionalString(priority)
+        case .tags: return .strings(tags)
+        case .scheduled: return .optionalString(scheduled)
+        case .deadline: return .optionalString(deadline)
+        case .body: return .string(body)
+        case .properties: return .object(properties.mapValues { .string($0) })
+        case .archived: return .bool(archived)
         }
     }
 
@@ -86,22 +90,22 @@ public struct TaskNode: Hashable, Sendable, Identifiable {
     mutating func set(_ field: String, _ value: JSONValue, stamp: Stamp, base: String?,
                       fillOnly: Bool = false) {
         if fillOnly && stamps[field] != nil { return }
-        switch field {
-        case "title": title = value.stringValue ?? ""
-        case "todo": todo = value.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        case "priority": priority = value.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        case "tags": tags = (value.arrayValue ?? []).compactMap { $0.stringValue }
-        case "scheduled": scheduled = OrgTimestamp.normalize(value.stringValue)
-        case "deadline": deadline = OrgTimestamp.normalize(value.stringValue)
-        case "body":
+        switch Field(rawValue: field) {
+        case .title?: title = value.stringValue ?? ""
+        case .todo?: todo = value.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        case .priority?: priority = value.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+        case .tags?: tags = (value.arrayValue ?? []).compactMap { $0.stringValue }
+        case .scheduled?: scheduled = OrgTimestamp.normalize(value.stringValue)
+        case .deadline?: deadline = OrgTimestamp.normalize(value.stringValue)
+        case .body?:
             let new = value.stringValue ?? ""
-            if let current = stamps["body"], !body.isEmpty, body != new, base != current.key {
+            if let current = stamps[field], !body.isEmpty, body != new, base != current.key {
                 conflicts.append(Conflict(value: body, stamp: current))
             }
             body = new
-        case "properties": properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
-        case "archived": archived = value.boolValue ?? false
-        default: extra[field] = value
+        case .properties?: properties = (value.objectValue ?? [:]).compactMapValues(\.stringValue)
+        case .archived?: archived = value.boolValue ?? false
+        case nil: extra[field] = value
         }
         stamps[field] = stamp
     }

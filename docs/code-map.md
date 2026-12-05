@@ -12,7 +12,7 @@
 | §3.3 端末の設定 | `org-tasksync--keyword-ops`、`org-tasksync--config-refresh-ms` | `TaskState.keywords`、`TaskState.configLifetime` | なし。Emacs は `org-tasksync-test-keywords-config`、iPhone は `testKeywordsAreMergedAndExpire` |
 | §4 タイムスタンプ | `org-tasksync-ts-normalize`、`org-tasksync-ts-to-org` | `OrgTimestamp.swift` | `format.json` の `timestamps` |
 | §5 マージの順序 | `org-tasksync--op<`、`org-tasksync-reduce` | `Op.ordered`、`Reducer.reduce` | `reduce.json` |
-| §5.1 時計 | `org-tasksync--number-ops`、`org-tasksync--last-ts` | `OpTime.next(after:now:)`、`TaskStore.record` | なし |
+| §5.1 時計 | `org-tasksync--number-ops`、`org-tasksync--note-ts` | `OpTime.next(after:now:)`、`TaskStore.record` | なし |
 | §5.3 本文の競合 | `org-tasksync--set-field`、`org-tasksync--body-key` | `TaskNode.set`、`TaskNode.bodyKey` | `reduce.json` |
 | §6 繰り返しタスク | Emacs は org の `org-todo` に任せる | `OrgTimestamp.repeated(now:)`、`TaskActions.complete` | `repeat.json` |
 | §7 暗号化 | `org-tasksync-seal`、`org-tasksync-open` | `ChaChaPolyCipher` | `crypto.json` |

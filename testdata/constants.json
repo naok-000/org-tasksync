@@ -1,0 +1,11 @@
+{
+  "comment": "Values both implementations must share. The Emacs test org-tasksync-test-constants and the iPhone test testConstants compare their own constants with these.",
+  "fields": ["title", "todo", "priority", "tags", "scheduled", "deadline", "body", "properties", "archived"],
+  "inbox_file": "inbox.org",
+  "config_prefix": "#config/",
+  "resolved": "resolved",
+  "encrypted_prefix": "E1:",
+  "config_refresh_days": 30,
+  "config_lifetime_days": 60,
+  "install_id_length": 8
+}

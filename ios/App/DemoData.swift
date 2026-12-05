@@ -47,7 +47,7 @@ enum Demo {
         add("d7", "本を返す", priority: "C", scheduled: day(6), tags: ["図書館"], file: "inbox.org")
         add("d8", "旅行の計画", deadline: day(20), file: "inbox.org")
         add("d9", "読みたい本リストを整理", file: "inbox.org")
-        drafts.insert(.set(TaskState.configPrefix + mac, "keywords",
+        drafts.insert(.set(TaskState.configPrefix + mac, other: "keywords",
                            .object(["active": .strings(["TODO", "NEXT", "WAIT"]),
                                     "done": .strings(["DONE", "CANCELLED"])])), at: 0)
         // Pretend these came from Emacs on the Mac an hour ago, plus one change from Linux.
@@ -56,12 +56,12 @@ enum Demo {
             d.numbered(ts: OpTime.string(milliseconds: base + Int64(i)), dev: mac, seq: i + 1)
         }
         store.addRemote(macOps, name: Writer.fileName(writer: mac, ts: macOps[0].ts))
-        let linuxOp = OpDraft.set("d4", "body", .string("朝 8 時まで"))
+        let linuxOp = OpDraft.set("d4", .body, .string("朝 8 時まで"))
             .numbered(ts: OpTime.string(milliseconds: base + 600_000), dev: linux, seq: 1)
         store.addRemote([linuxOp], name: Writer.fileName(writer: linux, ts: linuxOp.ts))
         // One change that is waiting to be sent.
         if let n = store.state.nodes["d5"] {
-            try? store.record(TaskActions.set(n, "priority", .string("B")))
+            try? store.record(TaskActions.set(n, .priority, .string("B")))
         }
     }
 }

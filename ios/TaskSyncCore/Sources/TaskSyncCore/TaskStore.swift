@@ -33,10 +33,12 @@ public final class TaskStore {
         /// Other writers' logs by file name.
         var remote: [String: RemoteLog] = [:]
         var lastSync: Date?
-        /// Largest op timestamp seen, so that a log read in a shorter form, as after
-        /// a branch reset, cannot move
-        /// the clock back (§5.1).
+        /// Largest op timestamp seen, so that a log file with fewer lines than
+        /// before, as after a branch reset, cannot move the clock back (§5.1).
         var lastTs: String?
+        /// Lines of each own file in a PUT whose reply has not arrived: GitHub may
+        /// hold them already, so they are never encoded again.
+        var inFlight: [String: Int]?
     }
 
     /// What is known about one writer (one install of a device).
@@ -85,11 +87,12 @@ public final class TaskStore {
 
     /// Encrypt the plaintext own lines not sent yet, so that lines recorded
     /// before encryption was turned on do not go out in plaintext.  Lines are
-    /// never decrypted or encrypted again: a sent line may lack its reply, and
-    /// the retry must send the same bytes.  Sent lines stay: logs are append-only (§1).
+    /// never decrypted or encrypted again, nor are lines in a PUT without a reply:
+    /// the PUT can have succeeded, and `push` then needs the new content to start
+    /// with the remote bytes.  Sent lines stay: logs are append-only (§1).
     private func reencodeUnsent() {
         guard let cipher else { return }
-        var sentPerFile = data.pushed.mapValues(\.lines)
+        var sentPerFile = data.pushed.mapValues(\.lines).merging(data.inFlight ?? [:], uniquingKeysWith: max)
         var changed = false
         for i in data.own.indices {
             let file = data.own[i].file
@@ -292,6 +295,8 @@ public final class TaskStore {
             // Lines recorded after a destination change must not go to the old one
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
+            data.inFlight = (data.inFlight ?? [:]).merging([name: lines.count], uniquingKeysWith: max)
+            save()
             let sha: String
             do {
                 sha = try await transport.put(name: name, content: content, sha: data.pushed[name]?.sha)
@@ -308,6 +313,7 @@ public final class TaskStore {
             }
             try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)
+            data.inFlight?[name] = nil
             save()
         }
     }

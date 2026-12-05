@@ -79,8 +79,7 @@
           (org-tags-column 0)
           (system-time-locale "C")
           (org-tasksync--log-cache (make-hash-table :test 'equal))
-          (org-tasksync--writer-id nil)
-          (org-tasksync--last-seq 0))
+          (org-tasksync--device nil))
      (make-directory (expand-file-name "log" org-tasksync-directory) t)
      (unwind-protect (progn ,@body)
        (dolist (b (buffer-list))
@@ -100,9 +99,7 @@
           (org-tasksync-files nil)
           (org-tasksync-cache-file (expand-file-name (concat "state-" ,device ".eld")
                                                      org-tasksync-test--base))
-          (org-tasksync--cache nil)
-          (org-tasksync--writer-id nil)
-          (org-tasksync--last-seq 0))
+          (org-tasksync--device nil))
      (make-directory org-directory t)
      ,@body))
 
@@ -251,6 +248,21 @@ The iPhone test testDuplicateKeyContent reads the same lines."
       (ert-info ((cdr (assq 'name c)))
         (should (= (cdr (assq 'dropped c))
                    (org-tasksync-state-duplicate-key-ops (org-tasksync-reduce ops))))))))
+
+(ert-deftest org-tasksync-test-constants ()
+  "Constants shared with the iPhone app (testdata/constants.json)."
+  (let ((c (org-tasksync-test--testdata "constants.json"))
+        (day (* 24 3600 1000)))
+    (should (equal (append (cdr (assq 'fields c)) nil) org-tasksync-fields))
+    (should (equal (cdr (assq 'inbox_file c)) org-tasksync-inbox-file))
+    (should (equal (cdr (assq 'config_prefix c)) org-tasksync-config-prefix))
+    (should (equal (cdr (assq 'resolved c)) org-tasksync--resolved))
+    (should (equal (cdr (assq 'encrypted_prefix c)) org-tasksync--encrypted-prefix))
+    (should (= (* day (cdr (assq 'config_refresh_days c))) org-tasksync--config-refresh-ms))
+    (should (< (cdr (assq 'config_refresh_days c)) (cdr (assq 'config_lifetime_days c))))
+    (let ((org-tasksync-device "mac"))
+      (should (= (cdr (assq 'install_id_length c))
+                 (length (cadr (split-string (org-tasksync--new-writer) "@"))))))))
 
 (ert-deftest org-tasksync-test-format-vectors ()
   "testdata/format.json: text rules and line parsing, shared with the iPhone app."
@@ -602,7 +614,7 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (org-tasksync-test--write-org "inbox.org" "* TODO メモ\n元の本文\n")
         (org-tasksync-test--sync)
         (setq id (org-tasksync-test--id-of "inbox.org" "メモ")
-              base (org-tasksync-cached-body-key (gethash id org-tasksync--cache)))
+              base (org-tasksync-cached-body-key (gethash id (org-tasksync--cache))))
         (org-tasksync-test--edit "inbox.org"
           (re-search-forward "元の本文") (replace-match "Mac 版"))
         (org-tasksync-test--sync))
@@ -641,7 +653,7 @@ The iPhone test testDuplicateKeyContent reads the same lines."
         (should-error (org-tasksync-sync-local)))
       ;; Emacs restarts: the buffer is gone, the cache was not saved.
       (kill-buffer (find-buffer-visiting (org-tasksync-test--file "inbox.org")))
-      (setq org-tasksync--cache nil)
+      (setq org-tasksync--device nil)
       (should (= 2 (with-temp-buffer
                      (insert-file-contents (org-tasksync-test--file "inbox.org"))
                      (count-matches "^:ID:" (point-min) (point-max)))))
@@ -820,7 +832,7 @@ The iPhone test testDuplicateKeyContent reads the same lines."
             (org-tasksync-directory (expand-file-name "other" org-tasksync-test--base)))
         (make-directory (org-tasksync--log-dir) t)
         (should-not (equal writer (org-tasksync--writer)))
-        (should (= 0 (hash-table-count org-tasksync--cache)))))))
+        (should (= 0 (hash-table-count (org-tasksync--cache))))))))
 
 (ert-deftest org-tasksync-test-deleting-cache-keeps-remote-change ()
   (org-tasksync-test--with-sandbox
@@ -1021,7 +1033,7 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         ;; Never written, so not recorded: it cannot look deleted later.
-        (should-not (gethash "c1" org-tasksync--cache)))
+        (should-not (gethash "c1" (org-tasksync--cache))))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
@@ -1195,7 +1207,7 @@ edited here meanwhile is not taken back."
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
         ;; Never written, so not recorded: it cannot look deleted later.
-        (should-not (gethash "c1" org-tasksync--cache)))
+        (should-not (gethash "c1" (org-tasksync--cache))))
       (org-tasksync-test--iphone `((op . "set") (id . ,pid) (field . "archived") (value . :false)))
       (org-tasksync-test--as "mac"
         (org-tasksync-test--sync)
@@ -1931,6 +1943,97 @@ out from under it: the child, carried along with the parent, is found."
         ;; Expected: the move of Q back to the top of a.org is recorded.
         (should (= 1 (org-tasksync-sync-local)))
         (should-not (org-tasksync-node-parent (org-tasksync--node (org-tasksync-test--state) q)))))))
+
+(ert-deftest org-tasksync-test-crash-between-saving-the-files-of-a-move ()
+  "Stopping after the first cache save and the destination's save leaves no duplicate."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        (cl-letf* ((save-buffer-orig (symbol-function 'save-buffer))
+                   ((symbol-function 'save-buffer)
+                    (lambda (&rest args)
+                      (if (string-suffix-p "a.org" (buffer-file-name))
+                          (error "Crash")
+                        (apply save-buffer-orig args)))))
+          (should-error (org-tasksync-sync-local))))
+      (org-tasksync-test--as "mac"
+        (dolist (b (buffer-list))
+          (when (buffer-file-name b) (with-current-buffer b (set-buffer-modified-p nil)) (kill-buffer b)))
+        (org-tasksync-test--sync)
+        (should (= 2 (cl-count "create" (org-tasksync--read-all-ops)
+                               :key #'org-tasksync-op-op :test #'equal)))
+        (should-not (string-match-p "移すもの" (org-tasksync-test--read-org "a.org")))))))
+
+(ert-deftest org-tasksync-test-edit-of-body-shown-while-move-is-deferred ()
+  "Editing the body shown, while a remote body waits behind an unsaved file, keeps both."
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org"))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "iPhone の本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+          (goto-char (point-max)) (insert "書きかけ\n"))
+        (org-tasksync-sync-local)
+        (org-tasksync-test--edit "a.org" (re-search-forward "元の本文") (replace-match "Mac の本文"))
+        (org-tasksync-sync-local)
+        (let ((node (org-tasksync--node (org-tasksync-test--state) id)))
+          (should (equal "Mac の本文" (org-tasksync-node-get node "body")))
+          (should (cl-find "iPhone の本文" (org-tasksync--open-conflicts node)
+                           :key (lambda (c) (plist-get c :value)) :test #'equal)))))))
+
+(ert-deftest org-tasksync-test-restored-archived-subtree-keeps-file-synced ()
+  "A subtree restored by hand from an archive does not make its new file an archive."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "work.org" (goto-char (point-max))
+        (insert "* TODO 戻したもの\n:PROPERTIES:\n:ARCHIVE_TIME: 2026-12-01 Tue 10:00\n:ARCHIVE_FILE: "
+                (org-tasksync-test--file "personal.org") "\n:END:\n"))
+      (org-tasksync-test--edit "work.org" (re-search-forward "仕事") (insert "する"))
+      (org-tasksync-test--sync)
+      (should (equal "仕事する" (org-tasksync-test--get (org-tasksync-test--id-of "work.org" "仕事する") "title"))))))
+
+(ert-deftest org-tasksync-test-discarding-held-deletions-restores-them ()
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 2))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n* TODO 三\n* TODO 四\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--edit "inbox.org" (delete-region (point-min) (point-max)))
+        (org-tasksync-sync-local)
+        (should (plist-get org-tasksync--last-report :held))
+        (setq org-tasksync--bulk-decision 'discard)
+        (org-tasksync-sync-local)
+        (should-not (plist-get org-tasksync--last-report :held))
+        (should (string-match-p "四" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-duplicate-repair-keeps-undo-elsewhere ()
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--write-org "home.org" "* TODO 家\n")
+      (org-tasksync-test--write-org "work.org" "* TODO 仕事\n")
+      (org-tasksync-test--sync)
+      (let ((home (find-file-noselect (org-tasksync-test--file "home.org"))))
+        (with-current-buffer home
+          (buffer-enable-undo)
+          (goto-char (point-max)) (insert "メモ\n") (undo-boundary) (save-buffer))
+        (org-tasksync-test--edit "work.org"
+          (let ((text (buffer-string))) (goto-char (point-max)) (insert text)))
+        (org-tasksync-sync-local)
+        (with-current-buffer home (should buffer-undo-list))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

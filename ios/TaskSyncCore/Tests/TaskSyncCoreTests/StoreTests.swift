@@ -24,7 +24,7 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.writers.map(\.name), ["iphone", "mac"])
 
         // New ops come after everything seen (hybrid logical clock), so in a new month file.
-        try phone.record(TaskActions.set(phone.state.nodes["t1"]!, "todo", .string("TODO")))
+        try phone.record(TaskActions.set(phone.state.nodes["t1"]!, .todo, .string("TODO")))
         XCTAssertEqual(phone.state.nodes["t1"]?.todo, "TODO")
         try await phone.sync(using: remote)
         let text = await remote.content(of: phone.writer + ".2099-01.jsonl")!
@@ -213,6 +213,33 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.ownLines.first, line)
     }
 
+    /// A plaintext line in a PUT whose reply was lost stays plaintext when
+    /// encryption is turned on, so the retry matches what GitHub holds.
+    func testLineInAPutWithoutReplyIsNotEncryptedLater() async throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
+        }
+        actor LosingReply: LogTransport {
+            let inner = MemoryTransport()
+            var lose = true
+            func list() async throws -> [RemoteFile] { try await inner.list() }
+            func fetch(_ file: RemoteFile) async throws -> Data { try await inner.fetch(file) }
+            func put(name: String, content: Data, sha: String?) async throws -> String {
+                let sha = try await inner.put(name: name, content: content, sha: sha)
+                if lose { lose = false; throw URLError(.networkConnectionLost) }
+                return sha
+            }
+        }
+        let remote = LosingReply()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        do { try await phone.sync(using: remote) } catch {}
+        phone.cipher = Reversing()
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -302,7 +329,7 @@ final class StoreTests: XCTestCase {
             }
             phone.addRemote(ops, name: "mac@aaaaaa.2027-01.jsonl")
             let start = Date()
-            try phone.record([.set("t1", "title", .string("changed"))])
+            try phone.record([.set("t1", .title, .string("changed"))])
             print("PERF: record() with \(n) ops in the log: \(Int(Date().timeIntervalSince(start) * 1000)) ms")
         }
     }

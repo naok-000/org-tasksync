@@ -365,6 +365,11 @@
    "writer": "iphone@bbbbbb",
    "line": "{\"v\":2,\"op\":\"move\",\"id\":\"t1\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"parent\":7,\"file\":null}",
    "result": "unsupported"
+  },
+  {
+   "writer": "iphone@bbbbbb",
+   "line": "{\"v\":2,\"op\":\"move\",\"id\":\"t1\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"parent\":null,\"file\":\"a\\\\b.org\"}",
+   "result": "unsupported"
   }
  ],
  "duplicate_lines": [
@@ -389,6 +394,14 @@
      "lines": [
        "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"custom\",\"value\":2,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
        "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"custom\",\"value\":2.0,\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}"
+     ],
+     "dropped": 0
+   },
+   {
+     "name": "null の fields は fields がないのと同じ",
+     "lines": [
+       "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1}",
+       "{\"v\":2,\"op\":\"set\",\"id\":\"t1\",\"field\":\"title\",\"value\":\"x\",\"ts\":\"2026-12-01T00:00:00.000Z\",\"dev\":\"iphone@bbbbbb\",\"seq\":1,\"fields\":null}"
      ],
      "dropped": 0
    },

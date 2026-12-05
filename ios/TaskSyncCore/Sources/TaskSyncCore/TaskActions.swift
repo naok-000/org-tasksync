@@ -55,15 +55,15 @@ public enum TaskActions {
         // Only used until the parent is known on the reading side (§3.1).
         d.file = parent.map { state.effectiveFile(of: $0.id) } ?? TaskNode.inboxFile
         d.fields = [
-            "title": .string(sanitizeTitle(title)),
-            "todo": .string(todo),
-            "priority": .optionalString(priority),
-            "tags": .strings(tags),
-            "scheduled": .optionalString(OrgTimestamp.normalize(scheduled)),
-            "deadline": .optionalString(OrgTimestamp.normalize(deadline)),
-            "body": .string(sanitizeBody(body)),
-            "properties": .object([:]),
-            "archived": .bool(false),
+            Field.title.rawValue: .string(sanitizeTitle(title)),
+            Field.todo.rawValue: .string(todo),
+            Field.priority.rawValue: .optionalString(priority),
+            Field.tags.rawValue: .strings(tags),
+            Field.scheduled.rawValue: .optionalString(OrgTimestamp.normalize(scheduled)),
+            Field.deadline.rawValue: .optionalString(OrgTimestamp.normalize(deadline)),
+            Field.body.rawValue: .string(sanitizeBody(body)),
+            Field.properties.rawValue: .object([:]),
+            Field.archived.rawValue: .bool(false),
         ]
         return d
     }
@@ -75,15 +75,15 @@ public enum TaskActions {
         if node.isRepeating {
             var drafts: [OpDraft] = []
             if let s = node.scheduledTimestamp, s.repeater != nil {
-                drafts.append(.set(node.id, "scheduled", .string(s.repeated(now: now).string)))
+                drafts.append(.set(node.id, .scheduled, .string(s.repeated(now: now).string)))
             }
             if let d = node.deadlineTimestamp, d.repeater != nil {
-                drafts.append(.set(node.id, "deadline", .string(d.repeated(now: now).string)))
+                drafts.append(.set(node.id, .deadline, .string(d.repeated(now: now).string)))
             }
             // org drops a scheduled date that does not repeat (a non-repeating
             // deadline stays); see the Emacs test org-drops-one-off-schedule.
             if let s = node.scheduledTimestamp, s.repeater == nil {
-                drafts.append(.set(node.id, "scheduled", .null))
+                drafts.append(.set(node.id, .scheduled, .null))
             }
             func shifted(_ text: String) -> String {
                 var text = text
@@ -93,10 +93,10 @@ public enum TaskActions {
                 return text
             }
             if shifted(node.title) != node.title {
-                drafts.append(.set(node.id, "title", .string(shifted(node.title))))
+                drafts.append(.set(node.id, .title, .string(shifted(node.title))))
             }
             if shifted(node.body) != node.body {
-                drafts.append(.set(node.id, "body", .string(shifted(node.body)), base: node.bodyKey))
+                drafts.append(.set(node.id, .body, .string(shifted(node.body)), base: node.bodyKey))
             }
             // org sets the state given by REPEAT_TO_STATE, or else, with the default
             // org-todo-repeat-to-state (nil), the first keyword; the Emacs-wide
@@ -104,52 +104,52 @@ public enum TaskActions {
             let to = node.properties["REPEAT_TO_STATE"].flatMap { keywords.all.contains($0) ? $0 : nil }
                 ?? keywords.todoKeyword
             if let to, to != node.todo {
-                drafts.append(.set(node.id, "todo", .string(to)))
+                drafts.append(.set(node.id, .todo, .string(to)))
             }
             return drafts
         }
         guard let kw = keywords.doneKeyword else { return [] }
-        return [.set(node.id, "todo", .string(kw))]
+        return [.set(node.id, .todo, .string(kw))]
     }
 
     public static func cancel(_ node: TaskNode, keywords: Keywords) -> [OpDraft] {
         guard let kw = keywords.cancelKeyword else { return [] }
-        return [.set(node.id, "todo", .string(kw))]
+        return [.set(node.id, .todo, .string(kw))]
     }
 
     public static func archive(_ node: TaskNode) -> [OpDraft] {
-        [.set(node.id, "archived", .bool(true))]
+        [.set(node.id, .archived, .bool(true))]
     }
 
     /// Dismiss a body that lost a concurrent edit (§5.3).
     public static func resolve(_ conflict: Conflict, of node: TaskNode) -> [OpDraft] {
-        [.set(node.id, TaskNode.conflictField(conflict.stamp.key), .string(TaskNode.resolved))]
+        [.set(node.id, other: TaskNode.conflictField(conflict.stamp.key), .string(TaskNode.resolved))]
     }
 
     public static func unarchive(_ node: TaskNode) -> [OpDraft] {
-        [.set(node.id, "archived", .bool(false))]
+        [.set(node.id, .archived, .bool(false))]
     }
 
     /// Move the date the task is shown on (scheduled, or else the deadline) by `days`.
     public static func postpone(_ node: TaskNode, days: Int = 1) -> [OpDraft] {
         if var s = node.scheduledTimestamp {
             s.date = s.date.adding(days: days)
-            return [.set(node.id, "scheduled", .string(s.string))]
+            return [.set(node.id, .scheduled, .string(s.string))]
         }
         if var d = node.deadlineTimestamp {
             d.date = d.date.adding(days: days)
-            return [.set(node.id, "deadline", .string(d.string))]
+            return [.set(node.id, .deadline, .string(d.string))]
         }
         return []
     }
 
     /// Set a field other than the body, only when it changes.
-    public static func set(_ node: TaskNode, _ field: String, _ value: JSONValue) -> [OpDraft] {
-        precondition(field != "body", "use editBody, which needs the body seen when editing started")
+    public static func set(_ node: TaskNode, _ field: Field, _ value: JSONValue) -> [OpDraft] {
+        precondition(field != .body, "use editBody, which needs the body seen when editing started")
         var value = value
         switch field {
-        case "title": value = .string(sanitizeTitle(value.stringValue ?? ""))
-        case "scheduled", "deadline": value = .optionalString(OrgTimestamp.normalize(value.stringValue))
+        case .title: value = .string(sanitizeTitle(value.stringValue ?? ""))
+        case .scheduled, .deadline: value = .optionalString(OrgTimestamp.normalize(value.stringValue))
         default: break
         }
         guard node.json(field) != value else { return [] }
@@ -161,8 +161,8 @@ public enum TaskActions {
     /// version as a conflict instead of losing it (§5.3).
     public static func editBody(_ node: TaskNode, _ text: String, seen: String?) -> [OpDraft] {
         let value = JSONValue.string(sanitizeBody(text))
-        guard node.json("body") != value else { return [] }
-        return [.set(node.id, "body", value, base: seen)]
+        guard node.json(.body) != value else { return [] }
+        return [.set(node.id, .body, value, base: seen)]
     }
 
     /// Move under `parent` (nil: to the top level of the node's file).

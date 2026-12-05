@@ -34,7 +34,7 @@ final class InteropTests: XCTestCase {
         let now = LocalDateTime(string: "2026-11-29 10:00")!
         let milk = try node(store, "牛乳を買う")
         try store.record(TaskActions.complete(milk, keywords: keywords, now: now))
-        try store.record(TaskActions.set(milk, "deadline", .string("2026-12-05")))
+        try store.record(TaskActions.set(milk, .deadline, .string("2026-12-05")))
         try store.record(TaskActions.editBody(try node(store, "牛乳を買う"), "iPhone で書いたメモ",
                                               seen: milk.bodyKey))
         try store.record(TaskActions.complete(try node(store, "ゴミ出し"), keywords: keywords, now: now))

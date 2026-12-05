@@ -87,4 +87,17 @@ final class CodecTests: XCTestCase {
             XCTAssertEqual(Reducer.reduce(ops).duplicateKeyOps, o["dropped"]!.integral, o["name"]!.stringValue!)
         }
     }
+
+    /// Constants shared with the Emacs package (testdata/constants.json).
+    func testConstants() throws {
+        let c = try testdata("constants.json")
+        XCTAssertEqual(c["fields"]!.arrayValue!.compactMap(\.stringValue), Field.allCases.map(\.rawValue))
+        XCTAssertEqual(c["inbox_file"]!.stringValue, TaskNode.inboxFile)
+        XCTAssertEqual(c["config_prefix"]!.stringValue, TaskState.configPrefix)
+        XCTAssertEqual(c["resolved"]!.stringValue, TaskNode.resolved)
+        XCTAssertEqual(c["encrypted_prefix"]!.stringValue, LineCodec.encryptedPrefix)
+        XCTAssertEqual(Int64(c["config_lifetime_days"]!.integral!) * 24 * 3600 * 1000, TaskState.configLifetime)
+        let install = Writer.make(device: "iphone").split(separator: "@")[1]
+        XCTAssertEqual(install.count, c["install_id_length"]!.integral)
+    }
 }

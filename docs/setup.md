@@ -146,4 +146,4 @@ Emacs だけを使う場合は、`org-tasksync-directory` を Syncthing の共�
 
 - `M-x org-tasksync-status` で、各端末の最後の操作、最後の同期の結果、最後のエラーを確認できます。Git のエラーは `*org-tasksync-git*` バッファにも残ります。
 - Emacs で `undecryptable lines`、iPhone で「復号できない行」と出る場合は、暗号化の鍵が端末間で一致していません。Emacs で `lines this version cannot read`、iPhone で「対応していない形式の行」と出る場合は、新しい版の端末があると考えられます。古い方の端末を更新してください。
-- Emacs のキャッシュは `~/.emacs.d/org-tasksync-cache.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。
+- Emacs のキャッシュは、`user-emacs-directory` の `org-tasksync-cache.eld` です。たとえば `~/.emacs.d/org-tasksync-cache.eld` や `~/.config/emacs/org-tasksync-cache.eld` です。消して同期し直すと、ログにある状態で org ファイルを書き直します。ログは消えません。キャッシュがない間の手元の変更のうち、本文は `:CONFLICT:` ドロワーに残り、それ以外は失われます。

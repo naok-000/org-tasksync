@@ -50,7 +50,7 @@ struct TaskDetailView: View {
                         if node.isRepeating && model.keywords.isDone(kw) {
                             model.complete(node)
                         } else {
-                            model.set(node, "todo", .optionalString(kw))
+                            model.set(node, .todo, .optionalString(kw))
                         }
                     }
                 )) {
@@ -61,7 +61,7 @@ struct TaskDetailView: View {
                 }
                 Picker("優先度", selection: Binding(
                     get: { node.priority },
-                    set: { model.set(node, "priority", .optionalString($0)) }
+                    set: { model.set(node, .priority, .optionalString($0)) }
                 )) {
                     Text("なし").tag(String?.none)
                     ForEach(priorityChoices(node), id: \.self) { p in
@@ -71,8 +71,8 @@ struct TaskDetailView: View {
             }
 
             Section("日付") {
-                OptionalDateRow(label: "予定", timestamp: dateBinding(node, "scheduled"))
-                OptionalDateRow(label: "期限", timestamp: dateBinding(node, "deadline"))
+                OptionalDateRow(label: "予定", timestamp: dateBinding(node, .scheduled))
+                OptionalDateRow(label: "期限", timestamp: dateBinding(node, .deadline))
                 if node.scheduled != nil || node.deadline != nil {
                     RepeatEditor(repeater: repeatBinding(node))
                 }
@@ -187,7 +187,7 @@ struct TaskDetailView: View {
             guard title != loadedTitle else { return }
             let t = TaskActions.sanitizeTitle(title)
             // A failed save keeps the text as unsaved, so it is tried again
-            if t.isEmpty || model.set(node, "title", .string(t)) { loadedTitle = title }
+            if t.isEmpty || model.set(node, .title, .string(t)) { loadedTitle = title }
         case .body:
             guard bodyText != loadedBody else { return }
             guard model.editBody(node, bodyText, seen: bodySeen) else { return }
@@ -195,7 +195,7 @@ struct TaskDetailView: View {
             loadedBody = bodyText
         case .tags:
             guard tagsText != loadedTags else { return }
-            if model.set(node, "tags", .strings(TaskActions.parseTags(tagsText))) { loadedTags = tagsText }
+            if model.set(node, .tags, .strings(TaskActions.parseTags(tagsText))) { loadedTags = tagsText }
         }
     }
 
@@ -211,9 +211,9 @@ struct TaskDetailView: View {
         return all
     }
 
-    private func dateBinding(_ node: TaskNode, _ field: String) -> Binding<OrgTimestamp?> {
+    private func dateBinding(_ node: TaskNode, _ field: Field) -> Binding<OrgTimestamp?> {
         Binding(
-            get: { (field == "scheduled" ? node.scheduled : node.deadline).flatMap { OrgTimestamp($0) } },
+            get: { (field == .scheduled ? node.scheduled : node.deadline).flatMap { OrgTimestamp($0) } },
             set: { model.set(node, field, .optionalString($0?.string)) }
         )
     }
@@ -225,13 +225,13 @@ struct TaskDetailView: View {
                 let s = node.scheduledTimestamp
                 let d = node.deadlineTimestamp
                 // Change the dates that already repeat; otherwise the shown date (scheduled first).
-                var targets: [String] = []
-                if s?.repeater != nil { targets.append("scheduled") }
-                if d?.repeater != nil { targets.append("deadline") }
-                if targets.isEmpty { targets = s != nil ? ["scheduled"] : ["deadline"] }
+                var targets: [Field] = []
+                if s?.repeater != nil { targets.append(.scheduled) }
+                if d?.repeater != nil { targets.append(.deadline) }
+                if targets.isEmpty { targets = s != nil ? [.scheduled] : [.deadline] }
                 var drafts: [OpDraft] = []
                 for field in targets {
-                    guard var ts = field == "scheduled" ? s : d else { continue }
+                    guard var ts = field == .scheduled ? s : d else { continue }
                     ts.repeater = new
                     drafts += TaskActions.set(node, field, .string(ts.string))
                 }

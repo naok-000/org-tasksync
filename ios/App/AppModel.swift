@@ -145,7 +145,7 @@ final class AppModel {
     func resolve(_ conflict: Conflict, of node: TaskNode) { perform(TaskActions.resolve(conflict, of: node)) }
 
     @discardableResult
-    func set(_ node: TaskNode, _ field: String, _ value: JSONValue) -> Bool {
+    func set(_ node: TaskNode, _ field: Field, _ value: JSONValue) -> Bool {
         perform(TaskActions.set(node, field, value))
     }
 

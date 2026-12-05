@@ -18,13 +18,13 @@ final class ActionTests: XCTestCase {
     func testCompleteRepeatingMovesDatesButKeepsTodo() {
         let n = node(scheduled: "2026-11-27 +1w", deadline: "2026-11-28")
         let drafts = TaskActions.complete(n, keywords: keywords, now: now)
-        XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-04 +1w"))])
+        XCTAssertEqual(drafts, [.set("t", .scheduled, .string("2026-12-04 +1w"))])
     }
 
     func testCompleteRepeatingDeadlineDropsOneOffSchedule() {
         let n = node(scheduled: "2026-11-28", deadline: "2026-11-30 +1w")
         XCTAssertEqual(TaskActions.complete(n, keywords: keywords, now: now),
-                       [.set("t", "deadline", .string("2026-12-07 +1w")), .set("t", "scheduled", .null)])
+                       [.set("t", .deadline, .string("2026-12-07 +1w")), .set("t", .scheduled, .null)])
     }
 
     func testCancelNeedsACancelKeyword() {
@@ -33,15 +33,15 @@ final class ActionTests: XCTestCase {
 
     func testCompletePlain() {
         let drafts = TaskActions.complete(node(deadline: "2026-11-28"), keywords: keywords, now: now)
-        XCTAssertEqual(drafts, [.set("t", "todo", .string("DONE"))])
+        XCTAssertEqual(drafts, [.set("t", .todo, .string("DONE"))])
     }
 
     func testPostponeAndCancel() {
         XCTAssertEqual(TaskActions.postpone(node(scheduled: "2026-11-30 10:00 +1d")),
-                       [.set("t", "scheduled", .string("2026-12-01 10:00 +1d"))])
+                       [.set("t", .scheduled, .string("2026-12-01 10:00 +1d"))])
         XCTAssertEqual(TaskActions.postpone(node(deadline: "2026-11-30")),
-                       [.set("t", "deadline", .string("2026-12-01"))])
-        XCTAssertEqual(TaskActions.cancel(node(), keywords: keywords), [.set("t", "todo", .string("CANCELLED"))])
+                       [.set("t", .deadline, .string("2026-12-01"))])
+        XCTAssertEqual(TaskActions.cancel(node(), keywords: keywords), [.set("t", .todo, .string("CANCELLED"))])
     }
 
     func testSanitize() {
@@ -55,10 +55,10 @@ final class ActionTests: XCTestCase {
         var n = node()
         n.body = "abc"
         n.stamps["body"] = Stamp(ts: "2026-11-28T10:00:00.000Z", dev: "mac@aaaaaa", seq: 3)
-        XCTAssertEqual(TaskActions.set(n, "title", .string("x")), [])
+        XCTAssertEqual(TaskActions.set(n, .title, .string("x")), [])
         XCTAssertEqual(TaskActions.editBody(n, "abc", seen: n.bodyKey), [])
         XCTAssertEqual(TaskActions.editBody(n, "abd", seen: "mac@aaaaaa:2"),
-                       [.set("t", "body", .string("abd"), base: "mac@aaaaaa:2")])
+                       [.set("t", .body, .string("abd"), base: "mac@aaaaaa:2")])
     }
 
     /// Descendants follow a heading moved to another file, and a child created under
@@ -89,7 +89,7 @@ final class ActionTests: XCTestCase {
         XCTAssertTrue(node.isRepeating)
         let drafts = TaskActions.complete(node, keywords: state.keywords,
                                           now: LocalDateTime(string: "2026-12-05 09:00")!)
-        XCTAssertEqual(drafts, [.set("t", "body", .string("memo <2026-12-12 Sat +1w> and [2026-12-01 Tue +1d] text"),
+        XCTAssertEqual(drafts, [.set("t", .body, .string("memo <2026-12-12 Sat +1w> and [2026-12-01 Tue +1d] text"),
                                      base: node.bodyKey)])
     }
 
@@ -103,7 +103,7 @@ final class ActionTests: XCTestCase {
         let kw = Keywords(active: ["TODO", "NEXT"], done: ["DONE"])
         let drafts = TaskActions.complete(state.nodes["t"]!, keywords: kw,
                                           now: LocalDateTime(string: "2026-12-05 09:00")!)
-        XCTAssertTrue(drafts.contains(.set("t", "todo", .string("TODO"))))
+        XCTAssertTrue(drafts.contains(.set("t", .todo, .string("TODO"))))
     }
 
     /// Without REPEAT_TO_STATE, org puts a repeating task back to the first
@@ -116,8 +116,8 @@ final class ActionTests: XCTestCase {
         let kw = Keywords(active: ["TODO", "NEXT"], done: ["DONE"])
         let drafts = TaskActions.complete(state.nodes["t"]!, keywords: kw,
                                           now: LocalDateTime(string: "2026-12-05 09:00")!)
-        XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-12 +1w")),
-                                .set("t", "todo", .string("TODO"))])
+        XCTAssertEqual(drafts, [.set("t", .scheduled, .string("2026-12-12 +1w")),
+                                .set("t", .todo, .string("TODO"))])
     }
 
     /// org shifts a repeating timestamp in the heading too; checked with org-todo.
@@ -127,6 +127,6 @@ final class ActionTests: XCTestCase {
                                        ts: "2026-12-01T00:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)])
         let drafts = TaskActions.complete(state.nodes["t"]!, keywords: state.keywords,
                                           now: LocalDateTime(string: "2026-12-05 09:00")!)
-        XCTAssertEqual(drafts, [.set("t", "title", .string("Pay rent <2026-12-12 Sat +1w>"))])
+        XCTAssertEqual(drafts, [.set("t", .title, .string("Pay rent <2026-12-12 Sat +1w>"))])
     }
 }
