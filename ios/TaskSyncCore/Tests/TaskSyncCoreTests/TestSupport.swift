@@ -70,14 +70,22 @@ struct DirectoryTransport: LogTransport {
     }
 }
 
-/// A cipher that only opens what it sealed with the same key.
+/// A cipher that only opens what it sealed with the same key. Like ChaChaPoly,
+/// it seals the same line to other bytes each time.
 struct KeyedCipher: LineCipher {
     var key: UInt8
-    func seal(_ plaintext: Data) throws -> Data { Data([key]) + Data(plaintext.map { $0 ^ key }) }
+    func seal(_ plaintext: Data) throws -> Data {
+        Data([key, UInt8.random(in: 0...255)]) + Data(plaintext.map { $0 ^ key })
+    }
     func open(_ sealed: Data) throws -> Data {
         guard sealed.first == key else { throw CipherError.authenticationFailed }
-        return Data(sealed.dropFirst().map { $0 ^ key })
+        return Data(sealed.dropFirst(2).map { $0 ^ key })
     }
+}
+
+@MainActor
+final class Flag {
+    var value = false
 }
 
 /// MemoryTransport whose first put() stores the file but loses the reply.

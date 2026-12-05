@@ -231,6 +231,22 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.pendingOps.count, 0)
     }
 
+    /// Lines once sent keep their bytes when the key is set again after the
+    /// store has forgotten what was sent, as AppModel.update does by setting the
+    /// key and then resetting the remote side.
+    func testSentLinesKeepTheirBytesAfterResetRemote() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        try await phone.sync(using: remote)
+        phone.resetRemote()
+        phone.cipher = KeyedCipher(key: 1)
+        try phone.record([TaskActions.create(title: "二", todo: "TODO", id: "b")])
+        try await phone.sync(using: remote)
+        XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
     /// A plaintext line in a PUT whose reply was lost stays plaintext when
     /// encryption is turned on, so the retry matches what GitHub holds.
     func testLineInAPutWithoutReplyIsNotEncryptedLater() async throws {
@@ -334,6 +350,35 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.pendingOps.count, 0)
         let sent = try await remote.inner.list()
         XCTAssertEqual(sent.count, 1)
+    }
+
+    /// The store stays busy while a failed sync hands over to the one requested
+    /// meanwhile: a sync started in between would run alongside it.
+    func testStoreStaysBusyWhileARequestedSyncTakesOver() async throws {
+        actor FailingList: LogTransport {
+            func list() async throws -> [RemoteFile] {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                throw URLError(.timedOut)
+            }
+            func fetch(_ file: RemoteFile) async throws -> Data { Data() }
+            func put(name: String, content: Data, sha: String?) async throws -> String { "" }
+        }
+        let phone = TaskStore(directory: nil, device: "iphone")
+        let failedSyncReturned = Flag()
+        let running = Task {
+            try await phone.sync(using: FailingList())
+            failedSyncReturned.value = true
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        try await phone.sync(using: MemoryTransport())  // returns at once: a sync is running
+        // Runs between any two steps of the sync on the main actor.
+        let watcher = Task { () -> Bool in
+            while phone.isSyncing { await Task.yield() }
+            return failedSyncReturned.value
+        }
+        try await running.value
+        let returnedFirst = await watcher.value
+        XCTAssertTrue(returnedFirst, "the store was idle while a sync was still running")
     }
 
     /// Unknown kinds and versions are reported apart from undecryptable lines.

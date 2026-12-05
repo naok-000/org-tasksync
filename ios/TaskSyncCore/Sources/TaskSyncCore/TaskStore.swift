@@ -11,6 +11,9 @@ public final class TaskStore {
         var op: Op
         var line: String
         var file: String
+        /// Included in a PUT at least once. GitHub may hold the line then, even
+        /// when `pushed` no longer says so, so its bytes never change.
+        var everPut: Bool?
     }
 
     struct Pushed: Codable {
@@ -36,9 +39,21 @@ public final class TaskStore {
         /// Largest op timestamp seen, so that a log file with fewer lines than
         /// before, as after a branch reset, cannot move the clock back (§5.1).
         var lastTs: String?
-        /// Lines of each own file in a PUT whose reply has not arrived: GitHub may
-        /// hold them already, so they are never encoded again.
+        /// Lines of each own file in a PUT whose reply has not arrived, as written
+        /// by builds before `OwnLine.everPut`. Read once to set `everPut`.
         var inFlight: [String: Int]?
+
+        /// Sets `everPut` on the lines that stores without it count as sent.
+        mutating func migrateInFlight() {
+            var put = pushed.mapValues(\.lines).merging(inFlight ?? [:], uniquingKeysWith: max)
+            for i in own.indices {
+                if let n = put[own[i].file], n > 0 {
+                    put[own[i].file] = n - 1
+                    own[i].everPut = true
+                }
+            }
+            inFlight = nil
+        }
     }
 
     /// What is known about one writer (one install of a device).
@@ -85,20 +100,16 @@ public final class TaskStore {
         }
     }
 
-    /// Encrypt the own lines not sent yet with the current key, so that lines
-    /// recorded before encryption was turned on, or with a wrong key, go out
-    /// readable by the other devices.  Lines are never decrypted, so a key that
-    /// becomes invalid does not make them plaintext.  Lines in a PUT without a
-    /// reply stay: the PUT can have succeeded, and `push` then needs the new
-    /// content to start with the remote bytes.  Sent lines stay: logs are
-    /// append-only (§1).
+    /// Encrypt the own lines never included in a PUT with the current key, so
+    /// that lines recorded before encryption was turned on, or with a wrong key,
+    /// go out readable by the other devices.  Lines are never decrypted, so a
+    /// key that becomes invalid does not make them plaintext.  Lines once in a
+    /// PUT stay: GitHub may hold them, and `push` then needs the new content to
+    /// start with the remote bytes (§1: logs are append-only).
     private func reencodeUnsent() {
         guard let cipher else { return }
-        var sentPerFile = data.pushed.mapValues(\.lines).merging(data.inFlight ?? [:], uniquingKeysWith: max)
         var changed = false
-        for i in data.own.indices {
-            let file = data.own[i].file
-            if let n = sentPerFile[file], n > 0 { sentPerFile[file] = n - 1; continue }
+        for i in data.own.indices where data.own[i].everPut != true {
             if let line = try? LineCodec.encode(data.own[i].op, cipher: cipher), line != data.own[i].line {
                 data.own[i].line = line
                 changed = true
@@ -119,6 +130,7 @@ public final class TaskStore {
            let loaded = try? JSONDecoder().decode(Persisted.self, from: raw),
            loaded.version == Persisted.currentVersion {
             data = loaded
+            data.migrateInFlight()
         } else {
             data = Persisted(writer: Writer.make(device: device))
         }
@@ -234,6 +246,12 @@ public final class TaskStore {
         }
         isSyncing = true
         defer { isSyncing = false }
+        try await runRounds(transport)
+    }
+
+    /// The rounds of `sync`, which keeps `isSyncing` set through all of them,
+    /// also through a sync requested meanwhile that runs after them.
+    private func runRounds(_ transport: LogTransport) async throws {
         let gen = generation
         requestedTransport = nil
         var rounds = 0
@@ -251,9 +269,7 @@ public final class TaskStore {
         } catch is DestinationChanged {
             // A sync requested meanwhile was given the new destination
             if let next = requestedTransport {
-                requestedTransport = nil
-                isSyncing = false
-                try await sync(using: next)
+                try await runRounds(next)
             }
         } catch {
             // A sync asked for meanwhile, such as on returning to the foreground
@@ -261,9 +277,7 @@ public final class TaskStore {
             // new task, which the cancellation of this one does not reach, and
             // its outcome is the newer one, so it is what the caller gets.
             guard syncRequested, let next = requestedTransport else { throw error }
-            requestedTransport = nil
-            isSyncing = false
-            try await Task { try await self.sync(using: next) }.value
+            try await Task { try await self.runRounds(next) }.value
         }
     }
 
@@ -305,7 +319,7 @@ public final class TaskStore {
             // Lines recorded after a destination change must not go to the old one
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
-            data.inFlight = (data.inFlight ?? [:]).merging([name: lines.count], uniquingKeysWith: max)
+            for i in data.own.indices where data.own[i].file == name { data.own[i].everPut = true }
             save()
             let sha: String
             do {
@@ -323,7 +337,6 @@ public final class TaskStore {
             }
             try checkDestination(gen)
             data.pushed[name] = Pushed(sha: sha, lines: lines.count)
-            data.inFlight?[name] = nil
             save()
         }
     }
