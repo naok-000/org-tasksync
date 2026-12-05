@@ -50,7 +50,7 @@ final class CodecTests: XCTestCase {
 
     func testCreateEncodesNullParent() throws {
         let d = TaskActions.create(title: "x", todo: "TODO", id: "id1")
-        let line = try LineCodec.encode(d.stamped(ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1), cipher: nil)
+        let line = try LineCodec.encode(d.numbered(ts: "2026-11-28T10:00:00.000Z", dev: "iphone@bbbbbb", seq: 1), cipher: nil)
         XCTAssertTrue(line.contains("\"parent\":null"))
         XCTAssertTrue(line.contains("\"file\":\"inbox.org\""))
     }

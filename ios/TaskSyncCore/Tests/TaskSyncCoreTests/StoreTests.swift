@@ -121,6 +121,49 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(phone.pendingOps.count, 1)
     }
 
+    /// A branch reset to a commit without this install's file gets it again.
+    func testOwnFileGoneFromRemoteIsSentAgain() async throws {
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        try await phone.sync(using: remote)
+        let name = try await remote.list().first!.name
+        await remote.remove(name)
+        try await phone.sync(using: remote)
+        let content = await remote.content(of: name)
+        XCTAssertNotNil(content)
+    }
+
+    /// A sync asked for while one runs against the old destination runs against
+    /// the new one.
+    func testSyncRequestedDuringDestinationChangeUsesNewDestination() async throws {
+        let old = SlowListTransport()
+        let new = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        let running = Task { try await phone.sync(using: old) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        phone.resetRemote()
+        try phone.record([TaskActions.create(title: "新しい方へ", todo: "TODO", id: "a")])
+        try await phone.sync(using: new)  // returns at once: a sync is running
+        try await running.value
+        let sent = try await new.list()
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
+    /// The clock does not go back when a log read before becomes shorter (§5.1).
+    func testClockDoesNotGoBackAfterReset() async throws {
+        let remote = MemoryTransport()
+        let future = "2099-01-01T00:00:00.000Z"
+        await remote.write("mac@aaaaaa.2099-01.jsonl",
+                           #"{"v":2,"op":"create","id":"m","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"\#(future)","dev":"mac@aaaaaa","seq":1}"# + "\n")
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try await phone.sync(using: remote)
+        phone.resetRemote()
+        try phone.record([TaskActions.create(title: "後", todo: "TODO", id: "a")])
+        XCTAssertGreaterThan(phone.pendingOps.last!.ts, future)
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

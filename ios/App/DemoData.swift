@@ -53,11 +53,11 @@ enum Demo {
         // Pretend these came from Emacs on the Mac an hour ago, plus one change from Linux.
         let base = OpTime.nowMilliseconds() - 3_600_000
         let macOps = drafts.enumerated().map { i, d in
-            d.stamped(ts: OpTime.string(milliseconds: base + Int64(i)), dev: mac, seq: i + 1)
+            d.numbered(ts: OpTime.string(milliseconds: base + Int64(i)), dev: mac, seq: i + 1)
         }
         store.addRemote(macOps, name: Writer.fileName(writer: mac, ts: macOps[0].ts))
         let linuxOp = OpDraft.set("d4", "body", .string("朝 8 時まで"))
-            .stamped(ts: OpTime.string(milliseconds: base + 600_000), dev: linux, seq: 1)
+            .numbered(ts: OpTime.string(milliseconds: base + 600_000), dev: linux, seq: 1)
         store.addRemote([linuxOp], name: Writer.fileName(writer: linux, ts: linuxOp.ts))
         // One change that is waiting to be sent.
         if let n = store.state.nodes["d5"] {

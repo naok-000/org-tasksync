@@ -101,20 +101,26 @@ final class AppModel {
 
     // MARK: Actions
 
-    func perform(_ drafts: [OpDraft]) {
-        guard !drafts.isEmpty else { return }
+    /// Record `drafts`.  Return false, with the reason in `phase`, when nothing
+    /// was recorded; the caller then keeps what the user typed.
+    @discardableResult
+    func perform(_ drafts: [OpDraft]) -> Bool {
+        guard !drafts.isEmpty else { return true }
         // Recorded lines are never rewritten: one recorded now would stay unencrypted.
         if settings.encryption && store.cipher == nil {
             phase = .error("暗号化の鍵が正しくないため、変更を記録できません。同期の画面で鍵を設定してください")
-            return
+            return false
         }
         do {
             try store.record(drafts)
         } catch {
+            // No sync is scheduled, which would replace this message
             phase = .error("変更を保存できませんでした: \(error.localizedDescription)")
+            return false
         }
         refresh()
         scheduleSync()
+        return true
     }
 
     func complete(_ node: TaskNode) {
@@ -131,12 +137,14 @@ final class AppModel {
     func unarchive(_ node: TaskNode) { perform(TaskActions.unarchive(node)) }
     func resolve(_ conflict: Conflict, of node: TaskNode) { perform(TaskActions.resolve(conflict, of: node)) }
 
-    func set(_ node: TaskNode, _ field: String, _ value: JSONValue) {
+    @discardableResult
+    func set(_ node: TaskNode, _ field: String, _ value: JSONValue) -> Bool {
         perform(TaskActions.set(node, field, value))
     }
 
     /// `seen` is the node's `bodyKey` when the user started editing.
-    func editBody(_ node: TaskNode, _ text: String, seen: String?) {
+    @discardableResult
+    func editBody(_ node: TaskNode, _ text: String, seen: String?) -> Bool {
         perform(TaskActions.editBody(node, text, seen: seen))
     }
 
@@ -144,10 +152,11 @@ final class AppModel {
         perform(TaskActions.move(node, under: self.node(parentID), in: state))
     }
 
+    @discardableResult
     func create(title: String, body: String, scheduled: OrgTimestamp?, deadline: OrgTimestamp?,
-                tags: [String], parentID: String?) {
-        guard let todo = keywords.todoKeyword else { phase = .error(Self.noCommonKeyword); return }
-        perform([TaskActions.create(title: title, body: body, todo: todo,
+                tags: [String], parentID: String?) -> Bool {
+        guard let todo = keywords.todoKeyword else { phase = .error(Self.noCommonKeyword); return false }
+        return perform([TaskActions.create(title: title, body: body, todo: todo,
                                     scheduled: scheduled?.string, deadline: deadline?.string,
                                     tags: tags, parent: node(parentID), in: state)])
     }

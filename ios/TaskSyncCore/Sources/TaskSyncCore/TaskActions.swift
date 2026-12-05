@@ -91,6 +91,10 @@ public enum TaskActions {
             if body != node.body {
                 drafts.append(.set(node.id, "body", .string(body), base: node.bodyKey))
             }
+            // org-todo-repeat-to-state set per entry; the Emacs-wide setting is not in the logs
+            if let to = node.properties["REPEAT_TO_STATE"], keywords.all.contains(to), to != node.todo {
+                drafts.append(.set(node.id, "todo", .string(to)))
+            }
             return drafts
         }
         guard let kw = keywords.doneKeyword else { return [] }

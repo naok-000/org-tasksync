@@ -103,11 +103,13 @@ struct CaptureView: View {
     private func add() {
         guard !TaskActions.sanitizeTitle(title).isEmpty else { return }
         let ts = date.map { OrgTimestamp(date: $0) }
-        model.create(title: title, body: memo,
-                     scheduled: dateKind == .scheduled ? ts : nil,
-                     deadline: dateKind == .deadline ? ts : nil,
-                     tags: TaskActions.parseTags(tagsText),
-                     parentID: parentID)
-        dismiss()
+        // A failed save keeps the sheet open with what was typed
+        if model.create(title: title, body: memo,
+                        scheduled: dateKind == .scheduled ? ts : nil,
+                        deadline: dateKind == .deadline ? ts : nil,
+                        tags: TaskActions.parseTags(tagsText),
+                        parentID: parentID) {
+            dismiss()
+        }
     }
 }

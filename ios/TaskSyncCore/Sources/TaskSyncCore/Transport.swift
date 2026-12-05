@@ -180,6 +180,12 @@ public actor MemoryTransport: LogTransport {
         shas[name] = "v\(version)"
     }
 
+    /// Drop a file, as when the branch is reset to a commit without it.
+    public func remove(_ name: String) {
+        files[name] = nil
+        shas[name] = nil
+    }
+
     public func list() async throws -> [RemoteFile] {
         files.keys.sorted().map { RemoteFile(name: $0, sha: shas[$0]!) }
     }

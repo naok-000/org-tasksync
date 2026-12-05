@@ -16,11 +16,13 @@ Emacs の org-mode で管理している TODO を、Mac・Linux の Emacs と iP
 | [`docs/design/screens.md`](docs/design/screens.md) | iPhone アプリの画面と表示内容 |
 | [`docs/design/screenshots/`](docs/design/screenshots/) | シミュレーターで撮った画面（Actions の「Screenshots」を手動実行すると更新） |
 | [`docs/protocol.md`](docs/protocol.md) | ログの形式とマージの規則（Emacs と iOS で共通） |
-| [`docs/setup.md`](docs/setup.md) | **セットアップ手順** |
+| [`docs/code-map.md`](docs/code-map.md) | プロトコルの各節を実装している場所。両方の実装を変えるときの手引き |
+| [`docs/setup.md`](docs/setup.md) | セットアップ手順 |
 | [`docs/decisions/`](docs/decisions/) | 設計上の判断の記録 |
 | [`emacs/`](emacs/) | Emacs パッケージ `org-tasksync.el` とテスト |
 | [`ios/`](ios/) | iPhone アプリ（SwiftUI）と共通ロジックの Swift パッケージ `TaskSyncCore` |
 | [`testdata/`](testdata/) | Emacs と iOS の両方のテストで使うテストベクター |
+| [`spec/`](spec/) | Emacs の同期の手順の TLA+ モデル。TLC で小さな構成を全通り調べる |
 
 ## テスト
 
@@ -33,6 +35,7 @@ GitHub Actions（`.github/workflows/ci.yml`）で次を毎回確認していま�
 - 2 台の Emacs と iPhone 役がランダムに編集・同期した後、全端末が同じ状態にそろうこと、誰も編集していない見出しへの操作が記録されないことを確かめるランダムテスト（`emacs/test/org-tasksync-fuzz.el`）を実行する
 - macOS で、Emacs と `TaskSyncCore` が同じログを交互に読み書きする相互運用テスト（`scripts/interop.sh`、暗号化あり）を実行する
 - XcodeGen でプロジェクトを作り、iOS シミュレーター向けにアプリをビルドする
+- TLC で `spec/` のモデルを調べ、余計な操作を書かないこと、最終的にそろうこと、編集を失わないことを確かめる
 
 `testdata/` のテストベクターは、マージの規則（`reduce.json`）、文字列の整形と行の読み方（`format.json`）、繰り返し（`repeat.json`）、暗号（`crypto.json`）を、両方の実装に同じ答えで確かめさせるものです。
 

@@ -190,7 +190,7 @@ public struct OpDraft: Hashable, Sendable {
         OpDraft(op: .set, id: id, field: field, value: value, base: base)
     }
 
-    public func stamped(ts: String, dev: String, seq: Int) -> Op {
+    public func numbered(ts: String, dev: String, seq: Int) -> Op {
         Op(op: op, id: id, field: field, value: value, base: base, parent: parent,
            file: file, fields: fields, ts: ts, dev: dev, seq: seq)
     }

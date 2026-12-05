@@ -92,4 +92,17 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(drafts, [.set("t", "body", .string("memo <2026-12-12 Sat +1w> and [2026-12-01 Tue +1d] text"),
                                      base: node.bodyKey)])
     }
+
+    /// REPEAT_TO_STATE sets the state a repeating task goes back to, as in org.
+    func testRepeatToStateProperty() {
+        let state = Reducer.reduce([Op(op: .create, id: "t", parent: nil, file: "inbox.org",
+                                       fields: ["title": .string("x"), "todo": .string("NEXT"),
+                                                "scheduled": .string("2026-12-05 +1w"),
+                                                "properties": .object(["REPEAT_TO_STATE": .string("TODO")])],
+                                       ts: "2026-12-01T00:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)])
+        let kw = Keywords(active: ["TODO", "NEXT"], done: ["DONE"])
+        let drafts = TaskActions.complete(state.nodes["t"]!, keywords: kw,
+                                          now: LocalDateTime(string: "2026-12-05 09:00")!)
+        XCTAssertTrue(drafts.contains(.set("t", "todo", .string("TODO"))))
+    }
 }

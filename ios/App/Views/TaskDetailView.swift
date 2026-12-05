@@ -181,17 +181,16 @@ struct TaskDetailView: View {
         case .title:
             guard title != loadedTitle else { return }
             let t = TaskActions.sanitizeTitle(title)
-            if !t.isEmpty { model.set(node, "title", .string(t)) }
-            loadedTitle = title
+            // A failed save keeps the text as unsaved, so it is tried again
+            if t.isEmpty || model.set(node, "title", .string(t)) { loadedTitle = title }
         case .body:
             guard bodyText != loadedBody else { return }
-            model.editBody(node, bodyText, seen: bodySeen)
+            guard model.editBody(node, bodyText, seen: bodySeen) else { return }
             bodySeen = model.node(id)?.bodyKey
             loadedBody = bodyText
         case .tags:
             guard tagsText != loadedTags else { return }
-            model.set(node, "tags", .strings(TaskActions.parseTags(tagsText)))
-            loadedTags = tagsText
+            if model.set(node, "tags", .strings(TaskActions.parseTags(tagsText))) { loadedTags = tagsText }
         }
     }
 

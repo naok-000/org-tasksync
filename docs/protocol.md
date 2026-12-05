@@ -83,7 +83,7 @@ Emacs パッケージ（`emacs/org-tasksync.el`）と iOS アプリ（`ios/`）�
 | --- | --- |
 | `title` | 文字列（改行なし） |
 | `todo` | TODO キーワード（`"TODO"`, `"DONE"`, …）か `null`（TODO でない見出し） |
-| `priority` | `"A"` などの 1 文字か `null` |
+| `priority` | `"A"` などの 1 文字、`"10"` のような数、または `null`。org の `[#A]` と `[#10]` に当たる |
 | `tags` | 文字列の配列（見出し自身のタグだけ。継承分と `ARCHIVE` は含めない） |
 | `scheduled` / `deadline` | タイムスタンプ文字列（§4）か `null` |
 | `body` | 本文（プロパティや LOGBOOK などのドロワーを除いた部分。末尾の空白は除く） |

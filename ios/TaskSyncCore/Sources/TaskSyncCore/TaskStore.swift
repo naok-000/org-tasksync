@@ -33,6 +33,9 @@ public final class TaskStore {
         /// Other writers' logs by file name.
         var remote: [String: RemoteLog] = [:]
         var lastSync: Date?
+        /// Largest op timestamp seen, so that a shorter copy of a log cannot move
+        /// the clock back (§5.1).
+        var lastTs: String?
     }
 
     /// What is known about one writer (one install of a device).
@@ -59,6 +62,7 @@ public final class TaskStore {
     public private(set) var state = TaskState()
     public private(set) var isSyncing = false
     private var syncRequested = false
+    private var requestedTransport: LogTransport?
     /// Changes when the destination is reset, so that a sync still talking to the
     /// old destination does not record what it got from there.
     private var generation = 0
@@ -160,12 +164,12 @@ public final class TaskStore {
     public func record(_ drafts: [OpDraft], now: Int64 = OpTime.nowMilliseconds()) throws {
         guard !drafts.isEmpty else { return }
         var seq = data.own.last?.op.seq ?? 0
-        var ms = OpTime.next(after: state.maxTs, now: now)
+        var ms = OpTime.next(after: [state.maxTs, data.lastTs].compactMap { $0 }.max(), now: now)
         var lines: [OwnLine] = []
         for d in drafts {
             seq += 1
             let ts = OpTime.string(milliseconds: ms)
-            let op = d.stamped(ts: ts, dev: data.writer, seq: seq)
+            let op = d.numbered(ts: ts, dev: data.writer, seq: seq)
             ms += 1
             lines.append(OwnLine(op: op, line: try LineCodec.encode(op, cipher: cipher),
                                  file: Writer.fileName(writer: data.writer, ts: ts)))
@@ -173,6 +177,7 @@ public final class TaskStore {
         // Saved before it is shown: an edit the user sees must survive a restart.
         var next = data
         next.own += lines
+        next.lastTs = lines.last?.op.ts
         try write(next)
         data = next
         rebuild()
@@ -195,11 +200,13 @@ public final class TaskStore {
     public func sync(using transport: LogTransport) async throws {
         guard !isSyncing else {
             syncRequested = true
+            requestedTransport = transport
             return
         }
         isSyncing = true
         defer { isSyncing = false }
         let gen = generation
+        requestedTransport = nil
         var rounds = 0
         do {
             repeat {
@@ -209,11 +216,16 @@ public final class TaskStore {
                 try await push(transport, generation: gen)
                 data.lastSync = Date()
                 save()
-            // Edits made during a round go out in the next one; the bound stops a
-            // push that keeps leaving lines behind from looping
+            // At most 3 rounds: edits recorded while a round runs would otherwise
+            // keep the loop going
             } while (syncRequested || !pendingOps.isEmpty) && rounds < 3
         } catch is DestinationChanged {
-            // The next sync talks to the new destination.
+            // A sync requested meanwhile was given the new destination
+            if let next = requestedTransport {
+                requestedTransport = nil
+                isSyncing = false
+                try await sync(using: next)
+            }
         }
     }
 
@@ -224,14 +236,20 @@ public final class TaskStore {
     private func fetch(_ transport: LogTransport, generation gen: Int) async throws {
         let files = try await transport.list()
         try checkDestination(gen)
+        // An own file that is gone or other than what was sent (a branch reset to
+        // an older commit) is sent again in full.
+        for (name, pushed) in data.pushed where !files.contains(where: { $0.name == name && $0.sha == pushed.sha }) {
+            data.pushed[name] = nil
+        }
         for f in files {
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)
             try checkDestination(gen)
             data.remote[f.name] = RemoteLog(sha: f.sha, parsed: LineCodec.parse(text, writer: w, cipher: cipher))
         }
-        save()
         rebuild()
+        if let ts = state.maxTs, ts > (data.lastTs ?? "") { data.lastTs = ts }
+        save()
     }
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
