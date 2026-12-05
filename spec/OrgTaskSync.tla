@@ -167,11 +167,13 @@ WriteFields(O, h, n, old) ==
 -----------------------------------------------------------------------------
 (* The cache, `(org-tasksync--cache)' of `org-tasksync-cached' entries *)
 
+\* No values: nil in `org-tasksync-cached'.  A created heading has no "-".
+NoMerged == [val |-> "-", arch |-> FALSE]
 NoCached == [has |-> FALSE, parent |-> Nil, file |-> Inbox,
-             readBack |-> [val |-> "-", arch |-> FALSE], written |-> [val |-> "-", arch |-> FALSE]]
-Cached(p, f, shown, written) ==
+             readBack |-> NoMerged, merged |-> NoMerged]
+Cached(p, f, shown, merged) ==
     [has |-> TRUE, parent |-> p, file |-> f,
-     readBack |-> [val |-> shown.val, arch |-> shown.arch], written |-> written]
+     readBack |-> [val |-> shown.val, arch |-> shown.arch], merged |-> merged]
 
 -----------------------------------------------------------------------------
 VARIABLES
@@ -227,13 +229,19 @@ MovedAway(C, ent, p, seen, n) ==
     ELSE IF C[p].readBack.arch /\ p \notin ent THEN TRUE
     ELSE MovedAway(C, ent, C[p].parent, seen \cup {p}, n - 1)
 
-\* `org-tasksync--vanished-ops'
-VanishedOps(M, C, D, ent) ==
+\* `org-tasksync--vanished-ops'.  The prior place of the cache is always
+\* empty here: it only survives a sync that stopped before saving.
+VanishedOps(M, X, C, D, ent) ==
     IF D # {} THEN <<>>
     ELSE LET V == TLCEval({h \in Heads : C[h].has /\ h \notin ent /\ ~C[h].readBack.arch
                                          /\ M[h].created /\ ~M[h].arch
+                                         /\ X.ef[h] = C[h].file
                                          /\ ~MovedAway(C, ent, C[h].parent, {}, NHeads)})
-         IN Cat([h \in Heads |-> IF h \in V /\ C[h].parent \notin V
+             \* The top of a vanished subtree; a parent archived in the merged
+             \* state and gone from the files took the heading with it.
+             Top(h) == LET p == C[h].parent
+                       IN p \notin V /\ ~(p # Nil /\ X.earch[p] /\ p \notin ent)
+         IN Cat([h \in Heads |-> IF h \in V /\ Top(h)
                                  THEN <<SetArchOp(h, TRUE)>> ELSE <<>>], NHeads)
 
 -----------------------------------------------------------------------------
@@ -243,7 +251,7 @@ VanishedOps(M, C, D, ent) ==
 \* arch TRUE for a heading not in the org files.  `shown' is the heading as
 \* read back; p and f are the merged place, or the place read for `waiting'
 \* and for `deferred' with an entry.
-Record(st, h, p, f, shown, written) == [st EXCEPT !.cache[h] = Cached(p, f, shown, written)]
+Record(st, h, p, f, shown, merged) == [st EXCEPT !.cache[h] = Cached(p, f, shown, merged)]
 
 \* `org-tasksync--update-present', with `--move-into-place' and
 \* `--update-in-place'.  c is the context of the run.
@@ -267,8 +275,9 @@ UpdatePresent(c, st, h) ==
                     \/ (en.parent \notin sub /\ O[en.parent].in /\ O[en.parent].file = here)
     IN
     \* The `deferred' outcome with the entry: read, and its edits recorded,
-    \* so cached as read, at the place read.
-    IF en.file \in c.D \/ ef \in c.D THEN Record(st, h, en.parent, en.file, en, nv)
+    \* so cached as read, at the place read.  Nothing was written: no merged
+    \* values, so the cache does not count as current.
+    IF en.file \in c.D \/ ef \in c.D THEN Record(st, h, en.parent, en.file, en, NoMerged)
     ELSE IF here = "none" THEN st
     ELSE IF inPlace \/ fits THEN
         \* In place: write the fields, read back, record at the merged place.
@@ -287,7 +296,7 @@ UpdatePresent(c, st, h) ==
            ELSE st3
 
 \* `org-tasksync--insert-absent' (no archive files: `--bring-back' finds nothing).
-PlaceAbsent(c, st, h) ==
+InsertAbsent(c, st, h) ==
     LET O    == st.org
         n    == c.M[h]
         nv   == [val |-> n.val, arch |-> n.arch]
@@ -320,7 +329,7 @@ ApplyNode(c, st, h) ==
         en     == c.E[h]
         b      == c.C[h]
         cached == hasE /\ b.has /\ b.parent = en.parent /\ b.file = en.file
-                  /\ b.written = nv /\ b.readBack = [val |-> en.val, arch |-> en.arch]
+                  /\ b.merged = nv /\ b.readBack = [val |-> en.val, arch |-> en.arch]
         sam    == hasE /\ en.parent = ep /\ en.file = ef
                   /\ (cached \/ (n.val = en.val /\ n.arch = en.arch))
     IN
@@ -331,7 +340,7 @@ ApplyNode(c, st, h) ==
     ELSE IF c.D # {} /\ b.has /\ ~b.readBack.arch THEN st
     ELSE IF c.X.earch[h] THEN
         (IF b.has THEN Record(st, h, ep, ef, [val |-> n.val, arch |-> TRUE], nv) ELSE st)
-    ELSE PlaceAbsent(c, st, h)
+    ELSE InsertAbsent(c, st, h)
 
 RECURSIVE ApplyAll(_, _, _, _)
 ApplyAll(c, ids, i, st) ==
@@ -361,7 +370,7 @@ SyncF(g, e, jump) ==
         \* Step 2 (`org-tasksync--collect'): files with unsaved changes are skipped.
         ent  == TLCEval({h \in Heads : O[h].in /\ O[h].file \notin D})
         tmpl == Cat([h \in Heads |-> IF h \in ent THEN DiffOps(h, M, O, C) ELSE <<>>], NHeads)
-                \o VanishedOps(M, C, D, ent)
+                \o VanishedOps(M, Derive(M), C, D, ent)
         new  == Stamp(tmpl, e, MaxTs(ops) + jump, Len(g.log[e]))
         M2   == Merge(ops \cup Range(new))
         X2   == Derive(M2)
