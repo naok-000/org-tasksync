@@ -39,6 +39,9 @@ final class AppModel {
     private(set) var writers: [TaskStore.WriterInfo] = []
     private(set) var lastSync: Date?
     private(set) var phase: SyncPhase = .notConfigured
+    /// Why the last user action was not recorded, until the user dismisses it.
+    /// Kept apart from `phase`, which every sync rewrites.
+    var actionError: String?
     private(set) var isOnline = true
     private(set) var settings: SyncSettings
     private(set) var canRenameDevice = true
@@ -62,7 +65,8 @@ final class AppModel {
         }
         applyCipher()
         refresh()
-        phase = transport == nil ? .notConfigured : .synced
+        // The app syncs as soon as it is active
+        phase = transport == nil ? .notConfigured : .syncing
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             Task { @MainActor in
@@ -108,14 +112,13 @@ final class AppModel {
         guard !drafts.isEmpty else { return true }
         // Recorded lines are never rewritten: one recorded now would stay unencrypted.
         if settings.encryption && store.cipher == nil {
-            phase = .error("暗号化の鍵が正しくないため、変更を記録できません。同期の画面で鍵を設定してください")
+            actionError = "暗号化の鍵が正しくないため、変更を記録できません。同期の画面で鍵を設定してください"
             return false
         }
         do {
             try store.record(drafts)
         } catch {
-            // No sync is scheduled, which would replace this message
-            phase = .error("変更を保存できませんでした: \(error.localizedDescription)")
+            actionError = "変更を保存できませんでした: \(error.localizedDescription)"
             return false
         }
         refresh()
@@ -125,14 +128,18 @@ final class AppModel {
 
     func complete(_ node: TaskNode) {
         let drafts = TaskActions.complete(node, keywords: keywords, now: LocalDateTime(Date()))
-        if drafts.isEmpty { phase = .error(Self.noCommonKeyword); return }
+        if drafts.isEmpty { actionError = Self.noCommonKeyword; return }
         perform(drafts)
     }
 
     static let noCommonKeyword = "Emacs ごとの TODO キーワードに共通のものがないため、記録できません。各 Emacs の org-todo-keywords をそろえてください"
 
     func postpone(_ node: TaskNode) { perform(TaskActions.postpone(node, days: 1)) }
-    func cancel(_ node: TaskNode) { perform(TaskActions.cancel(node, keywords: keywords)) }
+    func cancel(_ node: TaskNode) {
+        let drafts = TaskActions.cancel(node, keywords: keywords)
+        if drafts.isEmpty { actionError = "Emacs の TODO キーワードに CANCELLED がないため、取り消せません"; return }
+        perform(drafts)
+    }
     func archive(_ node: TaskNode) { perform(TaskActions.archive(node)) }
     func unarchive(_ node: TaskNode) { perform(TaskActions.unarchive(node)) }
     func resolve(_ conflict: Conflict, of node: TaskNode) { perform(TaskActions.resolve(conflict, of: node)) }
@@ -155,7 +162,7 @@ final class AppModel {
     @discardableResult
     func create(title: String, body: String, scheduled: OrgTimestamp?, deadline: OrgTimestamp?,
                 tags: [String], parentID: String?) -> Bool {
-        guard let todo = keywords.todoKeyword else { phase = .error(Self.noCommonKeyword); return false }
+        guard let todo = keywords.todoKeyword else { actionError = Self.noCommonKeyword; return false }
         return perform([TaskActions.create(title: title, body: body, todo: todo,
                                     scheduled: scheduled?.string, deadline: deadline?.string,
                                     tags: tags, parent: node(parentID), in: state)])

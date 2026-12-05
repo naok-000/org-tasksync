@@ -164,6 +164,37 @@ final class StoreTests: XCTestCase {
         XCTAssertGreaterThan(phone.pendingOps.last!.ts, future)
     }
 
+    /// Lines recorded before encryption was turned on are encrypted before they
+    /// are first sent.
+    func testUnsentLinesAreEncryptedWhenEncryptionIsTurnedOn() async throws {
+        struct Reversing: LineCipher {
+            func seal(_ plaintext: Data) throws -> Data { Data(plaintext.reversed()) }
+            func open(_ sealed: Data) throws -> Data { Data(sealed.reversed()) }
+        }
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "秘密", todo: "TODO", id: "a")])
+        phone.cipher = Reversing()
+        try await phone.sync(using: remote)
+        let name = try await remote.list().first!.name
+        let content = await remote.content(of: name)!
+        XCTAssertTrue(content.hasPrefix("E1:"))
+        XCTAssertFalse(content.contains("秘密"))
+    }
+
+    /// A log gone from the listing is dropped, as on Emacs after a pull.
+    func testLogGoneFromListingIsDropped() async throws {
+        let remote = MemoryTransport()
+        let name = "mac@aaaaaa.2026-12.jsonl"
+        await remote.write(name, #"{"v":2,"op":"create","id":"m","parent":null,"file":"inbox.org","fields":{"title":"x"},"ts":"2026-12-01T00:00:00.000Z","dev":"mac@aaaaaa","seq":1}"# + "\n")
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try await phone.sync(using: remote)
+        XCTAssertNotNil(phone.state.nodes["m"])
+        await remote.remove(name)
+        try await phone.sync(using: remote)
+        XCTAssertNil(phone.state.nodes["m"])
+    }
+
     func testPersistence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

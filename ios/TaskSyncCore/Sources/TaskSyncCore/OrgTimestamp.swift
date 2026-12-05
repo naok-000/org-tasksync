@@ -248,6 +248,7 @@ public struct OrgTimestamp: Hashable, Sendable {
         case .hour:
             let moved = LocalDateTime(date: date, minutes: (time?.minutes ?? 0) + n * 60)
             t.date = moved.date
+            // org gives a date-only timestamp a time when the shift is not whole days
             if time != nil || n % 24 != 0 {
                 let duration = endTime.map { $0.minutes - (time?.minutes ?? 0) }
                 t.time = ClockTime(hour: moved.minutes / 60, minute: moved.minutes % 60)

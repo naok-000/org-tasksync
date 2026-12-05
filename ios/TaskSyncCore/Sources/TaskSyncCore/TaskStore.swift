@@ -75,7 +75,25 @@ public final class TaskStore {
             for (name, log) in data.remote where log.parsed.undecryptable > 0 {
                 data.remote[name]?.sha = ""
             }
+            reencodeUnsent()
         }
+    }
+
+    /// Encode the own lines not sent yet with the current cipher, so that lines
+    /// recorded before encryption was turned on do not go out in plaintext.
+    /// Sent lines stay as they are: logs are append-only (§1).
+    private func reencodeUnsent() {
+        var sentPerFile = data.pushed.mapValues(\.lines)
+        var changed = false
+        for i in data.own.indices {
+            let file = data.own[i].file
+            if let n = sentPerFile[file], n > 0 { sentPerFile[file] = n - 1; continue }
+            if let line = try? LineCodec.encode(data.own[i].op, cipher: cipher), line != data.own[i].line {
+                data.own[i].line = line
+                changed = true
+            }
+        }
+        if changed { save() }
     }
 
     /// - Parameter directory: where to keep the store; nil keeps it in memory only.
@@ -241,6 +259,9 @@ public final class TaskStore {
         for (name, pushed) in data.pushed where !files.contains(where: { $0.name == name && $0.sha == pushed.sha }) {
             data.pushed[name] = nil
         }
+        // Logs gone from the listing are dropped, as Emacs loses them on a pull:
+        // every device then reads the same files.
+        data.remote = data.remote.filter { name, _ in files.contains { $0.name == name } }
         for f in files {
             guard let w = f.writer, w != data.writer, data.remote[f.name]?.sha != f.sha else { continue }
             let text = String(decoding: try await transport.fetch(f), as: UTF8.self)

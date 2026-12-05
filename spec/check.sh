@@ -3,7 +3,7 @@
 # any, as steps on devices.
 #
 #   spec/check.sh             # MCSmall: the configuration CI checks
-#   spec/check.sh MCLarge     # bigger, for local runs
+#   spec/check.sh MCWide      # bigger, for local runs
 #
 # TLC comes from $TLA2TOOLS (a tla2tools.jar), else `tlc' on PATH, else nixpkgs.
 set -uo pipefail

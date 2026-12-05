@@ -1467,6 +1467,31 @@ edited here meanwhile is not taken back."
         (accept-process-output nil 0.1)
         (should org-tasksync--last-error)))))
 
+(ert-deftest org-tasksync-test-edit-saved-during-a-push-is-pushed ()
+  "A sync that finds git running gets its own git run afterwards."
+  (org-tasksync-test--with-sandbox
+    (let* ((pulls (expand-file-name "pulls" org-tasksync-test--base))
+           (fake (expand-file-name "fake-git" org-tasksync-test--base))
+           (org-tasksync-transport 'git)
+           (org-tasksync-git-program fake)
+           (org-tasksync-save-buffers nil))
+      ;; Every git command succeeds; a pull takes a while and is counted.
+      (with-temp-file fake
+        (insert "#!/bin/sh\ncase \"$1\" in pull) echo x >> " pulls "; sleep 0.5;; esac\nexit 0\n"))
+      (set-file-modes fake #o755)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n")
+        (org-tasksync-sync)
+        (org-tasksync-test--edit "inbox.org" (goto-char (point-max)) (insert "* TODO 二\n"))
+        (org-tasksync-sync)
+        (with-timeout (30 (error "git timed out"))
+          (while (or (process-live-p org-tasksync--git-process)
+                     (< (length (ignore-errors (with-temp-buffer (insert-file-contents pulls)
+                                                                 (split-string (buffer-string) "\n" t))))
+                        2))
+            (accept-process-output nil 0.05)))
+        (should-not org-tasksync--push-pending)))))
+
 (ert-deftest org-tasksync-test-capture-draft-is-not-saved ()
   "Saving before a sync leaves the file of an unfinished capture alone."
   (org-tasksync-test--with-sandbox
@@ -1486,7 +1511,7 @@ edited here meanwhile is not taken back."
               (should (buffer-modified-p base)))
           (kill-buffer capture))))))
 
-;;;; Cases found by the TLA+ model (spec/OrgTaskSync.tla)
+;;;; More multi-device cases
 
 (ert-deftest org-tasksync-test-child-left-behind-by-parent-moved-to-another-file ()
   "One sync applies a parent moved to another file and its child moved
@@ -1706,6 +1731,87 @@ out from under it: the child, carried along with the parent, is found."
             (org-tasksync-sync-local)
             (should (buffer-narrowed-p))
             (should (equal narrowed (cons (point-min) (point-max))))))))))
+
+(ert-deftest org-tasksync-test-crash-before-saving-a-moves-destination ()
+  "A heading missing from both files after a stopped move is written again, not archived."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "a.org" "* TODO 移すもの\n* TODO 残す\n")
+        (org-tasksync-test--write-org "b.org" "* 行き先\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "a.org" "移すもの")))
+      (org-tasksync-test--iphone `((op . "move") (id . ,id) (parent . :null) (file . "b.org")))
+      (org-tasksync-test--as "mac"
+        ;; Emacs stopped after saving a.org without the heading, before b.org.
+        (org-tasksync-test--edit "a.org" (re-search-forward "移すもの") (org-cut-subtree))
+        (org-tasksync-test--sync)
+        (should-not (org-tasksync-test--get id "archived"))
+        (should (string-match-p "移すもの" (org-tasksync-test--read-org "b.org")))))))
+
+(ert-deftest org-tasksync-test-entry-archive-property-is-an-archive-file ()
+  "A file named by an ARCHIVE property is an archive file, wherever point is."
+  (org-tasksync-test--with-sandbox
+    (let (id)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 片付ける\n:PROPERTIES:\n:ARCHIVE:  old.org::\n:END:\n* TODO 残す\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "片付ける"))
+        (org-tasksync-test--edit "inbox.org" (re-search-forward "片付ける") (org-archive-subtree)
+                                 (goto-char (point-max)))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--get id "archived"))
+        (should (equal "inbox.org" (org-tasksync-effective-file (org-tasksync-test--state) id)))))))
+
+(ert-deftest org-tasksync-test-edited-title-keeps-unknown-keyword-out ()
+  "Editing a title whose keyword this Emacs does not know sends the title alone."
+  (org-tasksync-test--with-sandbox
+    (org-tasksync-test--iphone
+     '((op . "create") (id . "w1") (parent . :null) (file . "inbox.org")
+       (fields . ((title . "家賃を払う") (todo . "WAIT")))))
+    (org-tasksync-test--as "mac"
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "inbox.org" (re-search-forward "家賃を払う") (insert " 明日"))
+      (org-tasksync-test--sync)
+      (should (equal "家賃を払う 明日" (org-tasksync-test--get "w1" "title")))
+      (should (equal "WAIT" (org-tasksync-test--get "w1" "todo"))))))
+
+(ert-deftest org-tasksync-test-conflict-with-a-drawer-stays-in-its-drawer ()
+  (org-tasksync-test--with-sandbox
+    (let (id key)
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 原稿\n元の本文\n")
+        (org-tasksync-test--sync)
+        (setq id (org-tasksync-test--id-of "inbox.org" "原稿")
+              key (org-tasksync--body-key (org-tasksync--node (org-tasksync-test--state) id))))
+      (org-tasksync-test--iphone `((op . "set") (id . ,id) (field . "body") (value . "前\n:NOTES:\nメモ\n:END:\n後") (base . ,key))
+                                 `((op . "set") (id . ,id) (field . "body") (value . "勝つ本文") (base . ,key)))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--sync)
+        (should (equal "勝つ本文"
+                       (with-current-buffer (find-file-noselect (org-tasksync-test--file "inbox.org"))
+                         (goto-char (point-min))
+                         (org-tasksync-entry-get (org-tasksync--read-entry "inbox.org") "body"))))
+        (org-tasksync-test--edit "inbox.org"
+          (re-search-forward ":CONFLICT:") (beginning-of-line)
+          (delete-region (point) (progn (re-search-forward "^:END:\n") (point))))
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "後\\|:NOTES:" (org-tasksync-test--read-org "inbox.org")))))))
+
+(ert-deftest org-tasksync-test-held-run-saves-new-ids ()
+  "Holding back a bulk change still saves the IDs step 2 added."
+  (org-tasksync-test--with-sandbox
+    (let ((org-tasksync-bulk-limit 1))
+      (org-tasksync-test--as "mac"
+        (org-tasksync-test--write-org "inbox.org" "* TODO 一\n* TODO 二\n")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--edit "inbox.org"
+          (while (re-search-forward "TODO" nil t) (replace-match "DONE"))
+          (goto-char (point-max)) (insert "* TODO 三\n"))
+        (org-tasksync-sync-local)
+        (should org-tasksync--last-report)
+        (should (plist-get org-tasksync--last-report :held))
+        (should-not (buffer-modified-p (find-file-noselect (org-tasksync-test--file "inbox.org"))))))))
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

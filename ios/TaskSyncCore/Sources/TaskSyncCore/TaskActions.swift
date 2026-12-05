@@ -68,8 +68,9 @@ public enum TaskActions {
         return d
     }
 
-    /// Mark done. Repeating tasks move to their next date instead (todo stays as is),
-    /// exactly like org-mode does when the entry is marked done in Emacs.
+    /// Mark done.  A repeating task gets its next dates and goes back to a
+    /// not-done keyword instead, as `org-auto-repeat-maybe` does.  Not done:
+    /// LAST_REPEAT, and an Emacs-wide `org-todo-repeat-to-state`.
     public static func complete(_ node: TaskNode, keywords: Keywords, now: LocalDateTime) -> [OpDraft] {
         if node.isRepeating {
             var drafts: [OpDraft] = []
@@ -91,8 +92,12 @@ public enum TaskActions {
             if body != node.body {
                 drafts.append(.set(node.id, "body", .string(body), base: node.bodyKey))
             }
-            // org-todo-repeat-to-state set per entry; the Emacs-wide setting is not in the logs
-            if let to = node.properties["REPEAT_TO_STATE"], keywords.all.contains(to), to != node.todo {
+            // org sets the state given by REPEAT_TO_STATE, or else, with the default
+            // org-todo-repeat-to-state (nil), the first keyword; the Emacs-wide
+            // setting is not in the logs
+            let to = node.properties["REPEAT_TO_STATE"].flatMap { keywords.all.contains($0) ? $0 : nil }
+                ?? keywords.todoKeyword
+            if let to, to != node.todo {
                 drafts.append(.set(node.id, "todo", .string(to)))
             }
             return drafts

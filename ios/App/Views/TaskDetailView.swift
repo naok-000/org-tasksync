@@ -18,6 +18,7 @@ struct TaskDetailView: View {
     @State private var loadedTags = ""
     @State private var confirmArchive = false
     @FocusState private var focus: Field?
+    @Environment(\.scenePhase) private var scenePhase
 
     enum Field: Hashable { case title, body, tags }
 
@@ -152,6 +153,10 @@ struct TaskDetailView: View {
             commit(.title)
             commit(.body)
             commit(.tags)
+        }
+        // iOS may end a suspended app without the focus changing first
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, let focus { commit(focus) }
         }
         .confirmationDialog("このタスクをアーカイブしますか？", isPresented: $confirmArchive, titleVisibility: .visible) {
             Button("アーカイブ", role: .destructive) {

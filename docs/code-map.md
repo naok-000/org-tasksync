@@ -13,13 +13,13 @@
 | §4 タイムスタンプ | `org-tasksync-ts-normalize`、`org-tasksync-ts-to-org` | `OrgTimestamp.swift` | `format.json` の `timestamps` |
 | §5 マージの順序 | `org-tasksync--op<`、`org-tasksync-reduce` | `Op.ordered`、`Reducer.reduce` | `reduce.json` |
 | §5.1 時計 | `org-tasksync--number-ops`、`org-tasksync--last-ts` | `OpTime.next(after:now:)`、`TaskStore.record` | なし |
-| §5.3 本文の競合 | `org-tasksync--set-field`、`org-tasksync--body-key` | `Reducer.apply`、`TaskNode.bodyKey` | `reduce.json` |
+| §5.3 本文の競合 | `org-tasksync--set-field`、`org-tasksync--body-key` | `TaskNode.set`、`TaskNode.bodyKey` | `reduce.json` |
 | §6 繰り返しタスク | Emacs は org の `org-todo` に任せる | `OrgTimestamp.repeated(now:)`、`TaskActions.complete` | `repeat.json` |
 | §7 暗号化 | `org-tasksync-seal`、`org-tasksync-open` | `ChaChaPolyCipher` | `crypto.json` |
 
 ## フィールドを足すとき
 
-フィールドの一覧は両方の実装に散らばっている。足すときは、次のすべてを変える。
+フィールドの一覧は両方の実装に散らばっている。足すときは、次のすべてを変える。どこかを変え忘れても、テストもコンパイルも失敗しない。そのフィールドは知らないフィールドとして保たれ、表示されないだけである。
 
 - `docs/protocol.md` の §3.2 の表。
 - Emacs

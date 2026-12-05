@@ -30,6 +30,11 @@ struct CaptureView: View {
     var body: some View {
         NavigationStack {
             Form {
+                // The sheet stays open after a failed save; the alert of the
+                // agenda would wait behind it
+                if let error = model.actionError {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
                 Section {
                     TextField("タイトル", text: $title)
                         .focused($titleFocused)

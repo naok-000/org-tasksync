@@ -23,13 +23,14 @@
 ;;
 ;; Editing org files works as usual.  On save (and periodically) the
 ;; differences against the last synced state are appended to the log and
-;; changes from other devices are written into the org files.  Buffers
-;; with unsaved changes are never touched; they are synced after the next
-;; save.
+;; changes from other devices are written into the org files.  A sync
+;; neither reads nor writes a buffer with unsaved changes.  By default
+;; (`org-tasksync-save-buffers') such buffers are saved before the sync,
+;; except the one being typed in when a timer runs it.
 ;;
 ;; A sync runs in four steps (see `org-tasksync-sync-local'):
 ;;   1. read the logs and merge them into a state (`org-tasksync-reduce'),
-;;   2. read the org files (`org-tasksync--collect'),
+;;   2. read the org files, adding missing IDs (`org-tasksync--collect'),
 ;;   3. turn local edits into operations (`org-tasksync--local-ops'),
 ;;   4. write the merged state into the org files (`org-tasksync--apply').
 ;; The cache `org-tasksync-cache-file' remembers what step 4 wrote, so
@@ -95,8 +96,9 @@ Usually a clone of a private Git repository."
                (downcase (car (split-string (system-name) "\\."))))))
     (if (string-empty-p name) "emacs" name))
   "Name of this device.  It names the log files this device writes to.
-Use 1 to 64 of the characters A-Z a-z 0-9 _ -.  Every device needs a
-different name."
+Use 1 to 64 of the characters A-Z a-z 0-9 _ -.  Give each device its
+own name so that the status and CONFLICT labels tell them apart; equal
+names still sync (protocol §1)."
   :type 'string)
 
 (defcustom org-tasksync-org-directory nil
@@ -311,7 +313,8 @@ read later, as hybrid logical clocks require (protocol §5.1).")
 
 (cl-defstruct (org-tasksync-op (:constructor org-tasksync-op--make)
                                (:copier nil))
-  op id field value base parent file fields ts dev seq)
+  op id field value base parent file fields ts dev seq
+  (json nil :documentation "the line's JSON object with sorted keys, when read from a log"))
 
 (defun org-tasksync--op-key (op)
   "Identity of OP: \"DEV:SEQ\".  Also the form of `base' (protocol §5.3)."
@@ -684,7 +687,16 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
           ((eq op 'unsupported) (cl-incf (org-tasksync--log-unsupported log)) nil)
           ((or (null op) (not (equal (org-tasksync-op-dev op) writer)))
            (cl-incf (org-tasksync--log-invalid log)) nil)
-          (t op))))
+          (t (setf (org-tasksync-op-json op) (org-tasksync--sorted-json obj))
+             op))))
+
+(defun org-tasksync--sorted-json (value)
+  "VALUE, a parsed JSON value, with the keys of every object sorted."
+  (cond ((and (consp value) (consp (car value)) (symbolp (caar value)))
+         (sort (mapcar (lambda (kv) (cons (car kv) (org-tasksync--sorted-json (cdr kv)))) value)
+               (lambda (a b) (string< (car a) (car b)))))
+        ((vectorp value) (vconcat (mapcar #'org-tasksync--sorted-json value)))
+        (t value)))
 
 (defun org-tasksync--read-log-file (file writer key)
   "Return the `org-tasksync--log' of FILE, parsing only what was appended.
@@ -840,15 +852,18 @@ With FILL-ONLY, only set it when no operation has set it yet."
       (puthash field op set-by))))
 
 (defun org-tasksync--same-op-p (a b)
-  "Non-nil if ops A and B have the same content.
-The order of the keys of `fields' does not count: JSON objects have none."
-  (let ((sorted (lambda (op)
+  "Non-nil if ops A and B have the same content (protocol §3).
+Ops read from logs compare as JSON, as the iPhone app does.  The order of
+the keys of `fields' does not count: JSON objects have none."
+  (if (and (org-tasksync-op-json a) (org-tasksync-op-json b))
+      (equal (org-tasksync-op-json a) (org-tasksync-op-json b))
+   (let ((sorted (lambda (op)
                   (let ((copy (copy-sequence op)))
                     (setf (org-tasksync-op-fields copy)
                           (sort (copy-sequence (org-tasksync-op-fields op))
                                 (lambda (x y) (string< (car x) (car y)))))
                     copy))))
-    (equal (funcall sorted a) (funcall sorted b))))
+    (equal (funcall sorted a) (funcall sorted b)))))
 
 (defun org-tasksync-reduce (ops)
   "Merge OPS (from all devices, any order, duplicates allowed) into a state."
@@ -1504,8 +1519,10 @@ ARCHIVED-TAG non-nil adds `org-archive-tag'."
     (org-back-to-heading t)
     (org-end-of-meta-data nil)
     (unless (bolp) (insert "\n"))
+    ;; Drawers do not nest, and org reads an indented drawer line too: a
+    ;; comma, as org uses to escape lines in blocks, keeps TEXT inside
     (insert ":CONFLICT:\n- " label "\n"
-            (org-tasksync-sanitize-body text)
+            (replace-regexp-in-string org-drawer-regexp ",\\&" (org-tasksync-sanitize-body text))
             "\n:END:\n")))
 
 (defun org-tasksync--write-entry (node entry conflict-drawers)
@@ -1625,17 +1642,33 @@ Return nil (inserting nothing) when the parent is not in this buffer."
     (car (org-archive--compute-location
           (or (org-entry-get nil "ARCHIVE" 'inherit) org-archive-location)))))
 
+(defun org-tasksync--archive-files ()
+  "Absolute names of the archive files of the current buffer.
+They come from `org-archive-location' (or #+ARCHIVE) and from every
+ARCHIVE property in the buffer."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (let ((locations (list org-archive-location)))
+     (while (re-search-forward "^[ \t]*:ARCHIVE:[ \t]+\\(.*[^ \t]\\)[ \t]*$" nil t)
+       (push (match-string-no-properties 1) locations))
+     (delete-dups
+      (delq nil (mapcar (lambda (loc)
+                          (let ((file (ignore-errors (car (org-archive--compute-location loc)))))
+                            (and file (expand-file-name file))))
+                        locations))))))
+
 (defun org-tasksync--find-in-archives (id files)
   "Find ID in the archive files of FILES.  Return its buffer or nil."
-  (cl-loop for f in files
-           for archive = (and (file-exists-p f)
-                              (ignore-errors
-                                (with-current-buffer (org-tasksync--file-buffer f)
-                                  (org-tasksync--archive-file))))
-           when (and archive (file-exists-p archive))
-           do (let ((buf (org-tasksync--file-buffer archive)))
-                (when (with-current-buffer buf (save-excursion (org-tasksync--goto-id id)))
-                  (cl-return buf)))))
+  (catch 'found
+    (dolist (f files)
+      (when (file-exists-p f)
+        (dolist (archive (with-current-buffer (org-tasksync--file-buffer f)
+                           (org-tasksync--archive-files)))
+          (when (file-exists-p archive)
+            (let ((buf (org-tasksync--file-buffer archive)))
+              (when (with-current-buffer buf (save-excursion (org-tasksync--goto-id id)))
+                (throw 'found buf)))))))
+    nil))
 
 ;;;; Cache
 
@@ -1649,7 +1682,7 @@ A field that differs from READ-BACK in the org file is a local edit."
   (read-back nil :documentation "alist field -> value as org read it back after writing")
   (written nil :documentation "alist field -> value written, from the merged state")
   (body-key nil :documentation "op key of the operation that set the body written")
-  (conflict-drawers nil :documentation "op keys of the conflicts written as CONFLICT drawers"))
+  (conflict-drawers nil :documentation "op keys of the conflicts that need no new CONFLICT drawer: written, or resolved"))
 
 (defun org-tasksync-cached-get (cached field)
   "Value of FIELD in the READ-BACK of CACHED."
@@ -1819,15 +1852,25 @@ left out (protocol §3.1)."
   (let* ((files (cl-remove-if-not
                  (lambda (f) (org-tasksync-valid-file-p (org-tasksync--relative f)))
                  (org-tasksync--candidate-files state)))
-         (archives (delq nil (mapcar (lambda (f)
-                                       (and (file-exists-p f)
-                                            (let ((a (with-current-buffer (org-tasksync--file-buffer f)
-                                                       (org-tasksync--archive-file))))
-                                              ;; An archive location such as "::* Archive" is the file itself
-                                              (and a (not (equal (expand-file-name a) f))
-                                                   (expand-file-name a)))))
-                                     files))))
-    (cl-remove-if (lambda (f) (member f archives)) files)))
+         (archives (cl-loop for f in files
+                            when (file-exists-p f)
+                            append (with-current-buffer (org-tasksync--file-buffer f)
+                                     ;; An archive location such as "::* Archive" is the file itself
+                                     (remove f (org-tasksync--archive-files))))))
+    (cl-remove-if (lambda (f) (or (member f archives) (org-tasksync--holds-archived-p f))) files)))
+
+(defun org-tasksync--holds-archived-p (file)
+  "Non-nil if FILE holds headings that `org-archive-subtree' moved there from
+another file.  The ARCHIVE location that named it may have left with them."
+  (and (file-exists-p file)
+       (with-current-buffer (org-tasksync--file-buffer file)
+         (org-with-wide-buffer
+          (goto-char (point-min))
+          (catch 'found
+            (while (re-search-forward "^[ \t]*:ARCHIVE_FILE:[ \t]+\\(.*[^ \t]\\)[ \t]*$" nil t)
+              (unless (equal (expand-file-name (match-string-no-properties 1)) file)
+                (throw 'found t)))
+            nil)))))
 
 (defun org-tasksync--known-files ()
   "Relative names of the files the cache has headings in."
@@ -1904,7 +1947,10 @@ logs."
         (org-tasksync--touch run (car b))))))
 
 (defun org-tasksync--collect (run)
-  "Read the org files into RUN.  Buffers with unsaved changes are skipped."
+  "Read the org files into RUN.  Buffers with unsaved changes are skipped.
+Before reading, it changes the files where needed: headings without an
+ID get one (and the file is saved), the copy a stopped sync left behind
+is deleted, and copied IDs get new values."
   (let ((known (org-tasksync--known-files)))
     (dolist (file (org-tasksync--files-to-read (org-tasksync--run-state run)))
       (if (or (file-exists-p file)
@@ -1979,11 +2025,24 @@ not a place, as in the effective parent."
     (funcall at (and link (org-tasksync--created-p state link) link)
              (or (org-tasksync-node-file node) org-tasksync-inbox-file))))
 
+(defun org-tasksync--drop-unknown-keyword (run entry node)
+  "Take the TODO keyword of NODE out of the title of ENTRY, when org here
+does not know that keyword and so read it as the start of the title."
+  (let* ((todo (and node (org-tasksync-node-get node "todo")))
+         (kw (org-tasksync--run-keywords run))
+         (title (org-tasksync-entry-get entry "title")))
+    (when (and todo (not (org-tasksync-entry-get entry "todo"))
+               (not (member todo (append (plist-get kw :active) (plist-get kw :done))))
+               (string-prefix-p (concat todo " ") title))
+      (puthash "title" (substring title (1+ (length todo))) (org-tasksync-entry-values entry))
+      (puthash "todo" todo (org-tasksync-entry-values entry)))))
+
 (defun org-tasksync--diff-entry (run entry cached node)
   "Operations for the local edits of ENTRY.
 CACHED is what this device last wrote for the same id (or nil) and NODE
 the merged state of the id (or nil)."
   (let ((id (org-tasksync-entry-id entry)))
+    (org-tasksync--drop-unknown-keyword run entry node)
     (cond
      ;; Written before, but its create is missing from the logs read now (a
      ;; shorter copy of a log): a second create would lose to the first one
@@ -2052,6 +2111,11 @@ waiting there to be saved."
                             (not (org-tasksync-cached-get cached "archived"))
                             (org-tasksync--created-p state id)
                             (not (org-tasksync-node-get (org-tasksync--node state id) "archived"))
+                            ;; Absent from both files while the merged state moves
+                            ;; it to another file: a sync stopped between saving
+                            ;; them.  Step 4 writes it again.
+                            (equal (org-tasksync-effective-file state id)
+                                   (org-tasksync-cached-file cached))
                             ;; Moved away inside an archived subtree, not deleted.
                             (not (org-tasksync--moved-away-with-ancestor-p
                                   id (org-tasksync--run-entries run))))
@@ -2471,11 +2535,13 @@ ALL-OPS are the ops read in step 1."
       (org-tasksync--number-ops local-ops all-ops)
       (org-tasksync--append-ops local-ops)
       (setf (org-tasksync--run-state run) (org-tasksync-reduce (append all-ops local-ops))))
-    ;; Step 4.  Held changes stay in the org files until the user decides.
+    ;; Step 4.  Held changes stay in the org files until the user decides,
+    ;; but what step 2 changed (IDs, copies left by a stopped sync) is saved.
     (unless (org-tasksync--run-held run)
       (org-fold-core-ignore-fragility-checks
-        (org-tasksync--apply run))
-      (org-tasksync--save-touched run)
+        (org-tasksync--apply run)))
+    (org-tasksync--save-touched run)
+    (unless (org-tasksync--run-held run)
       (org-tasksync--save-cache)
       (when (org-tasksync--run-touched run) (org-tasksync--redo-agendas)))
     local-ops))
@@ -2611,7 +2677,8 @@ set -u
 # glob stays as is.
 set -- log/\"$ORG_TASKSYNC_DEVICE\"@*.jsonl
 if [ -e \"$1\" ]; then git add -- \"$@\" || exit 1; fi
-git diff --cached --quiet || git commit -q -m \"org-tasksync: $ORG_TASKSYNC_WRITER\" || exit 1
+# Other changes staged in the repository stay out of the commit
+git diff --cached --quiet -- \"$@\" || git commit -q -m \"org-tasksync: $ORG_TASKSYNC_WRITER\" -- \"$@\" || exit 1
 # Another device can push between our pull and our push: try again.
 for i in 1 2 3; do
   if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
@@ -2629,10 +2696,20 @@ exit 1
 
 (defconst org-tasksync--git-buffer "*org-tasksync-git*")
 
+(defvar org-tasksync--push-pending nil
+  "Non-nil when a push was asked for while git was running.")
+
+(defun org-tasksync--push-if-pending (ok)
+  "Push again when OK and another push was asked for meanwhile."
+  (when (and ok org-tasksync--push-pending)
+    (setq org-tasksync--push-pending nil)
+    (org-tasksync--git #'org-tasksync--push-if-pending)))
+
 (defun org-tasksync--git (callback)
   "Commit, pull and push the log repository, then call CALLBACK with success."
   (if (process-live-p org-tasksync--git-process)
-      (funcall callback nil)
+      (progn (setq org-tasksync--push-pending t)
+             (funcall callback nil))
     (let* ((default-directory (file-name-as-directory (expand-file-name org-tasksync-directory)))
            (process-environment (append (list (concat "ORG_TASKSYNC_WRITER=" (org-tasksync--writer))
                                               (concat "ORG_TASKSYNC_DEVICE=" (org-tasksync--device-name))
@@ -2708,8 +2785,11 @@ git finishes."
        (let ((git-error org-tasksync--last-error)
              (recorded (org-tasksync--safe #'org-tasksync-sync-local)))
          (cond ((not ok) (setq org-tasksync--last-error git-error))
-               ;; New local changes appeared meanwhile: push them too.
-               ((> (or recorded 0) 0) (org-tasksync--git #'ignore))))))))
+               ;; Local changes recorded meanwhile, here or by a sync that
+               ;; found git running: push them too.
+               ((or (> (or recorded 0) 0) org-tasksync--push-pending)
+                (setq org-tasksync--push-pending nil)
+                (org-tasksync--git #'org-tasksync--push-if-pending))))))))
 
 (defun org-tasksync--synced-buffer-p ()
   (and buffer-file-name
@@ -2740,7 +2820,8 @@ git finishes."
         (add-hook 'after-save-hook #'org-tasksync--after-save)
         (when org-tasksync-interval
           (setq org-tasksync--timer
-                (run-with-timer 5 org-tasksync-interval #'org-tasksync-sync))))
+                ;; Soon after enabling, but after the rest of the init file has run
+    (run-with-timer 5 org-tasksync-interval #'org-tasksync-sync))))
     (remove-hook 'before-save-hook #'org-tasksync--before-save)
     (remove-hook 'after-save-hook #'org-tasksync--after-save)
     (when (timerp org-tasksync--timer) (cancel-timer org-tasksync--timer))

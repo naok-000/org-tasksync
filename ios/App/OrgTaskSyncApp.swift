@@ -9,6 +9,14 @@ struct OrgTaskSyncApp: App {
         WindowGroup {
             AgendaView()
                 .environment(model)
+                .alert("記録できませんでした", isPresented: Binding(
+                    get: { model.actionError != nil },
+                    set: { if !$0 { model.actionError = nil } }
+                )) {
+                    Button("OK") {}
+                } message: {
+                    Text(model.actionError ?? "")
+                }
                 .task(id: scenePhase) {
                     // Sync when the app comes to the foreground, then every few minutes.
                     guard scenePhase == .active else { return }

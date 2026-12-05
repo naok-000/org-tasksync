@@ -105,4 +105,18 @@ final class ActionTests: XCTestCase {
                                           now: LocalDateTime(string: "2026-12-05 09:00")!)
         XCTAssertTrue(drafts.contains(.set("t", "todo", .string("TODO"))))
     }
+
+    /// Without REPEAT_TO_STATE, org puts a repeating task back to the first
+    /// keyword (default org-todo-repeat-to-state); checked with org-todo.
+    func testRepeatingTaskGoesBackToFirstKeyword() {
+        let state = Reducer.reduce([Op(op: .create, id: "t", parent: nil, file: "inbox.org",
+                                       fields: ["title": .string("x"), "todo": .string("NEXT"),
+                                                "scheduled": .string("2026-12-05 +1w")],
+                                       ts: "2026-12-01T00:00:00.000Z", dev: "iphone@bbbbbb", seq: 1)])
+        let kw = Keywords(active: ["TODO", "NEXT"], done: ["DONE"])
+        let drafts = TaskActions.complete(state.nodes["t"]!, keywords: kw,
+                                          now: LocalDateTime(string: "2026-12-05 09:00")!)
+        XCTAssertEqual(drafts, [.set("t", "scheduled", .string("2026-12-12 +1w")),
+                                .set("t", "todo", .string("TODO"))])
+    }
 }

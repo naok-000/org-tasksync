@@ -143,6 +143,7 @@ public struct Keywords: Hashable, Sendable {
 public struct TaskState: Sendable {
     public static let configPrefix = "#config/"
     /// Settings older than this, relative to the newest op, are not used (§3.3).
+    /// Emacs writes its keywords again after 30 days, which must stay below this.
     static let configLifetime: Int64 = 60 * 24 * 3600 * 1000
 
     public var nodes: [String: TaskNode] = [:]
