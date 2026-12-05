@@ -3,10 +3,19 @@ import Foundation
 import CryptoKit
 #endif
 
-public enum CipherError: Error {
+public enum CipherError: LocalizedError {
     case unavailable
     case invalidKey
     case authenticationFailed
+    /// The key opens none of the other writers' encrypted lines.
+    case wrongKey
+
+    public var errorDescription: String? {
+        switch self {
+        case .wrongKey: return "暗号化の鍵が他の端末と違うため、送信を止めました。同期の画面で鍵を確認してください"
+        default: return nil
+        }
+    }
 }
 
 /// Encrypts / decrypts a single log line.
@@ -92,6 +101,24 @@ public enum LineCodec {
         public var undecryptable = 0
         public var unsupported = 0
         public var invalid = 0
+        /// Encrypted lines the key opened, whatever they held.
+        public var decrypted = 0
+
+        public init() {}
+
+        enum CodingKeys: String, CodingKey {
+            case ops, undecryptable, unsupported, invalid, decrypted
+        }
+
+        // Stores saved without `decrypted` still load.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ops = try c.decode([Op].self, forKey: .ops)
+            undecryptable = try c.decode(Int.self, forKey: .undecryptable)
+            unsupported = try c.decode(Int.self, forKey: .unsupported)
+            invalid = try c.decode(Int.self, forKey: .invalid)
+            decrypted = try c.decodeIfPresent(Int.self, forKey: .decrypted) ?? 0
+        }
     }
 
     /// Parse a whole log file of `writer`. A last line without "\n" is still being written
@@ -106,7 +133,9 @@ public enum LineCodec {
             var line = raw
             if line.hasSuffix("\r") { line = line.dropLast() }
             if line.isEmpty { continue }
-            switch decode(line, writer: writer, cipher: cipher) {
+            let decoded = decode(line, writer: writer, cipher: cipher)
+            if line.hasPrefix(encryptedPrefix) && decoded != .undecryptable { result.decrypted += 1 }
+            switch decoded {
             case .op(let op): result.ops.append(op)
             case .undecryptable: result.undecryptable += 1
             case .unsupported: result.unsupported += 1

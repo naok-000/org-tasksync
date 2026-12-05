@@ -15,6 +15,7 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
         self.init(days: days)
     }
 
+    /// Howard Hinnant's civil_from_days, proleptic Gregorian; day 0 is 1970-01-01.
     public init(days: Int) {
         let z = days + 719468
         let era = floorDiv(z, 146097)
@@ -36,6 +37,7 @@ public struct CivilDate: Hashable, Comparable, Sendable, Codable {
         self.init(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1)
     }
 
+    /// Howard Hinnant's days_from_civil, proleptic Gregorian; day 0 is 1970-01-01.
     public static func daysFromCivil(_ year: Int, _ month: Int, _ day: Int) -> Int {
         let y = month <= 2 ? year - 1 : year
         let era = floorDiv(y, 400)

@@ -104,8 +104,140 @@ final class StoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)  // inside put() to the old destination
         phone.resetRemote()
         try await running.value
-        // What went to the old destination is not counted as sent to the new one.
-        XCTAssertEqual(phone.pendingOps.count, 1)
+        // A line in a PUT to the old destination does not go to the new one.
+        XCTAssertEqual(phone.pendingOps.count, 0)
+    }
+
+    /// A PUT to the old destination rejected after the destination changed
+    /// leaves the lines kept for the new destination alone.
+    func testPutRejectedAfterDestinationChange() async throws {
+        let old = RejectingPut(delay: 300_000_000)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        let running = Task { try await phone.sync(using: old) }
+        try await Task.sleep(nanoseconds: 100_000_000)  // inside put() to the old destination
+        phone.resetRemote()
+        do { try await running.value } catch {}
+        XCTAssertTrue(phone.pendingOps.isEmpty)
+    }
+
+    /// After a destination change, only the lines never sent go to the new
+    /// destination, renumbered under a new writer id.
+    func testDestinationChangeSendsOnlyUnsentLinesUnderANewWriter() async throws {
+        let old = MemoryTransport()
+        let new = MemoryTransport()
+        let phone = TaskStore(directory: nil, device: "iphone")
+        try phone.record([TaskActions.create(title: "送信済み", todo: "TODO", id: "a")])
+        try await phone.sync(using: old)
+        try phone.record([TaskActions.create(title: "未送信", body: "元", todo: "TODO", id: "b")])
+        try phone.record(TaskActions.editBody(phone.state.nodes["b"]!, "後", seen: phone.state.nodes["b"]!.bodyKey))
+        let oldWriter = phone.writer
+        phone.resetRemote()
+        XCTAssertNotEqual(phone.writer, oldWriter)
+        XCTAssertEqual(Writer.deviceName(of: phone.writer), "iphone")
+        try await phone.sync(using: new)
+        let files = try await new.list()
+        XCTAssertEqual(files.map(\.writer), [phone.writer])
+        let text = await new.content(of: files[0].name)!
+        XCTAssertFalse(text.contains("送信済み"))
+        let ops = LineCodec.parse(text, writer: phone.writer, cipher: nil).ops
+        XCTAssertEqual(ops.map(\.seq), [1, 2])
+        XCTAssertEqual(ops[1].base, "\(phone.writer):1")
+        XCTAssertEqual(phone.state.nodes["b"]?.body, "後")
+        XCTAssertTrue(phone.state.nodes["b"]!.conflicts.isEmpty)
+    }
+
+    /// A push stops when the store cannot record that its lines are about to be
+    /// sent: after a restart they would be encrypted again, and the retry would
+    /// not match what GitHub holds.
+    func testPushStopsWhenTheStoreCannotBeSaved() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let remote = MemoryTransport()
+        let phone = TaskStore(directory: dir, device: "iphone")
+        try phone.record([TaskActions.create(title: "一", todo: "TODO", id: "a")])
+        let store = dir.appendingPathComponent("store.json")
+        try FileManager.default.removeItem(at: store)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        do {
+            try await phone.sync(using: remote)
+            XCTFail("expected the save to fail")
+        } catch {}
+        let sent = try await remote.list()
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    /// With a key that opens none of the other writers' encrypted lines, nothing
+    /// is sent: lines once in a PUT keep their bytes, so correcting the key later
+    /// could not make them readable.
+    func testWrongKeyStopsThePush() async throws {
+        let remote = MemoryTransport()
+        let mac = TaskStore(directory: nil, device: "mac")
+        mac.cipher = KeyedCipher(key: 1)
+        try mac.record([TaskActions.create(title: "Mac", todo: "TODO", id: "m")])
+        try await mac.sync(using: remote)
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 2)
+        try phone.record([TaskActions.create(title: "iPhone", todo: "TODO", id: "p")])
+        do {
+            try await phone.sync(using: remote)
+            XCTFail("expected wrongKey")
+        } catch CipherError.wrongKey {}
+        let files = try await remote.list()
+        XCTAssertEqual(files.count, 1)
+        phone.cipher = KeyedCipher(key: 1)
+        try await phone.sync(using: remote)
+        try await mac.sync(using: remote)
+        XCTAssertEqual(mac.state.nodes["p"]?.title, "iPhone")
+    }
+
+    /// A store saved before decrypted lines were counted does not take a
+    /// readable log for one the key cannot open.
+    func testStoreWithoutDecryptedCountsStillPushes() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let remote = MemoryTransport()
+        for (device, key) in [("old", UInt8(1)), ("mac", UInt8(2))] {
+            let other = TaskStore(directory: nil, device: device)
+            other.cipher = KeyedCipher(key: key)
+            try other.record([TaskActions.create(title: device, todo: "TODO", id: device)])
+            let own = MemoryTransport()
+            try await other.sync(using: own)
+            for f in try await own.list() { await remote.write(f.name, await own.content(of: f.name)!) }
+        }
+        let before = TaskStore(directory: dir, device: "iphone")
+        before.cipher = KeyedCipher(key: 2)
+        try await before.sync(using: remote)
+        let url = dir.appendingPathComponent("store.json")
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(saved.contains(#""decrypted":"#))
+        try saved.replacingOccurrences(of: #","decrypted":\d+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #""decrypted":\d+,"#, with: "", options: .regularExpression)
+            .write(to: url, atomically: true, encoding: .utf8)
+        let phone = TaskStore(directory: dir, device: "iphone")
+        phone.cipher = KeyedCipher(key: 2)
+        try phone.record([TaskActions.create(title: "iPhone", todo: "TODO", id: "p")])
+        try await phone.sync(using: remote)
+        XCTAssertTrue(phone.pendingOps.isEmpty)
+    }
+
+    /// Lines under an old key next to readable ones do not stop the push.
+    func testOldKeyLinesNextToReadableOnesDoNotStopThePush() async throws {
+        let remote = MemoryTransport()
+        for (device, key) in [("old", UInt8(1)), ("mac", UInt8(2))] {
+            let other = TaskStore(directory: nil, device: device)
+            other.cipher = KeyedCipher(key: key)
+            try other.record([TaskActions.create(title: device, todo: "TODO", id: device)])
+            let own = MemoryTransport()
+            try await other.sync(using: own)
+            for f in try await own.list() { await remote.write(f.name, await own.content(of: f.name)!) }
+        }
+        let phone = TaskStore(directory: nil, device: "iphone")
+        phone.cipher = KeyedCipher(key: 2)
+        try phone.record([TaskActions.create(title: "iPhone", todo: "TODO", id: "p")])
+        try await phone.sync(using: remote)
+        XCTAssertTrue(phone.pendingOps.isEmpty)
+        XCTAssertEqual(phone.skipped.undecryptable, 1)
     }
 
     func testDestinationChangedDuringListing() async throws {

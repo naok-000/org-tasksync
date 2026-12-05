@@ -24,6 +24,21 @@ public final class TaskStore {
     struct RemoteLog: Codable {
         var sha: String
         var parsed: LineCodec.Parsed
+
+        init(sha: String, parsed: LineCodec.Parsed) {
+            self.sha = sha
+            self.parsed = parsed
+        }
+
+        // A log stored without the count of decrypted lines is fetched again,
+        // so that `push` does not take it for a log the key cannot open.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            parsed = try c.decode(LineCodec.Parsed.self, forKey: .parsed)
+            let counted = try c.nestedContainer(keyedBy: LineCodec.Parsed.CodingKeys.self, forKey: .parsed)
+                .contains(.decrypted)
+            sha = counted ? try c.decode(String.self, forKey: .sha) : ""
+        }
     }
 
     struct Persisted: Codable {
@@ -176,9 +191,25 @@ public final class TaskStore {
         return true
     }
 
-    /// Forget what is known about the remote side (e.g. after changing the repository).
+    /// Start over at a new destination under a new writer id. Only the own
+    /// operations never included in a PUT are kept, renumbered under the new
+    /// writer: lines sent to the old destination must not reach the new one.
     public func resetRemote() {
         generation += 1
+        let writer = Writer.make(device: device)
+        var keys: [String: String] = [:]
+        var own: [OwnLine] = []
+        for line in data.own where line.everPut != true {
+            var op = line.op
+            op.dev = writer
+            op.seq = own.count + 1
+            if let base = op.base, let renumbered = keys[base] { op.base = renumbered }
+            guard let encoded = try? LineCodec.encode(op, cipher: cipher) else { continue }
+            own.append(OwnLine(op: op, line: encoded, file: Writer.fileName(writer: writer, ts: op.ts)))
+            keys[line.op.key] = op.key
+        }
+        data.writer = writer
+        data.own = own
         data.remote = [:]
         data.pushed = [:]
         save()
@@ -296,6 +327,13 @@ public final class TaskStore {
     }
 
     private func push(_ transport: LogTransport, generation gen: Int) async throws {
+        // Lines once in a PUT keep their bytes, so lines sent under a wrong key
+        // would stay unreadable after the key is corrected.
+        let logs = data.remote.values
+        if cipher != nil, logs.contains(where: { $0.parsed.undecryptable > 0 }),
+           !logs.contains(where: { $0.parsed.decrypted > 0 }) {
+            throw CipherError.wrongKey
+        }
         let files = Dictionary(grouping: data.own, by: \.file)
         for name in files.keys.sorted() {
             let lines = files[name]!
@@ -304,8 +342,12 @@ public final class TaskStore {
             try checkDestination(gen)
             let content = Data((lines.map(\.line).joined(separator: "\n") + "\n").utf8)
             let fresh = data.own.indices.filter { data.own[$0].file == name && data.own[$0].everPut != true }
-            for i in fresh { data.own[i].everPut = true }
-            save()
+            // Unless the marks are on disk, a restart would encrypt these lines
+            // again, and the retry would not match what GitHub may hold.
+            var marked = data
+            for i in fresh { marked.own[i].everPut = true }
+            try write(marked)
+            data = marked
             let sha: String
             do {
                 do {
@@ -322,8 +364,11 @@ public final class TaskStore {
                     sha = try await transport.put(name: name, content: content, sha: current.sha)
                 }
             } catch TransportError.http(let status, let message) where [401, 403, 404, 422].contains(status) {
-                // These answers prove that GitHub stored nothing, and a conflict before
-                // one stored nothing either. A 5xx may come after the commit was made.
+                // 401/403/404/422: GitHub rejected the PUT without storing it; a 409
+                // answered before the retry stored nothing either. A 5xx or a timeout
+                // can come after the commit was made, so everPut stays set.
+                // After a destination change `fresh` no longer indexes the own lines.
+                try checkDestination(gen)
                 for i in fresh { data.own[i].everPut = nil }
                 save()
                 // A key set while the PUT was in flight skipped these lines
