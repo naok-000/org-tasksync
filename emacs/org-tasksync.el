@@ -209,7 +209,7 @@ Own lines that cannot be read any more (another key) still count.")
   "Return `org-tasksync-device' after checking that it is a valid name."
   (unless (and (stringp org-tasksync-device)
                (string-match-p "\\`[A-Za-z0-9_-]\\{1,64\\}\\'" org-tasksync-device))
-    (user-error "org-tasksync: 端末名 %S に使えない文字があります（A-Z a-z 0-9 _ - のみ）"
+    (user-error "org-tasksync: invalid device name %S (use only A-Z a-z 0-9 _ -)"
                 org-tasksync-device))
   org-tasksync-device)
 
@@ -459,7 +459,7 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
              (b64 (and b64 (string-trim b64)))
              (key (and b64 (not (string-empty-p b64)) (base64-decode-string b64))))
         (when (and key (/= (length key) 32))
-          (user-error "org-tasksync: 暗号化の鍵は 32 バイトである必要があります"))
+          (user-error "org-tasksync: the encryption key must be 32 bytes"))
         (setq org-tasksync--key-cache (cons source key))))
     (cdr org-tasksync--key-cache)))
 
@@ -571,7 +571,7 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
     ;; A repeated nonce would break the encryption: never fall back to a
     ;; weaker source.
     (unless (= (length bytes) n)
-      (error "org-tasksync: /dev/urandom から乱数を読めません"))
+      (error "org-tasksync: cannot read /dev/urandom"))
     bytes))
 
 (defun org-tasksync--encode-line (json key)
@@ -595,7 +595,7 @@ Return the symbol `unsupported' when it is not a valid v2 operation."
   (interactive)
   (let ((key (base64-encode-string (org-tasksync--random-bytes 32) t)))
     (kill-new key)
-    (message "org-tasksync: 鍵を作ってコピーしました: %s" key)
+    (message "org-tasksync: generated a key and copied it to the kill ring: %s" key)
     key))
 
 ;;;;; Reading and writing logs
@@ -1220,7 +1220,7 @@ Return non-nil on success."
            (_ (when (and todo (not (member todo org-todo-keywords-1)))
                 (org-tasksync--warn-once
                  (cons 'keyword todo)
-                 (format "TODO キーワード %s は、この Emacs の org-todo-keywords にありません。見出しはタイトルの一部として表示されます。すべての Emacs で同じ org-todo-keywords を使ってください。" todo))))
+                 (format "TODO keyword %s is not in `org-todo-keywords' here, so headings using it show it as part of the title. Use the same `org-todo-keywords' on every Emacs." todo))))
            (prio (gethash "priority" values))
            (tags (append (gethash "tags" values)
                          (and archived-tag (list org-archive-tag))))
@@ -1323,7 +1323,7 @@ RENDERED lists the keys of conflicts already written as drawers."
       (unless (member (plist-get c :key) rendered)
         (org-tasksync--write-conflict
          (plist-get c :value)
-         (format "競合で退避した本文（%s, %s）[%s]"
+         (format "Conflicting body from %s at %s [%s]"
                  (plist-get c :dev) (plist-get c :ts) (plist-get c :key)))))
     (when entry
       (dolist (key (org-tasksync-entry-conflict-keys entry))
@@ -2041,7 +2041,7 @@ Return what `org-tasksync--apply-node' returns."
   "Keep the local body that the merged state replaced, as a local drawer."
   (when-let* ((body (gethash id (org-tasksync--run-adopted run))))
     (org-tasksync--write-conflict
-     body (format "同期の記録がない時の手元の本文（%s）" (format-time-string "%F %R")))))
+     body (format "Local body before first sync (%s)" (format-time-string "%F %R")))))
 
 (defun org-tasksync--apply (run)
   "Write the merged state into the org files and record it in the cache."
@@ -2112,7 +2112,7 @@ Return the number of local changes recorded."
     (when (> (plist-get org-tasksync--last-report :unsupported) 0)
       (org-tasksync--warn-once
        'unsupported
-       "このパッケージより新しい形式で書かれたログの行があり、それらを読み飛ばしています。org-tasksync を更新してください。"))
+       "Skipping log lines written in a newer format. Update org-tasksync."))
     (when (or org-tasksync-verbose (called-interactively-p 'interactive))
       (message "org-tasksync: %s" (org-tasksync--report-summary)))
     (length local-ops)))
@@ -2128,7 +2128,7 @@ Return the number of local changes recorded."
          (when (> (length ids) org-tasksync-bulk-limit)
            (display-warning
             'org-tasksync
-            (format "%d 件の見出しの変更を記録せずに止めました。org ファイルを古い版に戻した場合などは、送ると他の端末の新しい変更を巻き戻します。送るなら M-x org-tasksync-accept-bulk-changes、ログの内容で org ファイルを書き直すなら M-x org-tasksync-discard-local-changes を実行してください。"
+            (format "Held back changes to %d headings. If the org files were restored from an older copy, recording them would revert newer changes from other devices. To record them, run M-x org-tasksync-accept-bulk-changes; to overwrite the org files from the logs, run M-x org-tasksync-discard-local-changes."
                     (length ids)))
            t))))
 
@@ -2179,24 +2179,24 @@ Bodies that differ are kept in CONFLICT drawers."
     (string-join
      (delq nil
            (list (if (plist-get r :held)
-                     "多数の変更があったため記録せずに止めました"
-                   (format "手元の変更 %d 件を記録" (plist-get r :recorded)))
+                     "held back too many changes"
+                   (format "recorded %d local changes" (plist-get r :recorded)))
                  (and (plist-get r :deferred)
-                      (format "未保存のため保留: %s" (string-join (plist-get r :deferred) " ")))
+                      (format "deferred (unsaved): %s" (string-join (plist-get r :deferred) " ")))
                  (and (> (plist-get r :duplicates) 0)
-                      (format "重複した ID を %d 件振り直し" (plist-get r :duplicates)))
+                      (format "reassigned %d duplicate IDs" (plist-get r :duplicates)))
                  (and (> (plist-get r :waiting) 0)
-                      (format "まだ書き込めない見出し %d 件" (plist-get r :waiting)))
+                      (format "%d headings waiting to be placed" (plist-get r :waiting)))
                  (and (> (plist-get r :undecryptable) 0)
-                      (format "復号できない行 %d 件（鍵を確認）" (plist-get r :undecryptable)))
+                      (format "%d undecryptable lines (check the key)" (plist-get r :undecryptable)))
                  (and (> (plist-get r :unsupported) 0)
-                      (format "対応していない形式の行 %d 件（新しい版の端末がある？）"
+                      (format "%d lines in a newer format"
                               (plist-get r :unsupported)))
                  (and (> (plist-get r :invalid) 0)
-                      (format "不正な行 %d 件" (plist-get r :invalid)))
+                      (format "%d invalid lines" (plist-get r :invalid)))
                  (and (plist-get r :future)
-                      "時計が 1 日以上先に進んだ端末の操作があります")))
-     "、")))
+                      "a device clock is more than a day ahead")))
+     ", ")))
 
 ;;;; Git transport
 
@@ -2246,7 +2246,7 @@ exit 1
                      (setq org-tasksync--last-error
                            (with-current-buffer (process-buffer proc)
                              (string-trim (buffer-string))))
-                     (message "org-tasksync: git に失敗しました（%s を参照）"
+                     (message "org-tasksync: git failed (see %s)"
                               org-tasksync--git-buffer))
                    (funcall callback ok)))))))))
 
@@ -2330,13 +2330,13 @@ exit 1
           (puthash (org-tasksync-op-dev op)
                    (cons (org-tasksync-op-seq op) (org-tasksync-op-ts op)) writers))))
     (with-help-window "*org-tasksync*"
-      (princ (format "この端末: %s\nログ: %s\n最後の同期: %s\n最後の同期の結果: %s\n最後のエラー: %s\n\n"
+      (princ (format "Writer:      %s\nDirectory:   %s\nLast sync:   %s\nLast result: %s\nLast error:  %s\n\n"
                      (org-tasksync--writer) org-tasksync-directory
                      (if org-tasksync--last-sync
                          (format-time-string "%F %T" org-tasksync--last-sync) "-")
                      (if org-tasksync--last-report (org-tasksync--report-summary) "-")
                      (or org-tasksync--last-error "-")))
-      (princ "書き手                  seq   最後の操作 (UTC)\n")
+      (princ "Writer                   seq   Last op (UTC)\n")
       (maphash (lambda (writer v) (princ (format "%-22s %5d   %s\n" writer (car v) (cdr v)))) writers))))
 
 (provide 'org-tasksync)

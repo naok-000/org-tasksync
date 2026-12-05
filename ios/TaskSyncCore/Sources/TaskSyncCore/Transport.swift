@@ -28,7 +28,7 @@ public enum TransportError: LocalizedError {
         case .http(404, _): return "リポジトリまたはブランチが見つかりません"
         case .http(let code, let m): return "GitHub のエラー (\(code)): \(m)"
         case .conflict: return "ほかの書き込みと衝突しました。もう一度同期してください"
-        case .writerInUse: return "この端末のログに、この端末が書いていない行があります。同じ書き手 ID の端末がほかにあります"
+        case .writerInUse: return "この端末のログに、この端末が書いていない行があります。同じ ID で書いている端末がほかにあります"
         case .invalidResponse: return "GitHub から想定外の応答がありました"
         case .notConfigured: return "転送方法が設定されていません"
         }
