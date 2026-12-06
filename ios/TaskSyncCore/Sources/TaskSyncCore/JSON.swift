@@ -32,7 +32,9 @@ public enum JSONValue: Equatable, Decodable {
         self = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
     }
 
-    /// The compact JSON text of a string value.
+    /// The compact JSON text of a string value, written as the Emacs writer
+    /// does (spec/lines/): controls without a short escape are `\u00XX` in
+    /// upper-case hex; everything else, non-ASCII and `/` included, is raw.
     static func quoted(_ s: String) -> String {
         var out = "\""
         for u in s.unicodeScalars {
@@ -46,7 +48,7 @@ public enum JSONValue: Equatable, Decodable {
             case "\u{0C}": out += "\\f"
             default:
                 if u.value < 0x20 {
-                    out += String(format: "\\u%04x", u.value)
+                    out += String(format: "\\u%04X", u.value)
                 } else {
                     out.unicodeScalars.append(u)
                 }

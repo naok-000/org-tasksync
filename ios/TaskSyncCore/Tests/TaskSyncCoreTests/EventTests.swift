@@ -4,6 +4,7 @@ import XCTest
 final class EventTests: XCTestCase {
     static let allTests = [
         ("testEveryVectorEventRoundTrips", testEveryVectorEventRoundTrips),
+        ("testCanonicalLinesRoundTripByteForByte", testCanonicalLinesRoundTripByteForByte),
         ("testWritesKeysInDesignOrder", testWritesKeysInDesignOrder),
         ("testEmptyValuesWriteTheirEmptyForm", testEmptyValuesWriteTheirEmptyForm),
         ("testUnknownKeysAreIgnored", testUnknownKeysAreIgnored),
@@ -42,6 +43,36 @@ final class EventTests: XCTestCase {
                 XCTAssertEqual(back.line, e.line)
             }
         }
+    }
+
+    /// spec/lines/events.jsonl, which the Emacs writer made: Swift must read
+    /// each line to the event its JSON says and write the same bytes back.
+    func testCanonicalLinesRoundTripByteForByte() throws {
+        let file = Vector.directory.deletingLastPathComponent().appendingPathComponent(
+            "lines/events.jsonl")
+        let bytes = try Data(contentsOf: file)
+        let lines = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+            .split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        XCTAssertGreaterThan(lines.count, 20)
+        var written = Data()
+        for line in lines {
+            let e = try Event(line: line)
+            guard case .object(let o) = try JSONValue(parsing: line) else {
+                return XCTFail(line)
+            }
+            XCTAssertEqual(o["id"], .string(e.id), line)
+            XCTAssertEqual(o["task"], .string(e.task), line)
+            XCTAssertEqual(o["field"], .string(e.field.rawValue), line)
+            XCTAssertEqual(o["value"], e.value.json, line)
+            XCTAssertEqual(o["replaces"], .array(e.replaces.map(JSONValue.string)), line)
+            XCTAssertEqual(o["at"], .string(e.at.text), line)
+            XCTAssertEqual(o["device"], .string(e.device), line)
+            // Compare bytes: Swift strings treat a letter with a combining
+            // accent and the precomposed letter as equal.
+            XCTAssertEqual(Data(e.line.utf8), Data(line.utf8), line)
+            written.append(Data((e.line + "\n").utf8))
+        }
+        XCTAssertEqual(written, bytes)
     }
 
     func testWritesKeysInDesignOrder() throws {
