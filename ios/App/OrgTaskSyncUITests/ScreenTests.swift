@@ -276,8 +276,8 @@ final class ScreenTests: XCTestCase {
     /// screenshot of where it stopped.
     private func scrollTo(_ element: XCUIElement, line: UInt = #line) {
         if app.keyboards.count > 0 {
-            app.tap()  // not on a control: ends editing
-            if app.keyboards.count > 0, app.keyboards.buttons["Return"].exists { app.keyboards.buttons["Return"].tap() }
+            // The large title is no control; tapping it ends editing.
+            app.staticTexts["アジェンダ"].tap()
         }
         let list = app.collectionViews.firstMatch
         var tries = 0
