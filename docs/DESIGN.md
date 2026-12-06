@@ -39,6 +39,8 @@ An event records one edit to one field of one task. Events are never changed or 
 
 `replaces` lists the values that were on screen when the user started editing. It does not list the newest events the device has. In the model's `base-latest` variant, which uses the newest event, an edit silently replaces another device's edit that the user never saw, instead of keeping both as a conflict.
 
+Every core writes an event in one canonical form: keys in the order above, no spaces, non-ASCII text as raw UTF-8, `/` unescaped, the short escapes `\b \t \n \f \r \" \\`, and other control characters as `\u` with four upper-case hex digits. `spec/lines/events.jsonl` holds lines in that form, and both cores must read and rewrite every one of them byte for byte.
+
 A reader ignores keys it does not know, so a later version can add keys without breaking older devices.
 
 `replaces` describes the history of one field, not the outline of tasks. The outline is the `parent` field in section 3.
@@ -275,6 +277,7 @@ Compacting the log is not simply deleting replaced events on one device. Suppose
 Shared test data checks that the Emacs Lisp and Swift cores pick the same values.
 
 - `spec/vectors/` holds sets of events, with the values each set must show and the candidates it must keep as conflicts.
+- `spec/lines/events.jsonl` holds events in the canonical form of section 2, which both cores must reproduce byte for byte.
 - The tests of both cores read the same `spec/vectors/` and compare.
 - A change to how values are picked starts with a change to `spec/vectors/`.
 
