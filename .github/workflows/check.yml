@@ -33,7 +33,7 @@ jobs:
         run: nix develop ../.. -c sh -c 'swift run -Xlinker -L"$LIBGIT2_LIB" TaskSyncCoreTests'
 
   ios-app:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -46,8 +46,8 @@ jobs:
         working-directory: ios/App
         run: |
           set -o pipefail
-          udid=$(xcrun simctl list devices available iPhone | grep -m1 -E 'iPhone 1[0-9]( Pro)? \(' | grep -oE '[0-9A-F-]{36}')
-          echo "Simulator $udid"
+          xcodebuild -version
+          udid=$(xcrun simctl list -j devices available | python3 pick-simulator.py)
           xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
             -destination "id=$udid" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" \
             CODE_SIGNING_ALLOWED=NO
