@@ -207,10 +207,12 @@ final class ScreenTests: XCTestCase {
         app.buttons["ファイル別"].tap()
         if !app.navigationBars["ファイル別"].waitForExistence(timeout: 5) { shoot("files-failure", suffix) }
         XCTAssertTrue(app.navigationBars["ファイル別"].exists)
-        shoot("files-debug", suffix)
-        XCTAssertTrue(containing("案件Aの対応").waitForExistence(timeout: 5))
-        XCTAssertTrue(containing("見積書を送る").exists, "children are disclosed")
+        XCTAssertTrue(containing("ゴミ出し").waitForExistence(timeout: 5))
+        XCTAssertTrue(containing("電気代を払う").exists, "finished tasks stay in the outline")
         shoot("files", suffix)
+        scrollTo(containing("案件Aの対応"))
+        XCTAssertTrue(containing("案件Aの対応").exists)
+        XCTAssertTrue(containing("見積書を送る").exists, "children are disclosed")
         back()
     }
 

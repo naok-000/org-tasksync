@@ -20,6 +20,7 @@ final class AppModel {
     private let engine: SyncEngine?
 
     private(set) var model = TaskModel(events: [])
+    /// Tasks with an edit the store has not accepted yet.
     private(set) var unsentCount = 0
     private(set) var lastSync: Date?
     private(set) var today = CivilDate(Date())
@@ -59,7 +60,7 @@ final class AppModel {
     func reload() {
         today = CivilDate(Date())
         if let m = try? local.model() { model = m }
-        unsentCount = (try? local.pending().count) ?? 0
+        unsentCount = Set(((try? local.pending()) ?? []).map(\.task)).count
     }
 
     /// Runs an edit, shows its error if it fails, and shows the result.
