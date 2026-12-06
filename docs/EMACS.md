@@ -1,0 +1,100 @@
+# EMACS: shape of the Emacs package
+
+This is the implementation sketch for the Emacs side of `docs/DESIGN.md`: its modules, data shapes, and function boundaries. Workers build against it. A change to the shape is recorded here, with who accepted it, before or with the code that makes it.
+
+Target: Emacs 29 or later, with the Org it ships. Package prefix `org-tasksync-`.
+
+## Shape chosen
+
+The core is pure functions over plain data. Org files and the store are adapters at the edges, and they are the only code that does I/O.
+
+```text
+org files ──read──▶ org view ─┐
+                               ├─ import (diff) ──▶ new events ──▶ local events
+recorded  ─────────────────────┘                                      │
+                                                                       ▼
+store ◀── add / list ──▶ local events ──▶ pick ──▶ picked view ──export──▶ org files, recorded
+```
+
+The rejected shape walked the org buffer once and made events and wrote values in the same pass. It needs fewer intermediate tables, but it mixes I/O with the rules, cannot be tested from `spec/vectors/` without org buffers, and still needs a separate path to insert tasks that arrive from other devices.
+
+## Data shapes
+
+| Shape       | Elisp type                                                                                              | Owner                     |
+| ----------- | ------------------------------------------------------------------------------------------------------- | ------------------------- |
+| Event       | `cl-defstruct org-tasksync-event`: `id task field value replaces at device`                             | `org-tasksync-event.el`   |
+| Field       | Symbol: `title body todo priority tags scheduled deadline parent archived`                              | `org-tasksync-field.el`   |
+| Field value | String, `nil`, list of strings (`tags`), or `t`/`nil` (`archived`)                                      | `org-tasksync-field.el`   |
+| View        | Hash table, `equal` test: task ID → alist of `(FIELD . VALUE)`                                          | the module that builds it |
+| Candidates  | Hash table, `equal` test: `(TASK . FIELD)` → list of events                                             | `org-tasksync-pick.el`    |
+| Recorded    | Hash table: `(TASK . FIELD)` → `(VALUE . IDS)`, IDS being the events the org file showed for that value | `org-tasksync-local.el`   |
+
+Fields live in one registry, `org-tasksync-fields`, a list of `org-tasksync-field` structs. Each entry gives the field's symbol, how its value is written to JSON when empty (`null`, `false`, or `[]`), and how the org adapter reads and writes it. Code that needs per-field behaviour looks it up in the registry instead of branching on the field name.
+
+Events are parsed and checked once, when read from a line of JSON. Every other function trusts an `org-tasksync-event`.
+
+## Modules
+
+### `org-tasksync-field.el`
+
+- `org-tasksync-fields`: the registry.
+- `(org-tasksync-field-get FIELD)` → the registry entry.
+
+### `org-tasksync-event.el`
+
+- `(org-tasksync-event-read LINE)` → event, or signals `org-tasksync-bad-event` naming what is wrong.
+- `(org-tasksync-event-write EVENT)` → one line of JSON, keys in the order of DESIGN section 2.
+- `(org-tasksync-event-new TASK FIELD VALUE REPLACES)` → event with a fresh UUID, `at` now in UTC as `YYYY-MM-DDTHH:MM:SS.sssZ`, and `device` from `org-tasksync-device-name`.
+
+### `org-tasksync-pick.el`
+
+Pure. Implements DESIGN section 4.
+
+- `(org-tasksync-candidates EVENTS)` → candidates table.
+- `(org-tasksync-shown CANDS)` → the event shown: latest `at`, then greater `id`.
+- `(org-tasksync-conflict-p CANDS)` → non-nil when the candidates do not all have the same value.
+- `(org-tasksync-picked-view EVENTS)` → view of the shown values, plus for each `(TASK . FIELD)` the IDs of all candidates, which are what an edit of that value replaces.
+
+### `org-tasksync-local.el`
+
+What a device keeps, under `org-tasksync-state-directory`:
+
+- `events.jsonl`: the local copy of events. `(org-tasksync-local-events)`, `(org-tasksync-local-add EVENTS)`, which ignores events already present by `id`.
+- `recorded.json`: the recorded table. `(org-tasksync-local-recorded)`, `(org-tasksync-local-set-recorded TABLE)`.
+
+### `org-tasksync-org.el`
+
+The only module that knows Org.
+
+- `(org-tasksync-org-read FILES)` → org view. Gives every heading without `:ID:` a new one first.
+- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent. Does nothing while a visiting buffer has unsaved changes, and says so.
+- `body` is the text after the planning line and the property drawer, up to the next heading, without the `:LOGBOOK:` drawer. The LOGBOOK drawer stays local, so a state change logged by Org is not an edit of `body`.
+
+### `org-tasksync-store.el`
+
+DESIGN section 5.
+
+- `(cl-defgeneric org-tasksync-store-list (STORE))` → list of events.
+- `(cl-defgeneric org-tasksync-store-add (STORE EVENTS))`.
+- `org-tasksync-git-store`: struct with the clone's directory and the device name. Implements DESIGN section 5.1, including the check that every file only grew.
+
+### `org-tasksync.el`
+
+Commands. The only module that calls the others in sequence.
+
+- `org-tasksync-sync`: import; `store-list`; `store-add` the local events the store lacks; add the store's events to the local copy; import again; export.
+- `org-tasksync-setup`: if the store is empty, adopt the org files (DESIGN section 7, first device). Otherwise move the org files to a backup folder, pull, and export. Refuses when the store already has a file for this device name.
+
+## Import and export
+
+- Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. Then record the org view's values with the new event IDs.
+- Export: write the picked view, then record each written value with its candidate IDs.
+
+## Order of work
+
+1. Field registry, events, pick, `spec/vectors/`, and an ERT runner. Pure, no Org.
+2. Org adapter and local state, with import and export. Updating existing headings and inserting new ones. `parent` changes and `archived` come later.
+3. Git store.
+4. `org-tasksync-sync`, `org-tasksync-setup`, and a test with two Emacs devices sharing one bare git repository.
+
+Units 2 and 3 touch separate files and can be built in parallel after unit 1.

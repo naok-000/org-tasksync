@@ -17,6 +17,7 @@
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           packages = [
+            pkgs.emacs-nox
             pkgs.prettier
             pkgs.tlaplus
           ];
