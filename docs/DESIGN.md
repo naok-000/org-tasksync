@@ -86,7 +86,7 @@ The result depends only on which events a device has, not on the order they arri
 
 A conflict must be visible where the user works, so that "nothing is lost" is something the user can see.
 
-In Emacs, export writes a `:CONFLICT:` drawer under the heading of a task with a conflict, after its property drawer. Each other candidate is one item: the field, the device and time of the edit, and the value. A value of several lines continues on indented lines.
+In Emacs, export writes a `:CONFLICT:` drawer under the heading of a task with a conflict, after its property drawer. Each other candidate is one item: the field, the device and local time of the edit, and the value. A value of several lines continues on lines that start with two spaces and `| `, so no line of a value can end the drawer or read as a heading.
 
 ```org
 * TODO Buy soy milk
@@ -99,6 +99,7 @@ In Emacs, export writes a `:CONFLICT:` drawer under the heading of a task with a
 - To resolve by editing, the user changes the field. Both sides were on screen, so the edit lists every candidate in `replaces`, and the conflict ends on every device.
 - To resolve by keeping the shown value, the user deletes the item, or the whole drawer. Import reads an item missing from a drawer that the file's version showed as the user's choice of the shown value, and makes an event with that value replacing every candidate.
 - An item the user did not touch changes nothing.
+- When one field has more than one other candidate, it is resolved only when all of its items are gone; deleting some of them changes nothing, and export writes them back.
 
 The iPhone shows a conflict in its own way, with the same two ways to resolve it.
 

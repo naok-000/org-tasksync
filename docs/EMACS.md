@@ -131,3 +131,7 @@ Builds DESIGN section 4, "Showing a conflict".
 - `org-tasksync-org-read` returns the drawer fields alongside the view and places, so the base can be compared with them.
 - `org-tasksync-import-events`: for a field whose base candidates conflict, an org value equal to the base value but with the field's item missing from the drawer makes an event with that value replacing every base ID. An edited value already replaces every base ID.
 - Export writes the drawer like a field: it changes only when the candidates change, so writing back what was read changes nothing.
+
+## Changes accepted, continued
+
+- Unit 7 (commits `ed1fb22` to the `keys.sh` fix): `org-tasksync-conflicts` lists each conflicting field's other candidates; `org-tasksync-org-read` returns `(VIEW PLACES DRAWERS)`; the base marks conflicting fields under `(conflict TASK . FIELD)`; `org-tasksync-org-write` takes the conflicts table as an optional fourth argument and leaves drawers alone without it; values render `(none)`, `(empty)`, tags joined with `:`, local time. Review made continuation lines start with ` |`, so a value can never end the drawer. The verify run also fixed `keys.sh` for literal text starting with `-`. Verified in real terminal Emacs. Accepted by the lead after review.
