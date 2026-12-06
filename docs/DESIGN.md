@@ -82,6 +82,19 @@ A new edit lists in `replaces` every candidate the user was shown. So when the u
 
 The result depends only on which events a device has, not on the order they arrived in. So two devices that have the same events always show the same values. In the model's `prefer-own` variant, where each device shows its own edit first, devices never agree.
 
+### Loops
+
+Two devices can move tasks so that their picked parents form a loop: A moved under B on one device while B is moved under A on another. Each move is an edit of a different task's `parent`, so neither replaces the other. An outline cannot show a loop, so picking also breaks loops, from the events alone, the same way on every device:
+
+1. Pick each task's parent as above.
+2. While the parents form a loop, set aside the newest `parent` event in the loop (latest `at`, then greater `id`) that replaces something, and give its task the value that event replaced instead, picked the same way among the replaced events.
+
+A creation replaces nothing, so it is never set aside. Every loop contains at least one move, because a task can only be created under a task that already exists. No event is ever made to break a loop, so devices cannot race to fix it.
+
+The set-aside event stays a candidate of its task's `parent`, so it shows as a conflict: the user sees that the move did not take effect. Moving the task again resolves it like any edit. The rule runs over all events at every sync, so a later move that removes the loop lets every edit apply again.
+
+`model/tree/` checks this rule: no device's outline ever has a loop, breaking a loop never undoes a creation, and devices with the same events show the same outline.
+
 ### Showing a conflict
 
 A conflict must be visible where the user works, so that "nothing is lost" is something the user can see.
@@ -269,6 +282,5 @@ Shared test data checks that the Emacs Lisp and Swift cores pick the same values
 
 These are not decided yet, and some are not covered by the model.
 
-- What happens when two edits to `parent` make a cycle, such as A moved under B while B is moved under A. To be added to the model before deciding.
 - How the iPhone reaches the git repository: libgit2, or the git host's HTTP API.
 - Events are not encrypted. For now the repository is assumed to be private.
