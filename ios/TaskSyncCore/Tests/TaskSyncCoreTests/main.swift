@@ -1,0 +1,8 @@
+import XCTest
+
+XCTMain([
+    testCase(VectorTests.allTests),
+    testCase(EventTests.allTests),
+    testCase(FieldTests.allTests),
+    testCase(PickTests.allTests),
+])
