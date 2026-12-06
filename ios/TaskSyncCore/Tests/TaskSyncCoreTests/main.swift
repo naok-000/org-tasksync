@@ -9,4 +9,5 @@ XCTMain([
     testCase(OrgTimestampTests.allTests),
     testCase(ViewTests.allTests),
     testCase(LocalStateTests.allTests),
+    testCase(EditorTests.allTests),
 ])
