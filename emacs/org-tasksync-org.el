@@ -319,51 +319,50 @@ PARENT is the parent's task ID, or nil for a top-level heading."
   "Write VIEW into FILES, a list of file names.
 Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
-parent means the path NAME under `org-directory', created if missing.
+parent means the path NAME under `org-directory', which must be in FILES (it
+is created if missing); tasks of any other file are not inserted.
 Tasks whose `archived' is t are not inserted.  Nothing is written to a
 file whose buffer has unsaved changes.  Return the list of such files, which
 is also reported with `message'."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
+        (tops (make-hash-table :test #'equal))
         (owner (make-hash-table :test #'equal))
         (skipped nil)
         (written nil))
-    (cl-flet ((open-buffer (buffer)
-                (unless (memq buffer buffers)
-                  (push buffer buffers)
-                  (when (buffer-modified-p buffer) (push buffer skipped)))
-                buffer))
-      (dolist (buffer buffers)
-        (when (buffer-modified-p buffer) (push buffer skipped))
-        (with-current-buffer buffer
-          (org-tasksync-org--map-headings
-           (lambda ()
-             (when-let* ((id (org-tasksync-org--id)))
-               (puthash id buffer owner)
-               (when-let* ((fields (and (not (memq buffer skipped)) (gethash id view))))
-                 (org-tasksync-org--apply fields)
-                 (cl-pushnew buffer written)))))))
-      (let ((pending (sort (cl-remove-if
-                            (lambda (id)
-                              (or (gethash id owner)
-                                  (eq (cdr (assq 'archived (gethash id view))) t)))
-                            (hash-table-keys view))
-                           #'string<))
-            (progress t))
-        (while (and pending progress)
-          (setq progress nil)
-          (dolist (id pending)
-            (let* ((fields (gethash id view))
-                   (parent (cdr (assq 'parent fields)))
-                   (top (and parent (string-prefix-p "file:" parent)))
-                   (buffer (cond (top (open-buffer (org-tasksync-org--buffer
-                                             (expand-file-name (substring parent 5)
-                                                               org-directory))))
-                                 (parent (gethash parent owner)))))
-              (when (and buffer (not (memq buffer skipped)))
-                (org-tasksync-org--insert buffer (unless top parent) id fields)
-                (puthash id buffer owner)
-                (cl-pushnew buffer written)
-                (setq pending (remove id pending) progress t)))))))
+    (cl-mapc (lambda (file buffer)
+               (puthash (concat "file:" (file-relative-name file org-directory))
+                        buffer tops))
+             files buffers)
+    (dolist (buffer buffers)
+      (when (buffer-modified-p buffer) (push buffer skipped))
+      (with-current-buffer buffer
+        (org-tasksync-org--map-headings
+         (lambda ()
+           (when-let* ((id (org-tasksync-org--id)))
+             (puthash id buffer owner)
+             (when-let* ((fields (and (not (memq buffer skipped)) (gethash id view))))
+               (org-tasksync-org--apply fields)
+               (cl-pushnew buffer written)))))))
+    (let ((pending (sort (cl-remove-if
+                          (lambda (id)
+                            (or (gethash id owner)
+                                (eq (cdr (assq 'archived (gethash id view))) t)))
+                          (hash-table-keys view))
+                         #'string<))
+          (progress t))
+      (while (and pending progress)
+        (setq progress nil)
+        (dolist (id pending)
+          (let* ((fields (gethash id view))
+                 (parent (cdr (assq 'parent fields)))
+                 (top (and parent (string-prefix-p "file:" parent)))
+                 (buffer (cond (top (gethash parent tops))
+                               (parent (gethash parent owner)))))
+            (when (and buffer (not (memq buffer skipped)))
+              (org-tasksync-org--insert buffer (unless top parent) id fields)
+              (puthash id buffer owner)
+              (cl-pushnew buffer written)
+              (setq pending (remove id pending) progress t))))))
     (dolist (buffer written) (org-tasksync-org--save buffer))
     (let ((files (mapcar #'buffer-file-name skipped)))
       (when files

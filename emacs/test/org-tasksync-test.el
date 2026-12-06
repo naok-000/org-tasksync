@@ -299,5 +299,83 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
       (should (string-match-p "DONE Write report\n"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
+(defmacro org-tasksync-test--with-two-files (&rest body)
+  "Like `org-tasksync-test--with-two', but mac starts with a.org and b.org."
+  (declare (indent 0))
+  `(org-tasksync-test--world ((mac "mac") (linux "linux"))
+     (org-tasksync-test--as mac
+       (org-tasksync-test--write "a.org" "* Alpha\n** Alpha child\n")
+       (org-tasksync-test--write "b.org" "* Beta\n** Beta child\n")
+       (org-tasksync-test--quiet #'org-tasksync-setup))
+     (org-tasksync-test--as linux
+       (org-tasksync-test--quiet #'org-tasksync-setup))
+     ,@body))
+
+(defun org-tasksync-test--archive-count ()
+  "Return the number of local `archived' events with value t."
+  (cl-count t (org-tasksync-test--events 'archived)
+            :key #'org-tasksync-event-value))
+
+(ert-deftest org-tasksync-sync-unsynced-file-is-not-archived-or-written ()
+  (org-tasksync-test--with-two-files
+    (let (count before)
+      (org-tasksync-test--as mac
+        (let ((b (org-tasksync-test--file "b.org"))
+              (saved (make-temp-file "tasksync-b")))
+          (copy-file b saved t)
+          (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
+          (delete-file b)
+          (org-tasksync-test--sync)
+          (org-tasksync-test--sync)
+          (should-not (file-exists-p b))
+          (should (= 0 (org-tasksync-test--archive-count)))
+          (should (string-match-p "Alpha child"
+                                  (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+          (setq before (length (org-tasksync-local-events)))
+          (copy-file saved b t)
+          (setq org-agenda-files (list org-directory))
+          (org-tasksync-test--sync)
+          (should (= before (length (org-tasksync-local-events))))
+          (should (equal (org-tasksync-test--slurp b) (org-tasksync-test--slurp saved)))))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (setq count (org-tasksync-test--archive-count))
+        (should (= 0 count))
+        (should (string-match-p "Beta child"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "b.org"))))))))
+
+(ert-deftest org-tasksync-sync-deleting-a-heading-archives-only-it-with-two-files ()
+  (org-tasksync-test--with-two-files
+    (org-tasksync-test--as mac
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+        (goto-char (point-min))
+        (re-search-forward "^\\*\\* Beta child")
+        (beginning-of-line)
+        (delete-region (point) (progn (org-end-of-subtree t t) (point)))
+        (let ((inhibit-message t)) (save-buffer)))
+      (org-tasksync-test--sync)
+      (should (= 1 (org-tasksync-test--archive-count))))))
+
+(ert-deftest org-tasksync-sync-does-not-insert-tasks-of-an-unsynced-file ()
+  (org-tasksync-test--with-two-files
+    (org-tasksync-test--as mac
+      (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
+      (delete-file (org-tasksync-test--file "b.org"))
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "b.org" "** Beta child" "** Beta child two" t)
+      (org-tasksync-test--sync)
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
+        (goto-char (point-max))
+        (insert "** Beta new\n")
+        (let ((inhibit-message t)) (save-buffer)))
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as mac
+      (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
+      (org-tasksync-test--sync)
+      (should-not (file-exists-p (org-tasksync-test--file "b.org")))
+      (should-not (string-match-p "Beta"
+                                  (org-tasksync-test--slurp (org-tasksync-test--file "a.org")))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here

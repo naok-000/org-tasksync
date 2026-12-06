@@ -67,7 +67,7 @@ What a device keeps, under `org-tasksync-state-directory`:
 The only module that knows Org.
 
 - `(org-tasksync-org-read FILES)` → org view. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before.
-- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent. Writes nothing to a file whose buffer has unsaved changes; returns those files and reports them with `message`. Fields whose value already matches are left untouched, so writing back what was read changes nothing.
+- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent, only into files in FILES. Writes nothing to a file whose buffer has unsaved changes; returns those files and reports them with `message`. Fields whose value already matches are left untouched, so writing back what was read changes nothing.
 - A registry `reader` is a function of no arguments, run at a heading. A `writer` takes the new value, run at a heading. A nil writer means the field is not written yet (`parent` for existing headings, and `archived`).
 - `body` is the text after the planning line and the property drawer, up to the next heading, without the `:LOGBOOK:` drawer. The LOGBOOK drawer stays local, so a state change logged by Org is not an edit of `body`.
 
@@ -91,7 +91,7 @@ Commands. The only module that calls the others in sequence.
 
 `org-tasksync-diff.el` holds both as pure functions:
 
-- `(org-tasksync-import-events ORG-VIEW RECORDED)` → `(EVENTS . RECORDED)`: the new events and the recorded table after them.
+- `(org-tasksync-import-events ORG-VIEW RECORDED FILES)` → `(EVENTS . RECORDED)`: the new events and the recorded table after them. FILES are the `file:NAME` keys of the files read; a missing task is archived only when the file it was last in, found by following the recorded `parent` values, is in FILES.
 - `(org-tasksync-recorded-after-export ORG-VIEW VIEW IDS RECORDED)` → the recorded table after export. ORG-VIEW is read from the org files again after writing VIEW. Where ORG-VIEW holds VIEW's value, the value is recorded with its candidate IDs from IDS; everywhere else the entry of RECORDED stays. So a skipped file or a field that is not written yet is never recorded as written.
 
 - Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. A recorded task whose heading is gone was deleted by the user, and gets an `archived` event with value `t`, because archiving takes the place of deletion. Then record the org view's values with the new event IDs.

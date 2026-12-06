@@ -11,13 +11,29 @@
 (require 'org-tasksync-field)
 (require 'org-tasksync-event)
 
-(defun org-tasksync-import-events (org-view recorded)
+(defun org-tasksync--recorded-file (task recorded)
+  "Return the `file:NAME' that TASK was last in, following RECORDED, or nil.
+The recorded `parent' values are followed up from TASK; nil when the chain
+breaks or loops."
+  (let ((seen nil) file)
+    (while (and task (not file) (not (member task seen)))
+      (push task seen)
+      (let ((parent (car (gethash (cons task 'parent) recorded))))
+        (cond ((not (stringp parent)) (setq task nil))
+              ((string-prefix-p "file:" parent) (setq file parent))
+              (t (setq task parent)))))
+    file))
+
+(defun org-tasksync-import-events (org-view recorded files)
   "Return (EVENTS . RECORDED) for the edits ORG-VIEW shows against RECORDED.
 A field whose value differs from the recorded one, or has none recorded,
 makes an event replacing the recorded IDs.  A recorded task that ORG-VIEW
 lacks was deleted: it gets an `archived' event with value t, unless its
-recorded `archived' value is already t.  The returned table, a copy of
-RECORDED, holds the org values with the new event IDs."
+recorded `archived' value is already t, or the file it was last in is not
+among FILES, the `file:NAME' keys of the files read.  That file is found by
+following the recorded `parent' values; a broken chain archives nothing.
+The returned table, a copy of RECORDED, holds the org values with the new
+event IDs."
   (let ((new (copy-hash-table recorded))
         (events nil)
         (gone (make-hash-table :test #'equal))
@@ -41,7 +57,8 @@ RECORDED, holds the org values with the new event IDs."
     (dolist (task (sort (hash-table-keys gone) #'string<))
       (let* ((key (cons task 'archived))
              (old (gethash key recorded)))
-        (unless (eq (car old) t)
+        (when (and (not (eq (car old) t))
+                   (member (org-tasksync--recorded-file task recorded) files))
           (let ((e (org-tasksync-event-new task 'archived t (cdr old))))
             (push e events)
             (puthash key (list t (org-tasksync-event-id e)) new)))))

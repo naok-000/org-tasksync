@@ -29,16 +29,20 @@
 
 (defun org-tasksync--import ()
   "Make events for the edits in the org files and record the values."
-  (let ((res (org-tasksync-import-events
-              (org-tasksync-org-read (org-tasksync-org-files))
-              (org-tasksync-local-recorded))))
+  (let* ((files (org-tasksync-org-files))
+         (res (org-tasksync-import-events
+               (org-tasksync-org-read files)
+               (org-tasksync-local-recorded)
+               (mapcar (lambda (f) (concat "file:" (file-relative-name f org-directory)))
+                       files))))
     (org-tasksync-local-add (car res))
     (org-tasksync-local-set-recorded (cdr res))))
 
-(defun org-tasksync--export ()
-  "Write the picked values into the org files and record what they show."
+(defun org-tasksync--export (&optional files)
+  "Write the picked values into FILES and record what the org files show.
+FILES defaults to the synced files; it names where new tasks may be inserted."
   (let ((picked (org-tasksync-picked-view (org-tasksync-local-events))))
-    (org-tasksync-org-write (org-tasksync-org-files) (car picked))
+    (org-tasksync-org-write (or files (org-tasksync-org-files)) (car picked))
     (org-tasksync-local-set-recorded
      (org-tasksync-recorded-after-export
       (org-tasksync-org-read (org-tasksync-org-files))
@@ -67,20 +71,26 @@ If the store fails, report the error and still import and export locally."
   (org-tasksync--import)
   (org-tasksync--export))
 
-(defun org-tasksync--report-unlisted (view)
-  "Report with `message' the org files VIEW names that `org-agenda-files' lacks."
-  (let (unlisted)
+(defun org-tasksync--top-files (view)
+  "Return the files under `org-directory' that hold non-archived top-level tasks of VIEW."
+  (let (files)
     (maphash (lambda (_ fields)
                (let ((parent (cdr (assq 'parent fields))))
                  (when (and (stringp parent) (string-prefix-p "file:" parent)
                             (not (eq (cdr (assq 'archived fields)) t)))
                    (let ((file (expand-file-name (substring parent 5) org-directory)))
-                     (unless (cl-member file (org-agenda-files) :test #'file-equal-p)
-                       (cl-pushnew file unlisted :test #'equal))))))
+                     (when (file-in-directory-p file org-directory)
+                       (cl-pushnew file files :test #'equal))))))
              view)
+    (sort files #'string<)))
+
+(defun org-tasksync--report-unlisted (files)
+  "Report with `message' the FILES that `org-agenda-files' lacks."
+  (let ((unlisted (cl-remove-if (lambda (f) (cl-member f (org-agenda-files) :test #'file-equal-p))
+                                files)))
     (when unlisted
       (message "org-tasksync: written files not in `org-agenda-files': %s"
-               (string-join (sort unlisted #'string<) ", ")))))
+               (string-join unlisted ", ")))))
 
 (defun org-tasksync--move-to-backup (files)
   "Move FILES into a new backup folder in `org-tasksync-state-directory'.
@@ -118,9 +128,9 @@ Refuse if the store already has a file for this device name."
           (delete-file (org-tasksync--state-file "events.jsonl")))
         (org-tasksync-local-set-recorded (make-hash-table :test #'equal))
         (org-tasksync-local-add events)
-        (org-tasksync--export)
-        (org-tasksync--report-unlisted
-         (car (org-tasksync-picked-view (org-tasksync-local-events))))
+        (let ((view (car (org-tasksync-picked-view (org-tasksync-local-events)))))
+          (org-tasksync--export (org-tasksync--top-files view))
+          (org-tasksync--report-unlisted (org-tasksync--top-files view)))
         (message "org-tasksync: old org files moved to %s" backup)))))
 
 (provide 'org-tasksync)

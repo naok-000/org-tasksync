@@ -217,7 +217,7 @@ please
   (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
     (let ((view (org-tasksync-org-read (list a))))
       (puthash "n" '((title . "Deep") (parent . "file:work/projects.org")) view)
-      (org-tasksync-org-write (list a) view)
+      (org-tasksync-org-write (list a (expand-file-name "work/projects.org" dir)) view)
       (should (equal (org-tasksync-test--slurp (expand-file-name "work/projects.org" dir))
                      "* Deep\n:PROPERTIES:\n:ID:       n\n:END:\n"))
       (should (equal (cdr (assq 'parent (gethash "n" (org-tasksync-org-read
@@ -235,9 +235,18 @@ please
   (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
     (let ((view (org-tasksync-org-read (list a))))
       (puthash "n" '((title . "Fresh") (parent . "file:new.org")) view)
-      (org-tasksync-org-write (list a) view)
+      (org-tasksync-org-write (list a (expand-file-name "new.org" dir)) view)
       (should (equal (org-tasksync-test--slurp (expand-file-name "new.org" dir))
                      "* Fresh\n:PROPERTIES:\n:ID:       n\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-write-inserts-only-into-given-files ()
+  (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (puthash "n" '((title . "Elsewhere") (parent . "file:other.org")) view)
+      (puthash "m" '((title . "Child") (parent . "n")) view)
+      (org-tasksync-org-write (list a) view)
+      (should-not (file-exists-p (expand-file-name "other.org" dir)))
+      (should (equal (org-tasksync-test--slurp a) "* One\n:PROPERTIES:\n:ID: o\n:END:\n")))))
 
 (ert-deftest org-tasksync-org-write-skips-modified-buffer ()
   (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n")
