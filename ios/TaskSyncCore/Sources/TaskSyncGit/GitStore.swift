@@ -1,4 +1,5 @@
 import CLibgit2
+import TaskSyncCore
 import Foundation
 
 /// A libgit2 call failed. `message` is libgit2's own.

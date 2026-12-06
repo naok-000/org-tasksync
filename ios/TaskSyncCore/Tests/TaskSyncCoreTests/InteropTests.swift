@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 @testable import TaskSyncCore
+@testable import TaskSyncGit
 
 /// Whole devices of the app over one bare repository, with the real
 /// `GitStore`.

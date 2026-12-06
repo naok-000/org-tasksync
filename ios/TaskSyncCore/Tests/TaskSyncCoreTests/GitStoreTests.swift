@@ -3,6 +3,7 @@ import Foundation
 import XCTest
 
 @testable import TaskSyncCore
+@testable import TaskSyncGit
 
 /// The folder libgit2 reads its global, XDG and system git config from during
 /// the tests, so the machine's own settings (`init.defaultBranch`, say) cannot
