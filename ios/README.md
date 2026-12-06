@@ -11,8 +11,9 @@ The app logic below the screens (`docs/IOS.md`, "App logic") is here too, as pla
 | `TaskID`, `Parent`                       | A task's ID, never empty and never `file:...`; where a task sits, `.file(path)` or `.task(id)`.                                                                                                             |
 | `OrgTimestamp`                           | Parses one `<...>` or `[...]` stamp for its date and optional time. Repeaters and warnings are checked for form, kept in `text`, and left out of ordering. `OrgTimestamp(year:month:day:time:)` writes one. |
 | `LocalState(directory:)`                 | `pending.jsonl`, `cache.jsonl`, `cache-version` in a directory the caller owns. Each file is replaced by writing a temporary file and renaming it, so a crash keeps the old or the new content.             |
-| `TaskModel(events:pendingIDs:)`          | The picked state as `TaskItem`s, and the views: `agenda()`, `outline()`, `archived()`, `conflictList()`. `LocalState.model()` builds it from cache plus pending.                                            |
-| `TaskEditor(local:device:todoKeywords:)` | Every user action as events, kept as pending. `device` defaults to `"iphone"`, the keywords to `TODO`, `DONE`, `CANCELLED`.                                                                                 |
+| `TaskModel(events:pendingIDs:)`          | The picked state as `TaskItem`s, and the views: `agenda()`, `agendaSections(today:filter:)`, `filterChoices(today:)`, `outline()`, `archived()`, `conflictList()`. `LocalState.model()` builds it from cache plus pending. |
+| `CivilDate`                              | A calendar day with its own arithmetic (days, months with Org's overflow, weekday), so dates behave the same on every platform. |
+| `TaskEditor(local:device:todoKeywords:)` | Every user action as events, kept as pending, including `complete(_:today:)`, which moves a repeating task to its next date. `device` defaults to `"iphone"`, the keywords to `TODO`, `DONE`, `CANCELLED`.                                                                                 |
 | `SyncEngine(store:local:)`               | `sync()`: add pending, drop exactly those from pending, list, replace the cache.                                                                                                                            |
 
 The screens need three calls: `local.model()` to read, a `TaskEditor` method to write, and `SyncEngine.sync()` to exchange. A screen keeps no state of its own.
@@ -21,6 +22,8 @@ Choices that `docs/IOS.md` leaves open:
 
 - Edits that change nothing (the shown value, with one candidate) make no event. An edit of a field with several candidates always makes one.
 - A task without a `title` or a valid `parent` event, such as one a malformed log leaves half made, is not a task and is not shown.
+- `agendaSections` is the home screen: 期限切れ, 今日 (always), each of the next seven days that has tasks, 日付なし (active TODO tasks with no date; a task with no keyword is a note and is left out). DONE, CANCELLED and archived tasks are left out; dated tasks more than seven days away wait until they are near. Within a section: by day, timed tasks by time before untimed ones, priority A, B, C, none, title. The filter is one file (the file of the task's nearest ancestor) and one tag, both must match; tags are the task's own, not inherited. `filterChoices` counts the tasks the agenda can show, whatever the current filter.
+- Completing: each SCHEDULED or DEADLINE stamp with a repeater moves, the keyword stays; otherwise DONE. `+1w` adds once; `++1w` adds until after today; `.+1w` adds to today. A day number a month lacks runs over as in Org (Jan 31 `+1m` is Mar 3). Time and warning stay. Hour repeaters (`+4h`) are refused with `unsupportedRepeater`.
 - Agenda items are the active (not archived) tasks, DONE ones included; the screen filters by `todo`. Order is date, then time (an untimed stamp first), then title, then ID. When SCHEDULED and DEADLINE are the same moment the item is the scheduled one. A stored `scheduled` or `deadline` that is not an org timestamp counts as no date.
 - Outline: a task whose parent is archived or unknown is shown as a root, so no active task disappears. Roots are ordered by file, then title; children by title; equal titles by ID (UTF-8 bytes). The outline has no source order to keep.
 - `sync()` writes the events the store accepted into the cache before removing them from pending, so a failing `list` never hides an edit.
@@ -59,9 +62,9 @@ The tests are an executable that calls `XCTMain`, not a `swift test` target, bec
 
 ## The app
 
-`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): Agenda, Tasks with Archived, task detail with the conflict banner, the capture sheet, Settings, and a search tab. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
+`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): the agenda as the root of a `NavigationStack` with no tab bar, its toolbar (sync status with a badge, filter menu, more menu), filter capsules, the glass quick-add bar and the toast with 元に戻す; the capture sheet; the task detail; ファイル別; アーカイブ; 設定; and the sync sheet. UI text is Japanese, in a String Catalog (`Localizable.xcstrings`, source language ja), so English can be added as another language later; strings with interpolation are not in the catalog yet and fall back to their key. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
 
-The app targets iOS 26 or later and uses the system's Liquid Glass design through standard components only: the tab bar (with the search tab, minimized when a list scrolls down), navigation bars and toolbars, sheets, and the glass cancel and confirm buttons of the capture sheet. Content rows stay plain, in system colours and text styles, so Dynamic Type, light and dark, and Reduce Transparency work as in system apps. At accessibility text sizes a row puts the agenda's time under the title.
+The app targets iOS 26 or later. Liquid Glass comes from the standard bars, toolbar, sheets and menus, plus a glass background on the quick-add bar and the toast; rows stay plain, in system colours and text styles, so Dynamic Type, light and dark, and Reduce Transparency work as in system apps. At accessibility text sizes a row puts the time above the title.
 
 With Xcode 26 and XcodeGen (`brew install xcodegen`):
 
@@ -73,7 +76,7 @@ open OrgTaskSync.xcodeproj
 
 Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, and `-appearance light` or `-appearance dark` pins the colour scheme. Without `-demo` there is no store yet.
 
-The UI tests (`OrgTaskSyncUITests`) open each screen in demo mode, check what it shows and attach a screenshot of it, in light and dark, and the agenda and a task once more at the accessibility text size AX2 (`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL`):
+The UI tests (`OrgTaskSyncUITests`) run in Japanese on the demo data, check what each screen shows (the section order, that rows hold no tags or dates, that the filter narrows the list, that capture starts at なし, that completing a repeating task keeps it with its new date) and attach screenshots in light and dark, and the agenda once more at the accessibility text size AX2 (`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL`):
 
 ```sh
 xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
@@ -81,4 +84,4 @@ xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
 ./export-screenshots.sh ui.xcresult screenshots
 ```
 
-CI runs the same in the `ios-app` job on the `macos-26` runner and uploads the PNGs as the `screenshots` artifact (`<screen>-light.png`, `<screen>-dark.png`, `<screen>-accessibility-light.png`), so the screens can be seen without Xcode. `pick-simulator.py` chooses the simulator: the newest iOS runtime, 26 or later, on the iPhone 16e when there is one, because it has the screen of the iPhone 14 (390 by 844 points, with a notch).
+CI runs the same in the `ios-app` job on the `macos-26` runner and uploads the PNGs as the `screenshots` artifact (`agenda`, `agenda-filter`, `capture`, `task-detail`, `task-detail-conflict`, `files`, `archive`, `sync`, each `-light` and `-dark`, and `agenda-accessibility-light.png`), so the screens can be seen without Xcode. `pick-simulator.py` chooses the simulator: the newest iOS runtime, 26 or later, on the iPhone 16e when there is one, because it has the screen of the iPhone 14 (390 by 844 points, with a notch).
