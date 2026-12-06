@@ -1,8 +1,8 @@
 # iOS side
 
-`TaskSyncCore/` is a Swift package with the core rules of `docs/DESIGN.md` sections 2 to 4, the same ones `emacs/` implements: the field registry, events (parsed and validated once from a JSON line, written back with the keys in order), and picking the value to show with its conflicts, and `GitStore`, the git store of DESIGN section 5.1 on libgit2 (below). It does not depend on UIKit or SwiftUI, and it is checked against the shared vectors in `spec/vectors/`, read from the repository.
+`TaskSyncCore/` is a Swift package with the core rules of `docs/DESIGN.md` sections 2 to 4, the same ones `emacs/` implements: the field registry, events (parsed and validated once from a JSON line, written back with the keys in order), and picking the value to show with its conflicts, and the app logic below. It does not depend on UIKit, SwiftUI or libgit2, and builds for iOS, and it is checked against the shared vectors in `spec/vectors/`, read from the repository.
 
-The app logic below the screens (`docs/IOS.md`, "App logic") is here too, as plain Swift with no UI, so the later SwiftUI screens only display it and call it (below). The screens are not here yet and will need Xcode.
+The app logic below the screens (`docs/IOS.md`, "App logic") is here too, as plain Swift with no UI, so the later SwiftUI screens only display it and call it (below). The screens are in `App/` (below). `GitStore`, the git store of DESIGN section 5.1 on libgit2 (below), is the separate `TaskSyncGit` target of the same package.
 
 ## App logic
 
@@ -28,7 +28,7 @@ Choices that `docs/IOS.md` leaves open:
 
 ## The git store
 
-`GitStore(directory:url:device:credentials:)` implements `Store` (`docs/IOS.md`) with libgit2, reached through the system library target `CLibgit2`. It follows DESIGN section 5.1 as `emacs/org-tasksync-store.el` does, with these differences:
+`GitStore(directory:url:device:credentials:)` implements `Store` (`docs/IOS.md`) with libgit2, in the `TaskSyncGit` target, reached through the system library target `CLibgit2`. It follows DESIGN section 5.1 as `emacs/org-tasksync-store.el` does, with these differences:
 
 - The clone is a bare repository, cloned at `directory` if it is missing. Commits are made directly on the fetched commit, so there is no working tree to keep in step, and "rebase" is making the commit again on the new head.
 - An empty store has version `""`. `at("")` returns nothing, and `at` throws for a version it does not know, where Emacs returns nil.
@@ -56,3 +56,27 @@ cd ios/TaskSyncCore && nix develop ../.. -c bash -c 'swift run -Xlinker -L$LIBGI
 ```
 
 The tests are an executable that calls `XCTMain`, not a `swift test` target, because the nix toolchain cannot run either test framework on macOS 15: `swift test` stops with "XCTest not available; download and install Xcode", and Swift Testing's macro plugin in nixpkgs is built for macOS 26 and does not load. With Xcode, the same test files can move to a regular `.testTarget`.
+
+## The app
+
+`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): Agenda, Tasks with Archived, task detail with the conflict banner, the capture sheet, and Settings. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
+
+With Xcode 16 and XcodeGen (`brew install xcodegen`):
+
+```sh
+cd ios/App
+xcodegen generate
+open OrgTaskSync.xcodeproj
+```
+
+Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, and `-appearance light` or `-appearance dark` pins the colour scheme. Without `-demo` there is no store yet.
+
+The UI tests (`OrgTaskSyncUITests`) open each screen in demo mode, check what it shows and attach a screenshot of it, in light and dark:
+
+```sh
+xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
+  -destination 'platform=iOS Simulator,name=iPhone 16' -resultBundlePath ui.xcresult
+./export-screenshots.sh ui.xcresult screenshots
+```
+
+CI runs the same in the `ios-app` job and uploads the PNGs as the `screenshots` artifact (`<screen>-light.png`, `<screen>-dark.png`), so the screens can be seen without Xcode.
