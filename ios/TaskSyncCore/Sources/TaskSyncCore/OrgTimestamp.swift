@@ -33,6 +33,26 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
         public let kind: Kind
         public let value: Int
         public let unit: Unit
+
+        public init(kind: Kind, value: Int, unit: Unit) {
+            self.kind = kind
+            self.value = value
+            self.unit = unit
+        }
+
+        /// As Org writes it: `+1w`, `++2d`, `.+3m`.
+        public var cookie: String {
+            let sign = kind == .cumulate ? "+" : kind == .catchUp ? "++" : ".+"
+            let letter: String
+            switch unit {
+            case .hour: letter = "h"
+            case .day: letter = "d"
+            case .week: letter = "w"
+            case .month: letter = "m"
+            case .year: letter = "y"
+            }
+            return "\(sign)\(value)\(letter)"
+        }
     }
 
     public var description: String { text }
@@ -91,15 +111,39 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
     /// The stamp with its date replaced, and its time, repeater and warning
     /// kept. The day name is written again, in English.
     public func moved(to new: CivilDate) -> OrgTimestamp {
-        let inner = text.dropFirst().dropLast().split(separator: " ", omittingEmptySubsequences: false)
-        var rest = inner.dropFirst()
+        rebuilt(date: new, time: timeToken, cookies: cookies)
+    }
+
+    /// The stamp with a start time, or with none; the rest is kept.
+    public func with(time new: Time?) -> OrgTimestamp {
+        func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
+        return rebuilt(date: date, time: new.map { "\(two($0.hour)):\(two($0.minute))" }, cookies: cookies)
+    }
+
+    /// The stamp with a repeater, or with none; a warning is kept.
+    public func with(repeater new: Repeater?) -> OrgTimestamp {
+        let warnings = cookies.filter { OrgTimestamp.parseRepeater(Array($0)) == nil }
+        return rebuilt(date: date, time: timeToken, cookies: (new.map { [$0.cookie] } ?? []) + warnings)
+    }
+
+    /// The tokens after the day name: an optional time, then cookies.
+    private var tokens: [String] {
+        var rest = text.dropFirst().dropLast().split(separator: " ", omittingEmptySubsequences: false)
+            .dropFirst()
         if let first = rest.first, !first.isEmpty, first.allSatisfy({ $0.isLetter }) {
             rest = rest.dropFirst()
         }
+        return rest.map(String.init)
+    }
+
+    private var timeToken: String? { time == nil ? nil : tokens.first }
+    private var cookies: [String] { time == nil ? tokens : Array(tokens.dropFirst()) }
+
+    private func rebuilt(date new: CivilDate, time: String?, cookies: [String]) -> OrgTimestamp {
         let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        let body = ([new.description, names[new.weekday]] + rest.map(String.init)).joined(separator: " ")
-        let close = isActive ? ">" : "]"
-        return OrgTimestamp((isActive ? "<" : "[") + body + close)!
+        let body = ([new.description, names[new.weekday]] + (time.map { [$0] } ?? []) + cookies)
+            .joined(separator: " ")
+        return OrgTimestamp((isActive ? "<" : "[") + body + (isActive ? ">" : "]"))!
     }
 
     /// Where Org moves the stamp when its task is marked done, or nil when it

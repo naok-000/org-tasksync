@@ -130,3 +130,30 @@ final class RepeatTests: AppTestCase {
         }
     }
 }
+
+final class StampEditTests: XCTestCase {
+    static let allTests = [
+        ("testSetAndClearTheTime", testSetAndClearTheTime),
+        ("testSetAndClearTheRepeater", testSetAndClearTheRepeater),
+    ]
+
+    func testSetAndClearTheTime() {
+        let s = stamp("<2026-12-04 Fri +1w -2d>")
+        let timed = s.with(time: OrgTimestamp.Time(hour: 9, minute: 5))
+        XCTAssertEqual(timed.text, "<2026-12-04 Fri 09:05 +1w -2d>")
+        XCTAssertEqual(timed.time, OrgTimestamp.Time(hour: 9, minute: 5))
+        XCTAssertEqual(timed.with(time: nil).text, "<2026-12-04 Fri +1w -2d>")
+        XCTAssertEqual(timed.moved(to: CivilDate(year: 2026, month: 12, day: 5)!).text, "<2026-12-05 Sat 09:05 +1w -2d>")
+    }
+
+    func testSetAndClearTheRepeater() {
+        let weekly = OrgTimestamp.Repeater(kind: .cumulate, value: 1, unit: .week)
+        let s = stamp("<2026-12-04 Fri 10:00 -2d>").with(repeater: weekly)
+        XCTAssertEqual(s.text, "<2026-12-04 Fri 10:00 +1w -2d>")
+        XCTAssertEqual(s.repeater, weekly)
+        let monthly = OrgTimestamp.Repeater(kind: .restart, value: 2, unit: .month)
+        XCTAssertEqual(s.with(repeater: monthly).text, "<2026-12-04 Fri 10:00 .+2m -2d>")
+        XCTAssertEqual(s.with(repeater: nil).text, "<2026-12-04 Fri 10:00 -2d>")
+        XCTAssertEqual(stamp("<2026-12-04 Fri>").with(repeater: weekly).text, "<2026-12-04 Fri +1w>")
+    }
+}
