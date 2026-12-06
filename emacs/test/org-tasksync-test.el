@@ -724,6 +724,21 @@ The task has its first `parent' event and the move, and nothing after."
       (org-tasksync-test--sync)
       (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))))
 
+(ert-deftest org-tasksync-sync-refuses-an-archive-location-inside-a-synced-file ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (let ((org-archive-location "::* Archive")
+            (events (length (org-tasksync-test--all-events)))
+            (text (org-tasksync-test--todo)))
+        (org-tasksync-test--delete-heading "Sub")
+        (setq text (org-tasksync-test--todo))
+        (let ((err (should-error (org-tasksync-test--sync) :type 'user-error)))
+          (should (string-match-p "todo.org" (cadr err)))
+          (should (string-match-p "another file" (cadr err))))
+        (should (= events (length (org-tasksync-test--all-events))))
+        (should (equal text (org-tasksync-test--todo)))
+        (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
 

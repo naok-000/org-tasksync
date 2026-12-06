@@ -64,6 +64,7 @@ If the store fails, report it and write nothing; the edits stay in the org
 files for the next sync.  Files with unsaved changes are left out."
   (interactive)
   (let* ((synced (org-tasksync-org-files))
+         (_ (org-tasksync-org-check-archive-locations synced))
          (files (cl-remove-if #'org-tasksync--unsaved-p synced)))
     (when (< (length files) (length synced))
       (message "org-tasksync: files with unsaved changes are left out"))
@@ -135,6 +136,7 @@ With an empty store, adopt the org files and sync.  Otherwise move the org
 files to a backup folder, pull every event, and write fresh org files.
 Refuse if the store already has an event from this device name."
   (interactive)
+  (org-tasksync-org-check-archive-locations (org-tasksync-org-files))
   (let* ((store (org-tasksync--store))
          (listed (org-tasksync-store-list store))
          (events (car listed)))

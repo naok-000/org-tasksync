@@ -26,19 +26,33 @@
   (string-match-p (concat org-tasksync-org--backup-re ".*/")
                   (file-relative-name file org-directory)))
 
-(defun org-tasksync-org-archive-file (file)
+(defun org-tasksync-org--archive-location (file)
   "Return the archive file that `org-archive-location' gives for FILE, or nil.
 A `#+ARCHIVE:' line of FILE counts.  A heading's own `ARCHIVE' property is
-not looked at.  The result is nil when the location names FILE itself."
+not looked at.  The result may be FILE itself."
   (with-temp-buffer
     (when (file-exists-p file) (insert-file-contents file))
     (delay-mode-hooks (org-mode))
     (setq default-directory (file-name-directory file))
     (let* ((buffer-file-name file)
            (archive (car (org-archive--compute-location org-archive-location))))
-      (and (org-string-nw-p archive)
-           (not (equal (file-truename archive) (file-truename file)))
-           archive))))
+      (and (org-string-nw-p archive) archive))))
+
+(defun org-tasksync-org-archive-file (file)
+  "Return the archive file that `org-archive-location' gives for FILE, or nil.
+The result is nil when the location names FILE itself."
+  (let ((archive (org-tasksync-org--archive-location file)))
+    (and archive (not (equal (file-truename archive) (file-truename file)))
+         archive)))
+
+(defun org-tasksync-org-check-archive-locations (files)
+  "Signal a `user-error' when the archive location of any of FILES is that file.
+Archived headings would stay in a synced file and be read back as active."
+  (dolist (file files)
+    (when-let* ((archive (org-tasksync-org--archive-location file)))
+      (when (equal (file-truename archive) (file-truename file))
+        (user-error "The archive location of %s is the file itself; it must be another file"
+                    file)))))
 
 (defun org-tasksync-org-files ()
   "Return the synced files: `org-agenda-files' that are under `org-directory'.
