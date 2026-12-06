@@ -13,9 +13,13 @@ extension OrgTimestamp {
             time: old?.time.map { (hour: $0.hour, minute: $0.minute) })
     }
 
-    /// `09:30`, or nil for a stamp without a time.
+    /// The time of day in the user's format, `9:30 AM` or `09:30`, or nil for
+    /// a stamp without a time.
     var timeText: String? {
-        time.map { String(format: "%02d:%02d", $0.hour, $0.minute) }
+        time.map {
+            Calendar.current.date(bySettingHour: $0.hour, minute: $0.minute, second: 0, of: dayStart)!
+                .formatted(date: .omitted, time: .shortened)
+        }
     }
 }
 

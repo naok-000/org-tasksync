@@ -25,20 +25,19 @@ struct TasksView: View {
         NavigationStack {
             List {
                 ForEach(files, id: \.name) { file in
-                    Section(file.name) {
+                    Section {
                         OutlineRows(nodes: file.roots, collapsed: $collapsed)
+                    } header: {
+                        Label(file.name, systemImage: "doc.text")
                     }
                 }
                 Section {
                     NavigationLink {
                         ArchivedView()
                     } label: {
-                        LabeledContent {
-                            Text("\(app.model.archived().count)")
-                        } label: {
-                            Label("Archived", systemImage: "archivebox")
-                        }
+                        Label("Archived", systemImage: "archivebox")
                     }
+                    .badge(app.model.archived().count)
                 }
             }
             .refreshable { await app.sync() }
@@ -104,7 +103,9 @@ struct ArchivedView: View {
         }
         .overlay {
             if app.model.archived().isEmpty {
-                ContentUnavailableView("Nothing archived", systemImage: "archivebox")
+                ContentUnavailableView(
+                    "Nothing Archived", systemImage: "archivebox",
+                    description: Text("Archived tasks show up here, to unarchive."))
             }
         }
         .navigationTitle("Archived")

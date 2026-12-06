@@ -8,6 +8,8 @@ struct AgendaView: View {
     private struct DayGroup: Identifiable {
         let id: String
         let title: String
+        /// The date in words under a relative title, such as `Sunday, December 6`.
+        let subtitle: String?
         var items: [AgendaItem]
     }
 
@@ -19,23 +21,35 @@ struct AgendaView: View {
         var out: [DayGroup] = []
         for item in app.model.agenda() where item.task.todo != "DONE" && item.task.todo != "CANCELLED" {
             let days = calendar.dateComponents([.day], from: today, to: item.date.dayStart).day ?? 0
-            let (id, title) = heading(days: days, date: item.date.dayStart)
-            if out.last?.id == id {
+            if out.last?.id == groupID(days: days) {
                 out[out.count - 1].items.append(item)
             } else {
-                out.append(DayGroup(id: id, title: title, items: [item]))
+                out.append(group(days: days, date: item.date.dayStart, first: item))
             }
         }
         return out
     }
 
-    private func heading(days: Int, date: Date) -> (id: String, title: String) {
-        switch days {
-        case ..<0: return ("overdue", "Overdue")
-        case 0: return ("today", "Today")
-        case 1: return ("tomorrow", "Tomorrow")
-        default: return ("day-\(days)", date.formatted(.dateTime.weekday(.wide).month().day()))
-        }
+    private func groupID(days: Int) -> String { days < 0 ? "overdue" : "day-\(days)" }
+
+    /// The heading of a day: relative words for the next two days, the weekday
+    /// within the week, and the date after that.
+    private func group(days: Int, date: Date, first: AgendaItem) -> DayGroup {
+        let sameYear = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
+        let longDate =
+            sameYear
+            ? date.formatted(.dateTime.month(.wide).day())
+            : date.formatted(.dateTime.month(.wide).day().year())
+        let weekday = date.formatted(.dateTime.weekday(.wide))
+        let (title, subtitle): (String, String?) =
+            switch days {
+            case ..<0: ("Overdue", nil)
+            case 0: ("Today", "\(weekday), \(longDate)")
+            case 1: ("Tomorrow", "\(weekday), \(longDate)")
+            case 2...6: (weekday, longDate)
+            default: (longDate, weekday)
+            }
+        return DayGroup(id: groupID(days: days), title: title, subtitle: subtitle, items: [first])
     }
 
     var body: some View {
@@ -44,18 +58,27 @@ struct AgendaView: View {
                 ForEach(sections) { section in
                     Section {
                         ForEach(section.items, id: \.task.id) { item in
-                            AgendaRow(item: item, showsDate: section.id == "overdue")
+                            AgendaRow(item: item, isOverdue: section.id == "overdue")
                         }
                     } header: {
-                        Text(section.title)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(section.title)
+                            if let subtitle = section.subtitle {
+                                Text(subtitle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
+            .listStyle(.plain)
+            .headerProminence(.increased)
             .overlay {
                 if sections.isEmpty {
                     ContentUnavailableView(
-                        "Nothing scheduled", systemImage: "calendar",
-                        description: Text("Tasks with a SCHEDULED or DEADLINE date show here."))
+                        "Nothing Scheduled", systemImage: "calendar",
+                        description: Text("Tasks with a SCHEDULED or DEADLINE date show up here."))
                 }
             }
             .refreshable { await app.sync() }
@@ -74,13 +97,14 @@ struct AgendaView: View {
 private struct AgendaRow: View {
     @Environment(AppModel.self) private var app
     let item: AgendaItem
-    let showsDate: Bool
+    let isOverdue: Bool
 
-    private var detail: String {
-        var parts = [item.kind == .deadline ? "Deadline" : "Scheduled"]
-        if showsDate { parts.append(item.date.dayStart.formatted(.dateTime.month(.abbreviated).day())) }
-        if let t = item.date.timeText { parts.append(t) }
-        return parts.joined(separator: " · ")
+    /// `Due` for a deadline; on an overdue item also the date, and
+    /// `Scheduled` for a scheduled one.
+    private var note: String? {
+        guard isOverdue else { return item.kind == .deadline ? "Due" : nil }
+        let date = item.date.dayStart.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        return "\(item.kind == .deadline ? "Due" : "Scheduled") \(date)"
     }
 
     /// The keyword after the task's own in the setting, or none after the last.
@@ -94,7 +118,7 @@ private struct AgendaRow: View {
 
     var body: some View {
         NavigationLink(value: item.task.id) {
-            TaskRow(task: item.task, detail: detail)
+            TaskRow(task: item.task, time: item.date.timeText, note: note, isOverdue: isOverdue)
         }
         .swipeActions(edge: .leading) {
             Button(nextKeyword ?? "No keyword") {
