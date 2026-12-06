@@ -195,7 +195,8 @@ VALUE is a task ID, or `file:NAME' for the end of that file as a top-level
 heading.  When no synced file has the parent and the parent's chain leads to
 a file that is not synced, the subtree is removed from the files.  A move
 under the subtree itself, or under a parent that cannot be placed, does
-nothing.  Only text is moved, so the heading's other lines are unchanged."
+nothing; `org-tasksync-org-write' retries it after the other moves.
+Only text is moved, so the heading's other lines are unchanged."
   (let* ((source (current-buffer))
          (beg (line-beginning-position))
          (end (save-excursion (org-end-of-subtree t t) (point)))
@@ -672,13 +673,22 @@ unconditionally."
           (org-tasksync-org--write-view view)
           (writer (org-tasksync-field-writer (org-tasksync-field-get 'parent)))
           (archiver (org-tasksync-field-writer (org-tasksync-field-get 'archived))))
-      (dolist (id (sort moves #'string<))
-        (when-let* ((buffer (org-tasksync-org--buffer-of id)))
-          (with-current-buffer buffer
-            (beginning-of-line)
-            (let ((parent (cdr (assq 'parent (gethash id view)))))
-              (unless (equal parent (org-tasksync-org--read-parent))
-                (funcall writer parent))))))
+      (let ((pending (sort moves #'string<))
+            before)
+        (while (and pending (not (equal pending before)))
+          (setq before pending
+                pending
+                (cl-remove-if-not
+                 (lambda (id)
+                   (let ((parent (cdr (assq 'parent (gethash id view)))))
+                     (when-let* ((buffer (org-tasksync-org--buffer-of id)))
+                       (with-current-buffer buffer
+                         (beginning-of-line)
+                         (funcall writer parent)))
+                     (when-let* ((buffer (org-tasksync-org--buffer-of id)))
+                       (with-current-buffer buffer
+                         (not (equal parent (org-tasksync-org--read-parent)))))))
+                 pending))))
       (pcase-dolist (`(,_ . ,id) (sort archives (lambda (a b) (or (< (car a) (car b))
                                                                   (and (= (car a) (car b))
                                                                        (string< (cdr a) (cdr b)))))))

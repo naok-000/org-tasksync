@@ -1002,6 +1002,52 @@ The edit of `linux' is the later one, so both files show `Write linux'."
       (org-tasksync-test--sync-both)
       (should (= events (length (org-tasksync-test--all-events)))))))
 
+(defun org-tasksync-test--headings ()
+  "Return the heading lines of todo.org of the current device, in order."
+  (cl-remove-if-not (lambda (l) (string-match-p "\\`\\*" l))
+                    (split-string (org-tasksync-test--todo) "\n")))
+
+(defun org-tasksync-test--parent-drawers ()
+  "Return the `parent' items of the CONFLICT drawers of todo.org, by heading."
+  (let (found)
+    (with-temp-buffer
+      (insert (org-tasksync-test--todo))
+      (goto-char (point-min))
+      (while (re-search-forward "^\\*+ \\(.*\\)$" nil t)
+        (let ((title (match-string 1))
+              (end (save-excursion (or (and (re-search-forward "^\\*" nil t) (match-beginning 0))
+                                       (point-max)))))
+          (when (re-search-forward "^- parent (.*$" end t)
+            (push (cons title (match-string 0)) found)))))
+    (nreverse found)))
+
+(ert-deftest org-tasksync-concurrent-moves-into-each-other-show-one-outline-and-a-conflict ()
+  (org-tasksync-test--world ((mac "mac") (linux "linux"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" "* X\n* Y\n* Z\n")
+      (org-tasksync-test--quiet #'org-tasksync-setup))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--quiet #'org-tasksync-setup))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--move-heading "todo.org" "X" "todo.org" "Y"))
+    (org-tasksync-test--later)
+    (org-tasksync-test--as linux
+      (org-tasksync-test--move-heading "todo.org" "Y" "todo.org" "X"))
+    (org-tasksync-test--sync-twice-each mac linux)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (should (equal (sort (org-tasksync-test--headings) #'string<)
+                       '("* Y" "* Z" "** X")))
+        (should (equal (mapcar #'car (org-tasksync-test--parent-drawers)) '("Y")))))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--move-heading "todo.org" "Y" "todo.org" "Z"))
+    (org-tasksync-test--sync-twice-each mac linux)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (should (equal (sort (org-tasksync-test--headings) #'string<)
+                       '("* Z" "** Y" "*** X")))
+        (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
 
