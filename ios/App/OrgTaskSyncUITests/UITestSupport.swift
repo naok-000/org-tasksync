@@ -39,6 +39,12 @@ extension XCTestCase {
         }
     }
 
+    /// Marks a step in the CI log, whose lines carry a timestamp, so a slow
+    /// step shows as a gap between two marks.
+    func step(_ name: String) {
+        print("STEP \(name)")
+    }
+
     func screenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
@@ -51,10 +57,13 @@ extension XCUIApplication {
     /// The screen's list.
     var list: XCUIElement { collectionViews.firstMatch }
 
-    /// A task's row, found by its accessibility identifier `row.<title>`: one
-    /// lookup by id, not a search of the whole tree. A toast naming the task
-    /// is not taken for it, because it has no such id.
-    func task(_ title: String) -> XCUIElement { buttons["row.\(title)"].firstMatch }
+    /// A task's row, found by the title the user reads. A row is one button in
+    /// the list whose label holds the title (and its time or conflict mark),
+    /// so only the list's buttons are searched, not every element, and a toast
+    /// naming the task is not taken for it.
+    func task(_ title: String) -> XCUIElement {
+        list.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+    }
 
     /// Whether a row's label, as VoiceOver reads it, holds the text (its time,
     /// or the conflict mark).
