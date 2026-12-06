@@ -13,63 +13,68 @@
 (require 'org-tasksync-event)
 (require 'org-tasksync-pick)
 (require 'org-tasksync-diff)
-(require 'org-tasksync-local)
 (require 'org-tasksync-org)
 (require 'org-tasksync-store)
 
-(defcustom org-tasksync-store-directory (expand-file-name "~/org-tasksync-store/")
-  "Directory of the git clone that shares events between devices."
-  :type 'directory
-  :group 'org-tasksync)
+(defvar org-tasksync-before-export-hook nil
+  "Normal hook run in `org-tasksync-sync' just before export checks the files.
+It exists so that tests can change a file between import and export.")
 
 (defun org-tasksync--store ()
-  "Return the git store over `org-tasksync-store-directory'."
-  (org-tasksync-git-store-create :directory org-tasksync-store-directory
-                                 :device org-tasksync-device-name))
+  "Return the store named by `org-tasksync-store' for this device."
+  (unless org-tasksync-store
+    (user-error "Set `org-tasksync-store' to (git URL) first"))
+  (org-tasksync-store-open org-tasksync-store org-tasksync-device-name))
 
-(defun org-tasksync--import ()
-  "Make events for the edits in the org files and record the values."
-  (let* ((files (org-tasksync-org-files))
-         (res (org-tasksync-import-events
-               (org-tasksync-org-read files)
-               (org-tasksync-local-recorded)
-               (mapcar (lambda (f) (concat "file:" (file-relative-name f org-directory)))
-                       files))))
-    (org-tasksync-local-add (car res))
-    (org-tasksync-local-set-recorded (cdr res))))
+(defun org-tasksync--unsaved-p (file)
+  "Return non-nil when a buffer visits FILE with unsaved changes."
+  (when-let* ((buffer (find-buffer-visiting file)))
+    (buffer-modified-p buffer)))
 
-(defun org-tasksync--export (&optional files)
-  "Write the picked values into FILES and record what the org files show.
-FILES defaults to the synced files; it names where new tasks may be inserted."
-  (let ((picked (org-tasksync-picked-view (org-tasksync-local-events))))
-    (org-tasksync-org-write (or files (org-tasksync-org-files)) (car picked))
-    (org-tasksync-local-set-recorded
-     (org-tasksync-recorded-after-export
-      (org-tasksync-org-read (org-tasksync-org-files))
-      (car picked) (cdr picked) (org-tasksync-local-recorded)))))
+(defun org-tasksync--events-at (store versions)
+  "Return an alist of (VERSION . EVENTS) of STORE for the versions in VERSIONS."
+  (mapcar (lambda (version) (cons version (org-tasksync-store-at store version)))
+          (delete-dups (mapcar #'cdr versions))))
 
-(defun org-tasksync--exchange ()
-  "Push the local events the store lacks and pull the ones this device lacks."
-  (let* ((store (org-tasksync--store))
-         (remote (org-tasksync-store-list store))
-         (have (make-hash-table :test #'equal)))
-    (dolist (e remote) (puthash (org-tasksync-event-id e) t have))
-    (org-tasksync-local-add remote)
-    (org-tasksync-store-add
-     store (cl-remove-if (lambda (e) (gethash (org-tasksync-event-id e) have))
-                         (org-tasksync-local-events)))))
+(defun org-tasksync--import (store files)
+  "Return (EVENTS SNAPSHOT) for the edits in FILES, read against STORE.
+EVENTS are the new events.  SNAPSHOT is taken after reading, which may add
+IDs to FILES, and is what export compares."
+  (pcase-let* ((`(,view . ,places) (org-tasksync-org-read files))
+               (snapshot (org-tasksync-org-snapshot files))
+               (versions (org-tasksync-org-versions files))
+               (`(,base . ,homes)
+                (org-tasksync-base places versions
+                                   (org-tasksync--events-at store versions))))
+    (list (org-tasksync-import-events view base homes) snapshot)))
 
 ;;;###autoload
 (defun org-tasksync-sync ()
-  "Sync the org files with the store: import, push, pull, import, export.
-If the store fails, report the error and still import and export locally."
+  "Sync the org files with the store: import, push, pull, export.
+If the store fails, report it and write nothing; the edits stay in the org
+files for the next sync.  Files with unsaved changes are left out."
   (interactive)
-  (org-tasksync--import)
-  (condition-case err
-      (org-tasksync--exchange)
-    (error (message "org-tasksync: store failed: %s" (error-message-string err))))
-  (org-tasksync--import)
-  (org-tasksync--export))
+  (let* ((synced (org-tasksync-org-files))
+         (files (cl-remove-if #'org-tasksync--unsaved-p synced)))
+    (when (< (length files) (length synced))
+      (message "org-tasksync: files with unsaved changes are left out"))
+    (cl-block nil
+      (cl-flet ((store-call (fn &rest args)
+                  (condition-case err (apply fn args)
+                    (error (message "org-tasksync: sync stopped: %s"
+                                    (error-message-string err))
+                           (cl-return)))))
+        (let* ((store (store-call #'org-tasksync--store))
+               (imported (store-call #'org-tasksync--import store files))
+               (listed (progn
+                         (when (car imported)
+                           (store-call #'org-tasksync-store-add store (car imported)))
+                         (store-call #'org-tasksync-store-list store))))
+          (run-hooks 'org-tasksync-before-export-hook)
+          (if (equal (cadr imported) (org-tasksync-org-snapshot files))
+              (org-tasksync-org-write
+               files (car (org-tasksync-picked-view (car listed))) (cdr listed))
+            (message "org-tasksync: a file changed during the sync; nothing written")))))))
 
 (defun org-tasksync--top-files (view)
   "Return the files under `org-directory' that hold non-archived top-level tasks of VIEW."
@@ -93,11 +98,11 @@ If the store fails, report the error and still import and export locally."
                (string-join unlisted ", ")))))
 
 (defun org-tasksync--move-to-backup (files)
-  "Move FILES into a new backup folder in `org-tasksync-state-directory'.
+  "Move FILES into a new backup folder in `org-tasksync-cache-directory'.
 Buffers visiting them are saved first and then killed.  Return the folder."
   (let ((backup (expand-file-name
                  (format-time-string "backup-%Y%m%dT%H%M%S/")
-                 org-tasksync-state-directory)))
+                 org-tasksync-cache-directory)))
     (make-directory backup t)
     (dolist (file files)
       (when-let* ((buffer (find-buffer-visiting file)))
@@ -114,23 +119,22 @@ Buffers visiting them are saved first and then killed.  Return the folder."
   "Add this device.
 With an empty store, adopt the org files and sync.  Otherwise move the org
 files to a backup folder, pull every event, and write fresh org files.
-Refuse if the store already has a file for this device name."
+Refuse if the store already has an event from this device name."
   (interactive)
-  (let ((events (org-tasksync-store-list (org-tasksync--store))))
-    (when (file-exists-p (expand-file-name (concat org-tasksync-device-name ".jsonl")
-                                           org-tasksync-store-directory))
+  (let* ((store (org-tasksync--store))
+         (listed (org-tasksync-store-list store))
+         (events (car listed)))
+    (when (cl-find org-tasksync-device-name events
+                   :key #'org-tasksync-event-device :test #'equal)
       (user-error "The store already has events from a device named `%s'"
                   org-tasksync-device-name))
     (if (null events)
         (org-tasksync-sync)
-      (let ((backup (org-tasksync--move-to-backup (org-tasksync-org-files))))
-        (when (file-exists-p (org-tasksync--state-file "events.jsonl"))
-          (delete-file (org-tasksync--state-file "events.jsonl")))
-        (org-tasksync-local-set-recorded (make-hash-table :test #'equal))
-        (org-tasksync-local-add events)
-        (let ((view (car (org-tasksync-picked-view (org-tasksync-local-events)))))
-          (org-tasksync--export (org-tasksync--top-files view))
-          (org-tasksync--report-unlisted (org-tasksync--top-files view)))
+      (let* ((backup (org-tasksync--move-to-backup (org-tasksync-org-files)))
+             (view (car (org-tasksync-picked-view events)))
+             (files (org-tasksync--top-files view)))
+        (org-tasksync-org-write files view (cdr listed))
+        (org-tasksync--report-unlisted files)
         (message "org-tasksync: old org files moved to %s" backup)))))
 
 (provide 'org-tasksync)

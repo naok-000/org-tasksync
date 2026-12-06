@@ -14,8 +14,9 @@
 
 (define-error 'org-tasksync-bad-event "Bad org-tasksync event")
 
-(defcustom org-tasksync-device-name "emacs"
-  "Name of this device, recorded in the events it makes."
+(defcustom org-tasksync-device-name (system-name)
+  "Name of this device, recorded in the events it makes.
+It must differ between devices that share a store."
   :type 'string
   :group 'org-tasksync)
 

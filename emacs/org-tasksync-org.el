@@ -102,7 +102,7 @@ The keys are :stars, :todo, :priority, :title and :tags."
   (save-excursion
     (if (org-up-heading-safe)
         (org-entry-get nil "ID")
-      (concat "file:" (file-relative-name buffer-file-name org-directory)))))
+      (org-tasksync-org--key buffer-file-name))))
 
 ;;; Planning line
 
@@ -212,9 +212,14 @@ next heading."
 
 (defun org-tasksync-org--buffer (file)
   "Return the org buffer visiting FILE, opening it if needed.
+A buffer without unsaved changes is first reverted if FILE changed on disk.
 A missing directory of FILE is created: a buffer in one is read-only."
-  (let ((buffer (progn (make-directory (file-name-directory file) t)
-                       (find-file-noselect file))))
+  (when-let* ((old (find-buffer-visiting file)))
+    (with-current-buffer old
+      (when (and (not (buffer-modified-p)) (not (verify-visited-file-modtime)))
+        (revert-buffer t t t))))
+  (make-directory (file-name-directory file) t)
+  (let ((buffer (find-file-noselect file)))
     (with-current-buffer buffer
       (unless (derived-mode-p 'org-mode) (org-mode)))
     buffer))
@@ -241,6 +246,75 @@ A missing directory of FILE is created: a buffer in one is read-only."
   (let ((id (org-entry-get nil "ID")))
     (and id (not (string-empty-p id)) id)))
 
+;;; The version line
+
+(defconst org-tasksync-org--version-re "^#\\+TASKSYNC:[ \t]*\\(.*?\\)[ \t]*$"
+  "Regexp matching the version line; group 1 is the version.")
+
+(defun org-tasksync-org--key (file)
+  "Return the `file:NAME' key of FILE: its path relative to `org-directory'."
+  (concat "file:" (file-relative-name file org-directory)))
+
+(defun org-tasksync-org--version-line ()
+  "Return (BEG END VERSION) of the version line of the current buffer, or nil.
+Only the text before the first heading is searched, so the line is never
+part of a task."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (let ((limit (if (re-search-forward org-tasksync-org--heading-re nil t)
+                       (match-beginning 0)
+                     (point-max)))
+            (case-fold-search t))
+        (goto-char (point-min))
+        (when (re-search-forward org-tasksync-org--version-re limit t)
+          (list (match-beginning 0) (match-end 0) (match-string-no-properties 1)))))))
+
+(defun org-tasksync-org--set-version (version)
+  "Make the version line of the current buffer say VERSION, adding it at the top."
+  (let ((line (org-tasksync-org--version-line)))
+    (cond ((equal (nth 2 line) version))
+          (line (save-excursion
+                  (save-restriction
+                    (widen)
+                    (delete-region (nth 0 line) (nth 1 line))
+                    (goto-char (nth 0 line))
+                    (insert "#+TASKSYNC: " version))))
+          (t (save-excursion
+               (save-restriction
+                 (widen)
+                 (goto-char (point-min))
+                 (insert "#+TASKSYNC: " version "\n")))))))
+
+(defun org-tasksync-org-versions (files)
+  "Return the alist of (FILE-KEY . VERSION) of FILES, a list of file names.
+FILE-KEY is `file:NAME' and VERSION comes from the file's `#+TASKSYNC:' line.
+A file without the line, or that does not exist, is absent."
+  (let (versions)
+    (dolist (file files)
+      (when (file-exists-p file)
+        (with-current-buffer (org-tasksync-org--buffer file)
+          (let ((version (nth 2 (org-tasksync-org--version-line))))
+            (when (and version (not (string-empty-p version)))
+              (push (cons (org-tasksync-org--key file) version) versions))))))
+    (nreverse versions)))
+
+(defun org-tasksync-org-snapshot (files)
+  "Return a value that changes when anything in FILES changes.
+That is a change on disk, a change in a buffer visiting a file, or a visiting
+buffer gaining unsaved changes."
+  (mapcar (lambda (file)
+            (let ((buffer (find-buffer-visiting file)))
+              (list file
+                    (and (file-exists-p file)
+                         (with-temp-buffer
+                           (insert-file-contents-literally file)
+                           (buffer-hash)))
+                    (and buffer (with-current-buffer buffer
+                                  (cons (buffer-modified-p) (buffer-hash)))))))
+          files))
+
 ;;; Read
 
 (defun org-tasksync-org--read-heading ()
@@ -250,23 +324,26 @@ A missing directory of FILE is created: a buffer in one is read-only."
            when reader collect (cons (org-tasksync-field-symbol field) (funcall reader))))
 
 (defun org-tasksync-org-read (files)
-  "Return the org view of FILES, a list of file names.
-The view maps each task ID to an alist of (FIELD . VALUE).  A heading without
-`:ID:' gets a new one first, and the buffer is saved if it had no unsaved
-changes before."
-  (let ((view (make-hash-table :test #'equal)))
+  "Return (VIEW . PLACES) for FILES, a list of file names.
+VIEW maps each task ID to an alist of (FIELD . VALUE).  PLACES maps each task
+ID to the `file:NAME' of the file it sits in.  A heading without `:ID:' gets
+a new one first, and the buffer is saved if it had no unsaved changes before."
+  (let ((view (make-hash-table :test #'equal))
+        (places (make-hash-table :test #'equal)))
     (dolist (file files)
       (when (file-exists-p file)
         (with-current-buffer (org-tasksync-org--buffer file)
-          (let ((was-modified (buffer-modified-p)))
+          (let ((was-modified (buffer-modified-p))
+                (key (org-tasksync-org--key file)))
             (org-tasksync-org--map-headings
              (lambda ()
                (unless (org-tasksync-org--id)
                  (org-entry-put nil "ID" (org-tasksync--uuid)))
-               (puthash (org-tasksync-org--id) (org-tasksync-org--read-heading) view)))
+               (puthash (org-tasksync-org--id) (org-tasksync-org--read-heading) view)
+               (puthash (org-tasksync-org--id) key places)))
             (when (and (not was-modified) (buffer-modified-p))
               (org-tasksync-org--save (current-buffer)))))))
-    view))
+    (cons view places)))
 
 ;;; Write
 
@@ -315,34 +392,31 @@ PARENT is the parent's task ID, or nil for a top-level heading."
             (goto-char start)
             (org-tasksync-org--apply fields)))))))
 
-(defun org-tasksync-org-write (files view)
-  "Write VIEW into FILES, a list of file names.
+(defun org-tasksync-org-write (files view version)
+  "Write VIEW into FILES, a list of file names, and mark them as VERSION.
 Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
 parent means the path NAME under `org-directory', which must be in FILES (it
-is created if missing); tasks of any other file are not inserted.
-Tasks whose `archived' is t are not inserted.  Nothing is written to a
-file whose buffer has unsaved changes.  Return the list of such files, which
-is also reported with `message'."
+is created if missing); tasks of any other file are not inserted.  Tasks
+whose `archived' is t are not inserted.  The `#+TASKSYNC:' line of each file
+is set to VERSION, unless that is nil.  The caller has checked that no file
+has unsaved changes; this writes unconditionally."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
+        (ticks (make-hash-table :test #'eq))
         (tops (make-hash-table :test #'equal))
-        (owner (make-hash-table :test #'equal))
-        (skipped nil)
-        (written nil))
+        (owner (make-hash-table :test #'equal)))
     (cl-mapc (lambda (file buffer)
-               (puthash (concat "file:" (file-relative-name file org-directory))
-                        buffer tops))
+               (puthash (org-tasksync-org--key file) buffer tops)
+               (puthash buffer (buffer-chars-modified-tick buffer) ticks))
              files buffers)
     (dolist (buffer buffers)
-      (when (buffer-modified-p buffer) (push buffer skipped))
       (with-current-buffer buffer
         (org-tasksync-org--map-headings
          (lambda ()
            (when-let* ((id (org-tasksync-org--id)))
              (puthash id buffer owner)
-             (when-let* ((fields (and (not (memq buffer skipped)) (gethash id view))))
-               (org-tasksync-org--apply fields)
-               (cl-pushnew buffer written)))))))
+             (when-let* ((fields (gethash id view)))
+               (org-tasksync-org--apply fields)))))))
     (let ((pending (sort (cl-remove-if
                           (lambda (id)
                             (or (gethash id owner)
@@ -358,17 +432,15 @@ is also reported with `message'."
                  (top (and parent (string-prefix-p "file:" parent)))
                  (buffer (cond (top (gethash parent tops))
                                (parent (gethash parent owner)))))
-            (when (and buffer (not (memq buffer skipped)))
+            (when buffer
               (org-tasksync-org--insert buffer (unless top parent) id fields)
               (puthash id buffer owner)
-              (cl-pushnew buffer written)
               (setq pending (remove id pending) progress t))))))
-    (dolist (buffer written) (org-tasksync-org--save buffer))
-    (let ((files (mapcar #'buffer-file-name skipped)))
-      (when files
-        (message "org-tasksync: not writing files with unsaved changes: %s"
-                 (string-join files ", ")))
-      files)))
+    (dolist (buffer buffers)
+      (with-current-buffer buffer
+        (when version (org-tasksync-org--set-version version))
+        (unless (eql (buffer-chars-modified-tick) (gethash buffer ticks))
+          (org-tasksync-org--save buffer))))))
 
 (provide 'org-tasksync-org)
 ;;; org-tasksync-org.el ends here

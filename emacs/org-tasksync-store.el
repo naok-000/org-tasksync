@@ -4,7 +4,8 @@
 
 ;; DESIGN section 5: a store holds events and shares them between devices.
 ;; `org-tasksync-git-store' keeps one `<device>.jsonl' file per device in a
-;; git clone (DESIGN section 5.1).
+;; git clone that the package manages in `org-tasksync-cache-directory'
+;; (DESIGN section 5.1).
 
 ;;; Code:
 
@@ -12,28 +13,51 @@
 (require 'subr-x)
 (require 'org-tasksync-event)
 
+(defcustom org-tasksync-store nil
+  "Where the events are kept: (METHOD ADDRESS).
+For now the only method is `git', whose address is the URL of a git
+repository, as in (git \"git@example.com:me/tasks.git\")."
+  :type '(choice (const :tag "None" nil)
+                 (list :tag "Git" (const git) (string :tag "URL")))
+  :group 'org-tasksync)
+
+(defcustom org-tasksync-cache-directory
+  (expand-file-name "org-tasksync/"
+                    (or (getenv "XDG_CACHE_HOME") (expand-file-name "~/.cache")))
+  "Directory for what the package can recreate: clones of the store, and backups.
+Deleting a clone is harmless; the next sync clones again."
+  :type 'directory
+  :group 'org-tasksync)
+
 (define-error 'org-tasksync-store-rewritten
   "An org-tasksync store file lost content")
 
 (defconst org-tasksync-store--push-attempts 5
   "How many times `org-tasksync-store-add' pushes before it gives up.")
 
+(cl-defgeneric org-tasksync-store-open (spec device)
+  "Return the store that the store spec SPEC names, for the device DEVICE.")
+
 (cl-defgeneric org-tasksync-store-list (store)
-  "Return every event in STORE, each ID once.")
+  "Return (EVENTS . VERSION): every event in STORE, each ID once, and its version.")
 
 (cl-defgeneric org-tasksync-store-add (store events)
-  "Keep EVENTS in STORE.  Events STORE already has, by ID, change nothing.")
+  "Keep EVENTS in STORE and return the new version.
+Events STORE already has, by ID, change nothing.  Signal an error, having
+kept none of EVENTS, if that fails.")
+
+(cl-defgeneric org-tasksync-store-at (store version)
+  "Return the events STORE had at VERSION; nil if it does not know VERSION.")
 
 (cl-defstruct (org-tasksync-git-store (:constructor org-tasksync-git-store-create))
-  "A git clone at DIRECTORY, written by the device named DEVICE."
-  directory device)
+  "A git clone at DIRECTORY of the repository at URL, written by DEVICE."
+  directory url device)
 
-(defun org-tasksync-store--git (store &rest args)
-  "Run git with ARGS in the clone of STORE.  Return (STATUS STDOUT STDERR)."
-  (let ((default-directory (file-name-as-directory
-                            (org-tasksync-git-store-directory store)))
+(defun org-tasksync-store--run (dir &rest args)
+  "Run git with ARGS in DIR.  Return (STATUS STDOUT STDERR)."
+  (let ((default-directory (file-name-as-directory dir))
         (errfile (make-temp-file "org-tasksync-git"))
-        (coding-system-for-read 'utf-8-unix))
+        (coding-system-for-read (or coding-system-for-read 'utf-8-unix)))
     (unwind-protect
         (with-temp-buffer
           (let ((status (apply #'process-file "git" nil (list t errfile) nil args)))
@@ -42,6 +66,24 @@
                     (insert-file-contents errfile)
                     (string-trim (buffer-string))))))
       (delete-file errfile))))
+
+(cl-defmethod org-tasksync-store-open ((spec (head git)) device)
+  (let* ((url (cadr spec))
+         (dir (expand-file-name
+               (format "%s-%s" (replace-regexp-in-string "[^[:alnum:]._-]" "_" device)
+                       (substring (sha1 url) 0 8))
+               org-tasksync-cache-directory)))
+    (unless (file-directory-p (expand-file-name ".git" dir))
+      (make-directory org-tasksync-cache-directory t)
+      (pcase-let ((`(,status ,_ ,err)
+                   (org-tasksync-store--run org-tasksync-cache-directory
+                                            "clone" "--quiet" url dir)))
+        (unless (eq status 0) (error "git clone failed: %s" err))))
+    (org-tasksync-git-store-create :directory dir :url url :device device)))
+
+(defun org-tasksync-store--git (store &rest args)
+  "Run git with ARGS in the clone of STORE.  Return (STATUS STDOUT STDERR)."
+  (apply #'org-tasksync-store--run (org-tasksync-git-store-directory store) args))
 
 (defun org-tasksync-store--git-ok (store &rest args)
   "Run git with ARGS in STORE and return stdout; signal an error on failure."
@@ -102,17 +144,25 @@ upstream dropped content from any .jsonl file."
               (error "git rebase failed: %s" err)))
         (org-tasksync-store--git-ok store "reset" "--hard" new)))))
 
-(defun org-tasksync-store--read-events (store)
-  "Return the events in every .jsonl file of STORE, each ID once.
-Lines that do not parse are skipped and counted in a message."
+(defun org-tasksync-store--version (store)
+  "Return the version of STORE: the commit `origin/<branch>' points at, or nil."
+  (org-tasksync-store--rev
+   store (concat "refs/remotes/origin/" (org-tasksync-store--branch store))))
+
+(defun org-tasksync-store--events-at (store version)
+  "Return the events in every .jsonl file of STORE at the commit VERSION.
+Each ID is once.  Lines that do not parse are skipped and counted in a message."
   (let ((seen (make-hash-table :test #'equal))
         (skipped 0)
         events)
-    (dolist (file (directory-files (org-tasksync-git-store-directory store)
-                                   t "\\.jsonl\\'"))
-      (with-temp-buffer
-        (insert-file-contents file)
-        (dolist (line (split-string (buffer-string) "\n" t))
+    (dolist (file (split-string
+                   (org-tasksync-store--git-ok store "ls-tree" "--name-only" version)
+                   "\n" t))
+      (when (string-suffix-p ".jsonl" file)
+        (dolist (line (split-string
+                       (decode-coding-string
+                        (or (org-tasksync-store--blob store version file) "") 'utf-8)
+                       "\n" t))
           (condition-case nil
               (let ((event (org-tasksync-event-read line)))
                 (unless (gethash (org-tasksync-event-id event) seen)
@@ -125,7 +175,14 @@ Lines that do not parse are skipped and counted in a message."
 
 (cl-defmethod org-tasksync-store-list ((store org-tasksync-git-store))
   (org-tasksync-store--pull store)
-  (org-tasksync-store--read-events store))
+  (let ((version (org-tasksync-store--version store)))
+    (cons (and version (org-tasksync-store--events-at store version)) version)))
+
+(cl-defmethod org-tasksync-store-at ((store org-tasksync-git-store) version)
+  (and (stringp version)
+       (string-match-p "\\`[0-9a-f]\\{7,64\\}\\'" version)
+       (org-tasksync-store--rev store version)
+       (org-tasksync-store--events-at store version)))
 
 (defun org-tasksync-store--push (store branch)
   "Push BRANCH of STORE.  Return t, or nil if another device pushed first."
@@ -135,15 +192,14 @@ Lines that do not parse are skipped and counted in a message."
           ((string-match-p "\\[rejected\\]\\|\\[remote rejected\\]" err) nil)
           (t (error "git push failed: %s" err)))))
 
-(defun org-tasksync-store--ahead-p (store branch)
-  "Return non-nil if BRANCH of STORE has commits origin lacks."
+(defun org-tasksync-store--drop (store branch)
+  "Drop what the clone of STORE holds beyond `origin/BRANCH'."
   (let ((remote-ref (concat "refs/remotes/origin/" branch)))
-    (and (org-tasksync-store--rev store "HEAD")
-         (or (null (org-tasksync-store--rev store remote-ref))
-             (> (string-to-number
-                 (org-tasksync-store--git-ok
-                  store "rev-list" "--count" (concat remote-ref "..HEAD")))
-                0)))))
+    (if (org-tasksync-store--rev store remote-ref)
+        (org-tasksync-store--git store "reset" "--quiet" "--hard" remote-ref)
+      (org-tasksync-store--git store "update-ref" "-d" "HEAD")
+      (org-tasksync-store--git store "read-tree" "--empty"))
+    (org-tasksync-store--git store "clean" "--quiet" "-fd")))
 
 (cl-defmethod org-tasksync-store-add ((store org-tasksync-git-store) events)
   (let* ((have (make-hash-table :test #'equal))
@@ -151,7 +207,7 @@ Lines that do not parse are skipped and counted in a message."
          (file (expand-file-name (concat (org-tasksync-git-store-device store) ".jsonl")
                                  (org-tasksync-git-store-directory store)))
          new)
-    (dolist (e (org-tasksync-store-list store))
+    (dolist (e (car (org-tasksync-store-list store)))
       (puthash (org-tasksync-event-id e) t have))
     (dolist (e events)
       (unless (gethash (org-tasksync-event-id e) have)
@@ -159,28 +215,30 @@ Lines that do not parse are skipped and counted in a message."
         (push e new)))
     (when new
       (setq new (nreverse new))
-      (with-temp-buffer
-        (when (file-exists-p file)
-          (insert-file-contents file)
-          (goto-char (point-max))
-          (unless (or (bobp) (eq (char-before) ?\n)) (insert "\n")))
-        (goto-char (point-max))
-        (dolist (e new) (insert (org-tasksync-event-write e) "\n"))
-        (let ((coding-system-for-write 'utf-8-unix))
-          (write-region nil nil file)))
-      (org-tasksync-store--git-ok store "add" (file-name-nondirectory file))
-      (org-tasksync-store--git-ok
-       store "commit" "--quiet" "-m"
-       (format "Add %d event(s) from %s" (length new)
-               (org-tasksync-git-store-device store))))
-    ;; Commits left by an earlier failed push are pushed too.
-    (when (org-tasksync-store--ahead-p store branch)
-      (let ((attempts 0))
-        (while (not (org-tasksync-store--push store branch))
-          (when (>= (cl-incf attempts) org-tasksync-store--push-attempts)
-            (error "Push rejected %d times" attempts))
-          (org-tasksync-store--pull store))))
-    nil))
+      (condition-case err
+          (progn
+            (with-temp-buffer
+              (when (file-exists-p file)
+                (insert-file-contents file)
+                (goto-char (point-max))
+                (unless (or (bobp) (eq (char-before) ?\n)) (insert "\n")))
+              (goto-char (point-max))
+              (dolist (e new) (insert (org-tasksync-event-write e) "\n"))
+              (let ((coding-system-for-write 'utf-8-unix))
+                (write-region nil nil file)))
+            (org-tasksync-store--git-ok store "add" (file-name-nondirectory file))
+            (org-tasksync-store--git-ok
+             store "commit" "--quiet" "-m"
+             (format "Add %d event(s) from %s" (length new)
+                     (org-tasksync-git-store-device store)))
+            (let ((attempts 0))
+              (while (not (org-tasksync-store--push store branch))
+                (when (>= (cl-incf attempts) org-tasksync-store--push-attempts)
+                  (error "Push rejected %d times" attempts))
+                (org-tasksync-store--pull store))))
+        (error (org-tasksync-store--drop store branch)
+               (signal (car err) (cdr err)))))
+    (org-tasksync-store--version store)))
 
 (provide 'org-tasksync-store)
 ;;; org-tasksync-store.el ends here

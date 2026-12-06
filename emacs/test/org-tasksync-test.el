@@ -29,31 +29,27 @@
       (kill-buffer b))))
 
 (defmacro org-tasksync-test--world (devices &rest body)
-  "Run BODY with a bare repository and one clone per device in DEVICES.
+  "Run BODY with a bare repository as the remote and the DEVICES.
 Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
-:name, :org, :state, :store and :root."
+:name and :org.  All devices share one `user-emacs-directory' and one
+`org-tasksync-cache-directory', as two Emacs of one user would."
   (declare (indent 1))
   `(let* ((root (make-temp-file "org-tasksync-sync" t))
           (process-environment (append org-tasksync-test--git-env process-environment))
           (remote (expand-file-name "remote.git" root))
+          (user-emacs-directory (expand-file-name "emacs.d/" root))
+          (org-tasksync-cache-directory (expand-file-name "cache/" root))
+          (org-tasksync-store (list 'git remote))
           (org-tags-column 0)
           ,@(mapcar
              (lambda (d)
                `(,(car d) (list :name ,(cadr d)
-                                :root (expand-file-name ,(symbol-name (car d)) root)
-                                :org (expand-file-name ,(concat (symbol-name (car d)) "/org/") root)
-                                :state (expand-file-name ,(concat (symbol-name (car d)) "/state/") root)
-                                :store (expand-file-name ,(concat (symbol-name (car d)) "/store") root))))
+                                :org (expand-file-name ,(concat (symbol-name (car d)) "/org/") root))))
              devices))
      (unwind-protect
          (progn
            (org-tasksync-test--git root "init" "--quiet" "--bare" "-b" "main" remote)
-           ,@(mapcar
-              (lambda (d)
-                `(progn (make-directory (plist-get ,(car d) :org) t)
-                        (org-tasksync-test--git root "clone" "--quiet" remote
-                                                (plist-get ,(car d) :store))))
-              devices)
+           ,@(mapcar (lambda (d) `(make-directory (plist-get ,(car d) :org) t)) devices)
            ,@body)
        (org-tasksync-test--kill-org-buffers)
        (delete-directory root t))))
@@ -63,9 +59,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
   (declare (indent 1))
   `(let ((org-tasksync-device-name (plist-get ,device :name))
          (org-directory (plist-get ,device :org))
-         (org-agenda-files (list (plist-get ,device :org)))
-         (org-tasksync-state-directory (plist-get ,device :state))
-         (org-tasksync-store-directory (plist-get ,device :store)))
+         (org-agenda-files (list (plist-get ,device :org))))
      (org-tasksync-test--kill-org-buffers)
      (unwind-protect (progn ,@body)
        (org-tasksync-test--kill-org-buffers))))
@@ -117,14 +111,40 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
                           (split-string text "\n"))
         #'string<))
 
+(defun org-tasksync-test--all-events ()
+  "Return every event of the store."
+  (car (org-tasksync-store-list (org-tasksync--store))))
+
 (defun org-tasksync-test--events (field)
-  "Return the local events of FIELD."
+  "Return the events of FIELD in the store."
   (cl-remove-if-not (lambda (e) (eq (org-tasksync-event-field e) field))
-                    (org-tasksync-local-events)))
+                    (org-tasksync-test--all-events)))
 
 (defun org-tasksync-test--later ()
   "Wait so the next event has a later `at'."
   (sleep-for 0.01))
+
+(defun org-tasksync-test--stopped-p (messages)
+  "Return non-nil when MESSAGES say the sync stopped."
+  (cl-some (lambda (m) (string-match-p "sync stopped" m)) messages))
+
+(defun org-tasksync-test--remote-head (root)
+  "Return the commit the remote's main branch points at, given ROOT."
+  (string-trim (org-tasksync-test--git (expand-file-name "remote.git" root)
+                                       "rev-parse" "main")))
+
+(defun org-tasksync-test--strip-version (text)
+  "Return TEXT without its `#+TASKSYNC:' line."
+  (replace-regexp-in-string "^#\\+TASKSYNC:.*\n" "" text))
+
+(defun org-tasksync-test--conflicts (field)
+  "Return the candidate lists of FIELD that are in conflict."
+  (let (found)
+    (maphash (lambda (key cands)
+               (when (and (eq (cdr key) field) (org-tasksync-conflict-p cands))
+                 (push cands found)))
+             (org-tasksync-candidates (org-tasksync-test--all-events)))
+    found))
 
 (defmacro org-tasksync-test--with-two (&rest body)
   "Run BODY with devices `mac' and `linux', where mac has set up with tasks."
@@ -152,12 +172,14 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
         (should (equal (org-tasksync-test--sorted-headings
                         (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
                        (org-tasksync-test--sorted-headings mac-text)))
-        (let ((backups (directory-files org-tasksync-state-directory t "\\`backup-")))
+        (let ((backups (directory-files org-tasksync-cache-directory t "\\`backup-")))
           (should (= (length backups) 1))
           (should (equal (org-tasksync-test--slurp (expand-file-name "mine.org" (car backups)))
                          "* Unrelated\n")))
-        (should-not (cl-find "Unrelated" (org-tasksync-local-events)
-                             :key #'org-tasksync-event-value :test #'equal))))))
+        (should-not (cl-find "Unrelated" (org-tasksync-test--all-events)
+                             :key #'org-tasksync-event-value :test #'equal))
+        (should (equal (org-tasksync-org-versions (list (org-tasksync-test--file "todo.org")))
+                       `(("file:todo.org" . ,(org-tasksync-test--remote-head root)))))))))
 
 (ert-deftest org-tasksync-setup-refuses-a-name-the-store-has ()
   (org-tasksync-test--world ((mac "mac") (again "mac"))
@@ -185,18 +207,46 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
       (should (string-match-p "Sub two"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
+(ert-deftest org-tasksync-two-devices-sharing-emacs-and-cache-directories-do-not-revert-each-other ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t)
+      (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+        (goto-char (point-min))
+        (re-search-forward "^\\* Inbox")
+        (org-end-of-subtree t t)
+        (insert "** Mac new\n")
+        (let ((inhibit-message t)) (save-buffer)))
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--sync)
+      (let ((text (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+        (should (string-match-p "TODO Write mac\n" text))
+        (should (string-match-p "\\*\\* Mac new\n" text)))
+      (org-tasksync-test--edit "todo.org" "** Sub" "** Sub linux" t)
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--sync)
+      (let ((text (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+        (should (string-match-p "TODO Write mac\n" text))
+        (should (string-match-p "\\*\\* Mac new\n" text))
+        (should (string-match-p "\\*\\*\\* Sub linux\n" text))))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--sync)
+      (let ((text (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+        (should (string-match-p "TODO Write mac\n" text))
+        (should (string-match-p "\\*\\*\\* Sub linux\n" text))
+        (should (string-match-p "\\*\\* Mac new\n" text))))
+    (should-not (org-tasksync-test--conflicts 'title))
+    (should (= 1 (length (cl-remove-if-not
+                          (lambda (e) (equal (org-tasksync-event-value e) "Mac new"))
+                          (org-tasksync-test--events 'title)))))))
+
 (ert-deftest org-tasksync-sync-keeps-both-sides-of-a-conflict ()
   (org-tasksync-test--with-two
     (cl-flet ((sync-both ()
                 (org-tasksync-test--as mac (org-tasksync-test--sync))
-                (org-tasksync-test--as linux (org-tasksync-test--sync)))
-              (conflict ()
-                (let (found)
-                  (maphash (lambda (key cands)
-                             (when (and (eq (cdr key) 'title) (org-tasksync-conflict-p cands))
-                               (setq found cands)))
-                           (org-tasksync-candidates (org-tasksync-local-events)))
-                  found)))
+                (org-tasksync-test--as linux (org-tasksync-test--sync))))
       (org-tasksync-test--as mac
         (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t))
       (org-tasksync-test--later)
@@ -208,7 +258,9 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
         (org-tasksync-test--as device
           (should (string-match-p "TODO Write linux\n"
                                   (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-          (should (equal (sort (mapcar #'org-tasksync-event-value (conflict)) #'string<)
+          (should (equal (sort (mapcar #'org-tasksync-event-value
+                                       (car (org-tasksync-test--conflicts 'title)))
+                               #'string<)
                          '("Write linux" "Write mac"))))))))
 
 (ert-deftest org-tasksync-sync-puts-a-new-heading-under-its-parent ()
@@ -232,48 +284,53 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
 (ert-deftest org-tasksync-sync-archives-a-deleted-heading ()
   (org-tasksync-test--with-two
     (let (task)
-      (org-tasksync-test--as mac
-        (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
-          (goto-char (point-min))
-          (re-search-forward "^\\*\\*\\* Sub")
-          (beginning-of-line)
-          (setq task (org-entry-get nil "ID"))
-          (delete-region (point) (progn (org-end-of-subtree t t) (point)))
-          (let ((inhibit-message t)) (save-buffer)))
-        (org-tasksync-test--sync)
-        (org-tasksync-test--sync)
-        (should-not (string-match-p "Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-        (should (cl-find-if (lambda (e) (and (equal (org-tasksync-event-task e) task)
-                                             (eq (org-tasksync-event-value e) t)))
-                            (org-tasksync-test--events 'archived))))
-      (org-tasksync-test--as linux
-        (org-tasksync-test--sync)
-        (should (string-match-p "\\*\\*\\* Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-        (should (cl-find-if (lambda (e) (and (equal (org-tasksync-event-task e) task)
-                                             (eq (org-tasksync-event-value e) t)))
-                            (org-tasksync-test--events 'archived)))))))
+      (cl-flet ((archived ()
+                  (cl-find-if (lambda (e) (and (equal (org-tasksync-event-task e) task)
+                                               (eq (org-tasksync-event-value e) t)))
+                              (org-tasksync-test--events 'archived))))
+        (org-tasksync-test--as mac
+          (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+            (goto-char (point-min))
+            (re-search-forward "^\\*\\*\\* Sub")
+            (beginning-of-line)
+            (setq task (org-entry-get nil "ID"))
+            (delete-region (point) (progn (org-end-of-subtree t t) (point)))
+            (let ((inhibit-message t)) (save-buffer)))
+          (org-tasksync-test--sync)
+          (org-tasksync-test--sync)
+          (should-not (string-match-p "Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+          (should (archived)))
+        (org-tasksync-test--as linux
+          (org-tasksync-test--sync)
+          (should (string-match-p "\\*\\*\\* Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+          (should (archived))
+          (let ((before (length (org-tasksync-test--all-events))))
+            (org-tasksync-test--sync)
+            (should (= before (length (org-tasksync-test--all-events))))))))))
 
-(ert-deftest org-tasksync-sync-works-offline-and-delivers-later ()
+(ert-deftest org-tasksync-sync-offline-reports-writes-nothing-and-delivers-later ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
-      (let ((url (string-trim (org-tasksync-test--git org-tasksync-store-directory
-                                                       "remote" "get-url" "origin"))))
-        (org-tasksync-test--git org-tasksync-store-directory
-                                "remote" "set-url" "origin" "/nonexistent/remote.git")
-        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write offline" t)
-        (should (cl-some (lambda (m) (string-match-p "store failed" m))
-                         (org-tasksync-test--sync)))
-        (should (cl-find "Write offline" (org-tasksync-test--events 'title)
-                         :key #'org-tasksync-event-value :test #'equal))
-        (org-tasksync-test--git org-tasksync-store-directory "remote" "set-url" "origin" url)
-        (should-not (cl-some (lambda (m) (string-match-p "store failed" m))
-                             (org-tasksync-test--sync)))))
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write offline" t)
+      (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
+            (head (org-tasksync-test--remote-head root))
+            (away (expand-file-name "away.git" root)))
+        (rename-file remote away)
+        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
+        (rename-file away remote)
+        (should (equal head (org-tasksync-test--remote-head root)))
+        (should-not (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (should (= 1 (cl-count "Write offline" (org-tasksync-test--events 'title)
+                               :key #'org-tasksync-event-value :test #'equal)))
+        (should (string-match-p "TODO Write offline\n"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))
     (org-tasksync-test--as linux
       (org-tasksync-test--sync)
       (should (string-match-p "Write offline"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
-(ert-deftest org-tasksync-sync-does-not-overwrite-or-record-unsaved-files ()
+(ert-deftest org-tasksync-sync-leaves-out-files-with-unsaved-changes ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write report" t)
@@ -287,9 +344,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
           (should (string-match-p "DONE Write\n" (buffer-string)))
           (should-not (string-match-p "report" (buffer-string)))
           (let ((inhibit-message t)) (save-buffer)))
-        (let ((before (length (org-tasksync-local-events))))
-          (org-tasksync-test--sync)
-          (should (= before (length (org-tasksync-local-events)))))
+        (org-tasksync-test--sync)
         (should (string-match-p "DONE Write report\n"
                                 (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
         (should (= 1 (cl-count "DONE" (org-tasksync-test--events 'todo)
@@ -298,6 +353,134 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
       (org-tasksync-test--sync)
       (should (string-match-p "DONE Write report\n"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
+
+(ert-deftest org-tasksync-sync-sets-the-version-line-of-every-file ()
+  (org-tasksync-test--world ((mac "mac"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "a.org" "* Alpha\n")
+      (org-tasksync-test--write "b.org" "* Beta\n")
+      (org-tasksync-test--sync)
+      (org-tasksync-test--edit "a.org" "Alpha" "Alpha two" t)
+      (org-tasksync-test--sync)
+      (dolist (name '("a.org" "b.org"))
+        (should (string-prefix-p
+                 (format "#+TASKSYNC: %s\n" (org-tasksync-test--remote-head root))
+                 (org-tasksync-test--slurp (org-tasksync-test--file name))))))))
+
+(ert-deftest org-tasksync-sync-after-deleting-the-version-line-makes-no-spurious-conflict ()
+  (org-tasksync-test--with-two
+    (cl-flet ((drop-line ()
+                (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+                  (goto-char (point-min))
+                  (should (looking-at "#\\+TASKSYNC:"))
+                  (delete-line)
+                  (let ((inhibit-message t)) (save-buffer)))))
+      (org-tasksync-test--as mac
+        (drop-line)
+        (org-tasksync-test--sync)
+        (should-not (org-tasksync-test--conflicts 'title))
+        (should (string-prefix-p "#+TASKSYNC: "
+                                 (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))
+      (should-not (cl-some (lambda (f) (org-tasksync-test--conflicts f))
+                           '(title body todo priority tags scheduled deadline parent archived)))
+      (org-tasksync-test--as mac
+        (drop-line)
+        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write changed" t)
+        (org-tasksync-test--sync)
+        (should (equal (sort (delete-dups
+                              (mapcar #'org-tasksync-event-value
+                                      (car (org-tasksync-test--conflicts 'title))))
+                             #'string<)
+                       '("Write" "Write changed")))
+        (should (string-match-p "TODO Write changed\n"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))))
+
+(ert-deftest org-tasksync-sync-export-writes-nothing-when-a-file-changed-on-disk ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write report" t)
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as linux
+      (let* ((file (org-tasksync-test--file "todo.org"))
+             (versions (org-tasksync-org-versions (list file)))
+             late)
+        (let ((org-tasksync-before-export-hook
+               (list (lambda ()
+                       (write-region "* Late\n" nil file t 'silent)
+                       (setq late (org-tasksync-test--slurp file))))))
+          (should (cl-some (lambda (m) (string-match-p "nothing written" m))
+                           (org-tasksync-test--sync))))
+        (should (equal (org-tasksync-test--slurp file) late))
+        (should-not (string-match-p "report" late))
+        (should (equal (org-tasksync-org-versions (list file)) versions))
+        (org-tasksync-test--sync)
+        (let ((text (org-tasksync-test--slurp file)))
+          (should (string-match-p "TODO Write report\n" text))
+          (should (string-match-p "^\\* Late\n" text))
+          (should (equal (org-tasksync-org-versions (list file))
+                         `(("file:todo.org" . ,(org-tasksync-test--remote-head root))))))))))
+
+(ert-deftest org-tasksync-sync-export-writes-nothing-when-a-buffer-gains-unsaved-changes ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write report" t)
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as linux
+      (let* ((file (org-tasksync-test--file "todo.org"))
+             (disk (org-tasksync-test--slurp file))
+             (org-tasksync-before-export-hook
+              (list (lambda () (org-tasksync-test--edit "todo.org" "Inbox" "Inbox typed")))))
+        (should (cl-some (lambda (m) (string-match-p "nothing written" m))
+                         (org-tasksync-test--sync)))
+        (setq org-tasksync-before-export-hook nil)
+        (should (equal (org-tasksync-test--slurp file) disk))
+        (with-current-buffer (find-buffer-visiting file)
+          (should (buffer-modified-p))
+          (should (string-match-p "Inbox typed" (buffer-string)))
+          (let ((inhibit-message t)) (save-buffer)))
+        (org-tasksync-test--sync)
+        (let ((text (org-tasksync-test--slurp file)))
+          (should (string-match-p "TODO Write report\n" text))
+          (should (string-match-p "Inbox typed\n" text))
+          (should (equal (org-tasksync-org-versions (list file))
+                         `(("file:todo.org" . ,(org-tasksync-test--remote-head root))))))))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--sync)
+      (should (string-match-p "Inbox typed\n"
+                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
+
+(ert-deftest org-tasksync-sync-clones-again-after-the-clone-is-deleted ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--sync)
+      (delete-directory (org-tasksync-git-store-directory (org-tasksync--store)) t)
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write cloned" t)
+      (should-not (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+      (should (file-directory-p (org-tasksync-git-store-directory (org-tasksync--store)))))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--sync)
+      (should (string-match-p "Write cloned"
+                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
+
+(ert-deftest org-tasksync-sync-failed-push-leaves-no-commit-and-nothing-written ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write lost" t)
+      (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+        (cl-letf* ((orig (symbol-function 'org-tasksync-store--git))
+                   ((symbol-function 'org-tasksync-store--git)
+                    (lambda (store &rest args)
+                      (if (equal (car args) "push")
+                          (list 128 "" "fatal: unable to access remote")
+                        (apply orig store args)))))
+          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync))))
+        (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
+        (let ((dir (org-tasksync-git-store-directory (org-tasksync--store))))
+          (should (equal "0" (string-trim (org-tasksync-test--git
+                                           dir "rev-list" "--count" "origin/main..HEAD")))))
+        (org-tasksync-test--sync)
+        (should (= 1 (cl-count "Write lost" (org-tasksync-test--events 'title)
+                               :key #'org-tasksync-event-value :test #'equal)))))))
 
 (defmacro org-tasksync-test--with-two-files (&rest body)
   "Like `org-tasksync-test--with-two', but mac starts with a.org and b.org."
@@ -312,37 +495,37 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
      ,@body))
 
 (defun org-tasksync-test--archive-count ()
-  "Return the number of local `archived' events with value t."
+  "Return the number of `archived' events with value t in the store."
   (cl-count t (org-tasksync-test--events 'archived)
             :key #'org-tasksync-event-value))
 
 (ert-deftest org-tasksync-sync-unsynced-file-is-not-archived-or-written ()
   (org-tasksync-test--with-two-files
-    (let (count before)
-      (org-tasksync-test--as mac
-        (let ((b (org-tasksync-test--file "b.org"))
-              (saved (make-temp-file "tasksync-b")))
-          (copy-file b saved t)
-          (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
-          (delete-file b)
-          (org-tasksync-test--sync)
-          (org-tasksync-test--sync)
-          (should-not (file-exists-p b))
-          (should (= 0 (org-tasksync-test--archive-count)))
-          (should (string-match-p "Alpha child"
-                                  (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
-          (setq before (length (org-tasksync-local-events)))
-          (copy-file saved b t)
-          (setq org-agenda-files (list org-directory))
-          (org-tasksync-test--sync)
-          (should (= before (length (org-tasksync-local-events))))
-          (should (equal (org-tasksync-test--slurp b) (org-tasksync-test--slurp saved)))))
-      (org-tasksync-test--as linux
+    (org-tasksync-test--as mac
+      (let ((b (org-tasksync-test--file "b.org"))
+            (saved (make-temp-file "tasksync-b"))
+            before)
+        (copy-file b saved t)
+        (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
+        (delete-file b)
         (org-tasksync-test--sync)
-        (setq count (org-tasksync-test--archive-count))
-        (should (= 0 count))
-        (should (string-match-p "Beta child"
-                                (org-tasksync-test--slurp (org-tasksync-test--file "b.org"))))))))
+        (org-tasksync-test--sync)
+        (should-not (file-exists-p b))
+        (should (= 0 (org-tasksync-test--archive-count)))
+        (should (string-match-p "Alpha child"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+        (setq before (length (org-tasksync-test--all-events)))
+        (copy-file saved b t)
+        (setq org-agenda-files (list org-directory))
+        (org-tasksync-test--sync)
+        (should (= before (length (org-tasksync-test--all-events))))
+        (should (equal (org-tasksync-test--strip-version (org-tasksync-test--slurp b))
+                       (org-tasksync-test--strip-version (org-tasksync-test--slurp saved))))))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--sync)
+      (should (= 0 (org-tasksync-test--archive-count)))
+      (should (string-match-p "Beta child"
+                              (org-tasksync-test--slurp (org-tasksync-test--file "b.org")))))))
 
 (ert-deftest org-tasksync-sync-deleting-a-heading-archives-only-it-with-two-files ()
   (org-tasksync-test--with-two-files
