@@ -6,6 +6,7 @@ import PackageDescription
 // XCTest library through XCTMain. Run them with `swift run TaskSyncCoreTests`.
 let package = Package(
     name: "TaskSyncCore",
+    platforms: [.iOS(.v17)],
     products: [
         .library(name: "TaskSyncCore", targets: ["TaskSyncCore"]),
         .library(name: "TaskSyncGit", targets: ["TaskSyncGit"]),
