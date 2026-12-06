@@ -59,9 +59,11 @@ The tests are an executable that calls `XCTMain`, not a `swift test` target, bec
 
 ## The app
 
-`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): Agenda, Tasks with Archived, task detail with the conflict banner, the capture sheet, and Settings. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
+`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): Agenda, Tasks with Archived, task detail with the conflict banner, the capture sheet, Settings, and a search tab. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
 
-With Xcode 16 and XcodeGen (`brew install xcodegen`):
+The app targets iOS 26 or later and uses the system's Liquid Glass design through standard components only: the tab bar (with the search tab, minimized when a list scrolls down), navigation bars and toolbars, sheets, and the glass cancel and confirm buttons of the capture sheet. Content rows stay plain, in system colours and text styles, so Dynamic Type, light and dark, and Reduce Transparency work as in system apps. At accessibility text sizes a row puts the agenda's time under the title.
+
+With Xcode 26 and XcodeGen (`brew install xcodegen`):
 
 ```sh
 cd ios/App
@@ -71,12 +73,12 @@ open OrgTaskSync.xcodeproj
 
 Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, and `-appearance light` or `-appearance dark` pins the colour scheme. Without `-demo` there is no store yet.
 
-The UI tests (`OrgTaskSyncUITests`) open each screen in demo mode, check what it shows and attach a screenshot of it, in light and dark:
+The UI tests (`OrgTaskSyncUITests`) open each screen in demo mode, check what it shows and attach a screenshot of it, in light and dark, and the agenda and a task once more at the accessibility text size AX2 (`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL`):
 
 ```sh
 xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
-  -destination 'platform=iOS Simulator,name=iPhone 16' -resultBundlePath ui.xcresult
+  -destination 'platform=iOS Simulator,name=iPhone 16e' -resultBundlePath ui.xcresult
 ./export-screenshots.sh ui.xcresult screenshots
 ```
 
-CI runs the same in the `ios-app` job and uploads the PNGs as the `screenshots` artifact (`<screen>-light.png`, `<screen>-dark.png`), so the screens can be seen without Xcode.
+CI runs the same in the `ios-app` job on the `macos-26` runner and uploads the PNGs as the `screenshots` artifact (`<screen>-light.png`, `<screen>-dark.png`, `<screen>-accessibility-light.png`), so the screens can be seen without Xcode. `pick-simulator.py` chooses the simulator: the newest iOS runtime, 26 or later, on the iPhone 16e when there is one, because it has the screen of the iPhone 14 (390 by 844 points, with a notch).
