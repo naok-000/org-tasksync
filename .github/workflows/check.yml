@@ -2,7 +2,7 @@ name: check
 
 on:
   push:
-    branches: [rewrite, ios/screens]
+    branches: [rewrite]
   pull_request:
   workflow_dispatch:
 
