@@ -66,8 +66,9 @@ What a device keeps, under `org-tasksync-state-directory`:
 
 The only module that knows Org.
 
-- `(org-tasksync-org-read FILES)` → org view. Gives every heading without `:ID:` a new one first.
-- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent. Does nothing while a visiting buffer has unsaved changes, and says so.
+- `(org-tasksync-org-read FILES)` → org view. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before.
+- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent. Writes nothing to a file whose buffer has unsaved changes; returns those files and reports them with `message`. Fields whose value already matches are left untouched, so writing back what was read changes nothing.
+- A registry `reader` is a function of no arguments, run at a heading. A `writer` takes the new value, run at a heading. A nil writer means the field is not written yet (`parent` for existing headings, and `archived`).
 - `body` is the text after the planning line and the property drawer, up to the next heading, without the `:LOGBOOK:` drawer. The LOGBOOK drawer stays local, so a state change logged by Org is not an edit of `body`.
 
 ### `org-tasksync-store.el`
@@ -82,7 +83,8 @@ DESIGN section 5.
 
 Commands. The only module that calls the others in sequence.
 
-- `org-tasksync-sync`: import; `store-list`; `store-add` the local events the store lacks; add the store's events to the local copy; import again; export.
+- The synced files are the `.org` files directly in `org-tasksync-org-directory`, so `file:NAME` always names a synced file.
+- `org-tasksync-sync`: import; `store-list`; `store-add` the local events the store lacks; add the store's events to the local copy; import again; export. When the store fails, for example offline, it reports the error and still imports and exports locally.
 - `org-tasksync-setup`: if the store is empty, adopt the org files (DESIGN section 7, first device). Otherwise move the org files to a backup folder, pull, and export. Refuses when the store already has a file for this device name.
 
 ## Import and export
@@ -90,9 +92,10 @@ Commands. The only module that calls the others in sequence.
 `org-tasksync-diff.el` holds both as pure functions:
 
 - `(org-tasksync-import-events ORG-VIEW RECORDED)` → `(EVENTS . RECORDED)`: the new events and the recorded table after them.
-- `(org-tasksync-recorded-after-export VIEW IDS)` → the recorded table after export writes VIEW, with IDS from `org-tasksync-picked-view`.
+- `(org-tasksync-recorded-after-export ORG-VIEW VIEW IDS RECORDED)` → the recorded table after export. ORG-VIEW is read from the org files again after writing VIEW. Where ORG-VIEW holds VIEW's value, the value is recorded with its candidate IDs from IDS; everywhere else the entry of RECORDED stays. So a skipped file or a field that is not written yet is never recorded as written.
 
-- Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. Then record the org view's values with the new event IDs.
+- Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. A recorded task whose heading is gone was deleted by the user, and gets an `archived` event with value `t`, because archiving takes the place of deletion. Then record the org view's values with the new event IDs.
+- Export does not insert archived tasks.
 - Export: write the picked view, then record each written value with its candidate IDs.
 
 ## Order of work
@@ -108,3 +111,4 @@ Units 2 and 3 touch separate files and can be built in parallel after unit 1.
 
 - Unit 1 (commits `8c8712e` to `e36bf91`): the registry slots, strict empty forms, the `(VIEW . IDS)` return shape, sorted candidate lists, ignored unknown keys, and the local UUID function, as written above. Accepted by the lead after review.
 - Unit 3 (commits `40590d7`, `9465bd6`): the growth check against the previously fetched commit, `add` running `list`'s fetch first, the push retry limit, and pushing unpushed commits even with nothing new. The last fixes a bug found in review. Accepted by the lead after review.
+- Unit 2 (commits `dfef01d`, `c966b0a`): the reader and writer conventions, `org-tasksync-org-write` returning skipped files, and saving after adding IDs. Accepted by the lead after review. The lead then changed `org-tasksync-recorded-after-export` to compare with a fresh read, made a deleted heading an `archived` event, and made the synced files the `.org` files of one directory; unit 4 builds these.
