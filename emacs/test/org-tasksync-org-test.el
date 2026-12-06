@@ -248,6 +248,114 @@ please
       (should-not (file-exists-p (expand-file-name "other.org" dir)))
       (should (equal (org-tasksync-test--slurp a) "* One\n:PROPERTIES:\n:ID: o\n:END:\n")))))
 
+(defconst org-tasksync-test--moves
+  "* A
+:PROPERTIES:
+:ID: a
+:END:
+* B :t:
+SCHEDULED: <2026-12-07 Mon>
+:PROPERTIES:
+:ID: b
+:END:
+Body
+:LOGBOOK:
+- State \"TODO\" from \"\" [2026-12-06 Sun 10:00]
+:END:
+** Kid
+:PROPERTIES:
+:ID: k
+:END:
+*** Grandkid
+:PROPERTIES:
+:ID: g
+:END:
+* C
+:PROPERTIES:
+:ID: c
+:END:
+"
+  "A file for the tests that move headings.")
+
+(defconst org-tasksync-test--b-subtree
+  "* B :t:
+SCHEDULED: <2026-12-07 Mon>
+:PROPERTIES:
+:ID: b
+:END:
+Body
+:LOGBOOK:
+- State \"TODO\" from \"\" [2026-12-06 Sun 10:00]
+:END:
+** Kid
+:PROPERTIES:
+:ID: k
+:END:
+*** Grandkid
+:PROPERTIES:
+:ID: g
+:END:
+")
+
+(defun org-tasksync-test--move (id parent &optional extra)
+  "Move task ID under PARENT in a file of the moves sample; return the text.
+EXTRA is a list of (ID . PARENT) pairs added to the view as tasks whose
+fields are only a parent."
+  (org-tasksync-test--with-files ((a org-tasksync-test--moves))
+    (let* ((view (car (org-tasksync-org-read (list a)))))
+      (setf (alist-get 'parent (gethash id view)) parent)
+      (dolist (e extra) (puthash (car e) `((parent . ,(cdr e))) view))
+      (org-tasksync-org-write (list a) view nil)
+      (org-tasksync-test--slurp a))))
+
+(ert-deftest org-tasksync-org-write-moves-a-subtree-under-another-heading ()
+  (let ((moved (org-tasksync-test--move "b" "a")))
+    (should (equal moved
+                   (concat (substring org-tasksync-test--moves 0
+                                      (string-match "\\* B" org-tasksync-test--moves))
+                           (replace-regexp-in-string
+                            "^\\*" "**" org-tasksync-test--b-subtree)
+                           (substring org-tasksync-test--moves
+                                      (string-match "\\* C" org-tasksync-test--moves)))))))
+
+(ert-deftest org-tasksync-org-write-moves-a-child-to-top-level-at-the-end ()
+  (let ((moved (org-tasksync-test--move "k" "file:a.org")))
+    (should (equal moved
+                   (concat (replace-regexp-in-string
+                            "\\*\\* Kid\n:PROPERTIES:\n:ID: k\n:END:\n\\*\\*\\* Grandkid\n:PROPERTIES:\n:ID: g\n:END:\n" ""
+                            org-tasksync-test--moves)
+                           "* Kid\n:PROPERTIES:\n:ID: k\n:END:\n** Grandkid\n:PROPERTIES:\n:ID: g\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-write-moves-a-subtree-to-another-file ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--moves) (b "* Other\n:PROPERTIES:\n:ID: o\n:END:\n"))
+    (let ((view (car (org-tasksync-org-read (list a b)))))
+      (setf (alist-get 'parent (gethash "b" view)) "file:b.org")
+      (org-tasksync-org-write (list a b) view nil)
+      (should (equal (org-tasksync-test--slurp b) (concat "* Other\n:PROPERTIES:\n:ID: o\n:END:\n"
+                                                           org-tasksync-test--b-subtree)))
+      (should-not (string-match-p "Body" (org-tasksync-test--slurp a)))
+      (should (string-match-p "^\\* C" (org-tasksync-test--slurp a))))))
+
+(ert-deftest org-tasksync-org-write-removes-a-subtree-whose-parent-is-in-no-synced-file ()
+  (let ((moved (org-tasksync-test--move "b" "x" '(("x" . "file:elsewhere.org")))))
+    (should (equal moved (concat (substring org-tasksync-test--moves 0
+                                            (string-match "\\* B" org-tasksync-test--moves))
+                                 (substring org-tasksync-test--moves
+                                            (string-match "\\* C" org-tasksync-test--moves)))))
+    (should (equal (org-tasksync-test--move "b" "file:elsewhere.org")
+                   moved))))
+
+(ert-deftest org-tasksync-org-write-leaves-a-heading-whose-parent-would-be-its-own-descendant ()
+  (should (equal (org-tasksync-test--move "b" "g") org-tasksync-test--moves))
+  (should (equal (org-tasksync-test--move "b" "b") org-tasksync-test--moves)))
+
+(ert-deftest org-tasksync-org-files-skips-backup-folders ()
+  (org-tasksync-test--with-files ((a "* A\n"))
+    (make-directory (expand-file-name "org-tasksync-backup-20261206T000000/sub" dir) t)
+    (write-region "* Old\n" nil (expand-file-name "org-tasksync-backup-20261206T000000/sub/old.org" dir) nil 'silent)
+    (let ((org-agenda-files (list dir (expand-file-name "org-tasksync-backup-20261206T000000/sub/old.org" dir))))
+      (should (equal (org-tasksync-org-files) (list a))))))
+
 (ert-deftest org-tasksync-org-read-gives-places ()
   (org-tasksync-test--with-files ((a "* A\n:PROPERTIES:\n:ID: x\n:END:\n")
                                   (b "* B\n:PROPERTIES:\n:ID: y\n:END:\n** C\n"))

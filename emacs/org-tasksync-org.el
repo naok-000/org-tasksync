@@ -17,14 +17,24 @@
 (require 'org-tasksync-field)
 (require 'org-tasksync-event)
 
+(defconst org-tasksync-org--backup-re "\\`org-tasksync-backup-"
+  "Regexp matching the name of a backup folder inside `org-directory'.")
+
+(defun org-tasksync-org--in-backup-p (file)
+  "Non-nil when FILE sits inside a backup folder of `org-directory'."
+  (string-match-p (concat org-tasksync-org--backup-re ".*/")
+                  (file-relative-name file org-directory)))
+
 (defun org-tasksync-org-files ()
   "Return the synced files: `org-agenda-files' that are under `org-directory'.
-Agenda files outside it are left out and reported once with `message'."
+Files inside a backup folder `org-tasksync-backup-*' are never synced.
+Agenda files outside `org-directory' are left out and reported once with
+`message'."
   (let (inside outside)
     (dolist (file (org-agenda-files))
-      (if (file-in-directory-p file org-directory)
-          (push file inside)
-        (push file outside)))
+      (cond ((not (file-in-directory-p file org-directory)) (push file outside))
+            ((org-tasksync-org--in-backup-p file))
+            (t (push file inside))))
     (when outside
       (message "org-tasksync: agenda files outside `org-directory' are not synced: %s"
                (string-join (nreverse outside) ", ")))
@@ -103,6 +113,79 @@ The keys are :stars, :todo, :priority, :title and :tags."
     (if (org-up-heading-safe)
         (org-entry-get nil "ID")
       (org-tasksync-org--key buffer-file-name))))
+
+(defvar org-tasksync-org--write-tops nil
+  "While writing: hash table of `file:NAME' to the buffer of each synced file.")
+(defvar org-tasksync-org--write-buffers nil
+  "While writing: the buffers of the synced files.")
+(defvar org-tasksync-org--write-view nil
+  "While writing: the view being written.")
+
+(defun org-tasksync-org--buffer-of (id)
+  "Return the synced buffer that has a heading with ID, moving point there."
+  (cl-find-if (lambda (buffer)
+                (with-current-buffer buffer (goto-char (point-min))
+                                     (org-tasksync-org--find-id id)))
+              org-tasksync-org--write-buffers))
+
+(defun org-tasksync-org--home-synced-p (parent)
+  "Non-nil when the chain of PARENT leads to a synced file, or breaks.
+Such a parent is not a reason to remove a heading from the files."
+  (let ((seen nil) (home parent))
+    (while (and home (not (string-prefix-p "file:" home)) (not (member home seen)))
+      (push home seen)
+      (setq home (cdr (assq 'parent (gethash home org-tasksync-org--write-view)))))
+    (or (null home)
+        (not (string-prefix-p "file:" home))
+        (gethash home org-tasksync-org--write-tops))))
+
+(defun org-tasksync-org--shift-levels (text delta)
+  "Return TEXT with DELTA stars added to every heading line in it."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    (while (re-search-forward org-tasksync-org--heading-re nil t)
+      (goto-char (match-beginning 0))
+      (if (> delta 0) (insert (make-string delta ?*)) (delete-char (- delta)))
+      (forward-line 1))
+    (buffer-string)))
+
+(defun org-tasksync-org--write-parent (value)
+  "Move the subtree at point to be the last child of the heading VALUE names.
+VALUE is a task ID, or `file:NAME' for the end of that file as a top-level
+heading.  When no synced file has the parent and the parent's chain leads to
+a file that is not synced, the subtree is removed from the files.  A move
+under the subtree itself, or under a parent that cannot be placed, does
+nothing.  Only text is moved, so the heading's other lines are unchanged."
+  (let* ((source (current-buffer))
+         (beg (line-beginning-position))
+         (end (save-excursion (org-end-of-subtree t t) (point)))
+         (level (length (plist-get (org-tasksync-org--parts) :stars)))
+         (top (string-prefix-p "file:" value))
+         (target (if top
+                     (gethash value org-tasksync-org--write-tops)
+                   (org-tasksync-org--buffer-of value)))
+         (target-point (and target (not top)
+                            (with-current-buffer target (point)))))
+    (cond
+     ((and (null target) (org-tasksync-org--home-synced-p value)))
+     ((and (eq target source) target-point (<= beg target-point) (< target-point end)))
+     (t (let ((text (buffer-substring-no-properties beg end)))
+          (unless (string-suffix-p "\n" text) (setq text (concat text "\n")))
+          (delete-region beg end)
+          (when target
+            (with-current-buffer target
+              (save-excursion
+                (save-restriction
+                  (widen)
+                  (let ((stars 1))
+                    (if top
+                        (goto-char (point-max))
+                      (org-tasksync-org--find-id value)
+                      (setq stars (1+ (length (plist-get (org-tasksync-org--parts) :stars))))
+                      (org-end-of-subtree t t))
+                    (unless (bolp) (insert "\n"))
+                    (insert (org-tasksync-org--shift-levels text (- stars level)))))))))))))
 
 ;;; Planning line
 
@@ -348,13 +431,15 @@ a new one first, and the buffer is saved if it had no unsaved changes before."
 ;;; Write
 
 (defun org-tasksync-org--apply (fields)
-  "Write the values in FIELDS, an alist, that differ from the heading at point."
+  "Write the values in FIELDS, an alist, that differ from the heading at point.
+`parent' is left to `org-tasksync-org--write-parent', which moves text across
+the whole buffer and so runs after all headings are visited."
   (dolist (field org-tasksync-fields)
     (let* ((symbol (org-tasksync-field-symbol field))
            (writer (org-tasksync-field-writer field))
            (reader (org-tasksync-field-reader field))
            (cell (assq symbol fields)))
-      (when (and cell writer
+      (when (and cell writer (not (eq symbol 'parent))
                  (not (equal (funcall reader) (cdr cell))))
         (funcall writer (cdr cell))))))
 
@@ -398,13 +483,16 @@ Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
 parent means the path NAME under `org-directory', which must be in FILES (it
 is created if missing); tasks of any other file are not inserted.  Tasks
-whose `archived' is t are not inserted.  The `#+TASKSYNC:' line of each file
-is set to VERSION, unless that is nil.  The caller has checked that no file
-has unsaved changes; this writes unconditionally."
+whose `archived' is t are not inserted.  A heading whose `parent' differs is
+moved with its subtree (see `org-tasksync-org--write-parent').  The
+`#+TASKSYNC:' line of each file is set to VERSION, unless that is nil.
+The caller has checked that no file has unsaved changes; this writes
+unconditionally."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
         (ticks (make-hash-table :test #'eq))
         (tops (make-hash-table :test #'equal))
-        (owner (make-hash-table :test #'equal)))
+        (owner (make-hash-table :test #'equal))
+        (moves nil))
     (cl-mapc (lambda (file buffer)
                (puthash (org-tasksync-org--key file) buffer tops)
                (puthash buffer (buffer-chars-modified-tick buffer) ticks))
@@ -416,7 +504,11 @@ has unsaved changes; this writes unconditionally."
            (when-let* ((id (org-tasksync-org--id)))
              (puthash id buffer owner)
              (when-let* ((fields (gethash id view)))
-               (org-tasksync-org--apply fields)))))))
+               (org-tasksync-org--apply fields)
+               (let ((parent (cdr (assq 'parent fields))))
+                 (when (and (stringp parent)
+                            (not (equal parent (org-tasksync-org--read-parent))))
+                   (push id moves)))))))))
     (let ((pending (sort (cl-remove-if
                           (lambda (id)
                             (or (gethash id owner)
@@ -436,6 +528,17 @@ has unsaved changes; this writes unconditionally."
               (org-tasksync-org--insert buffer (unless top parent) id fields)
               (puthash id buffer owner)
               (setq pending (remove id pending) progress t))))))
+    (let ((org-tasksync-org--write-tops tops)
+          (org-tasksync-org--write-buffers buffers)
+          (org-tasksync-org--write-view view)
+          (writer (org-tasksync-field-writer (org-tasksync-field-get 'parent))))
+      (dolist (id (sort moves #'string<))
+        (when-let* ((buffer (org-tasksync-org--buffer-of id)))
+          (with-current-buffer buffer
+            (beginning-of-line)
+            (let ((parent (cdr (assq 'parent (gethash id view)))))
+              (unless (equal parent (org-tasksync-org--read-parent))
+                (funcall writer parent)))))))
     (dolist (buffer buffers)
       (with-current-buffer buffer
         (when version (org-tasksync-org--set-version version))

@@ -15,7 +15,7 @@ SYMBOL names it.  EMPTY is how an empty value is written to JSON:
 `:null', `:false' or [].  VALID-P checks a decoded value's type.
 READER and WRITER are the Org adapter's, as function symbols: a reader
 runs with point at a heading and returns the value; a writer takes the new
-value.  A nil writer means the field is not written yet."
+value.  A nil writer means the field is not written."
   symbol empty valid-p reader writer)
 
 (defun org-tasksync--string-or-nil-p (v)
@@ -44,7 +44,8 @@ value.  A nil writer means the field is not written yet."
    (org-tasksync-field-create :symbol 'deadline :reader 'org-tasksync-org--read-deadline
                               :writer 'org-tasksync-org--write-deadline :empty :null
                               :valid-p #'org-tasksync--string-or-nil-p)
-   (org-tasksync-field-create :symbol 'parent :reader 'org-tasksync-org--read-parent :empty :null :valid-p #'stringp)
+   (org-tasksync-field-create :symbol 'parent :reader 'org-tasksync-org--read-parent
+                              :writer 'org-tasksync-org--write-parent :empty :null :valid-p #'stringp)
    (org-tasksync-field-create :symbol 'archived :reader 'ignore :empty :false
                               :valid-p (lambda (v) (memq v '(nil t)))))
   "The registry: a list of `org-tasksync-field' structs.")

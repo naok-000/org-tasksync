@@ -560,5 +560,150 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
       (should-not (string-match-p "Beta"
                                   (org-tasksync-test--slurp (org-tasksync-test--file "a.org")))))))
 
+(defun org-tasksync-test--id-of (name title)
+  "Return the `:ID:' of the heading TITLE in org file NAME."
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file name))
+    (goto-char (point-min))
+    (re-search-forward (format "^\\*+ %s$" title))
+    (org-entry-get nil "ID")))
+
+(defun org-tasksync-test--shift (text delta)
+  "Return TEXT with DELTA stars added to the start of every heading line."
+  (replace-regexp-in-string
+   "^\\(\\*+\\)" (lambda (m) (if (> delta 0) (concat (make-string delta ?*) m)
+                                  (substring m (- delta))))
+   text t t))
+
+(defun org-tasksync-test--move-heading (from title to under)
+  "Move the subtree TITLE of org file FROM to org file TO, as the user would.
+It becomes the last child of the heading UNDER, or a top-level heading when
+UNDER is nil.  Both files are saved."
+  (let (text level)
+    (with-current-buffer (find-file-noselect (org-tasksync-test--file from))
+      (goto-char (point-min))
+      (re-search-forward (format "^\\*+ %s$" title))
+      (beginning-of-line)
+      (setq level (org-outline-level))
+      (let ((beg (point)))
+        (org-end-of-subtree t t)
+        (setq text (buffer-substring beg (point)))
+        (delete-region beg (point)))
+      (let ((inhibit-message t)) (save-buffer)))
+    (with-current-buffer (find-file-noselect (org-tasksync-test--file to))
+      (if under
+          (progn (goto-char (point-min))
+                 (re-search-forward (format "^\\*+ %s$" under))
+                 (beginning-of-line)
+                 (let ((depth (org-outline-level)))
+                   (org-end-of-subtree t t)
+                   (insert (org-tasksync-test--shift text (- (1+ depth) level)))))
+        (goto-char (point-max))
+        (insert (org-tasksync-test--shift text (- 1 level))))
+      (let ((inhibit-message t)) (save-buffer)))))
+
+(defun org-tasksync-test--layout (&rest names)
+  "Return the sorted headings and IDs of each org file in NAMES, by file."
+  (mapcar (lambda (name)
+            (cons name (org-tasksync-test--sorted-headings
+                        (org-tasksync-test--slurp (org-tasksync-test--file name)))))
+          names))
+
+(defun org-tasksync-test--sync-twice-each (first second)
+  "Sync FIRST, SECOND, FIRST, SECOND, where each is a device plist."
+  (dolist (device (list first second first second))
+    (org-tasksync-test--as device (org-tasksync-test--sync))))
+
+(defun org-tasksync-test--should-hold-move (device task parent)
+  "As DEVICE, check that TASK has PARENT in the store, no conflict, no revert.
+The task has its first `parent' event and the move, and nothing after."
+  (org-tasksync-test--as device
+   (let ((events (cl-remove-if-not (lambda (e) (equal (org-tasksync-event-task e) task))
+                                  (org-tasksync-test--events 'parent))))
+    (should (= (length events) 2))
+    (should (equal (org-tasksync-event-value (car (last events))) parent))
+    (should-not (org-tasksync-test--conflicts 'parent)))))
+
+(ert-deftest org-tasksync-move-under-another-heading-holds-on-both-devices ()
+  (org-tasksync-test--with-two
+    (let (task parent layout)
+      (org-tasksync-test--as mac
+        (setq task (org-tasksync-test--id-of "todo.org" "Sub")
+              parent (org-tasksync-test--id-of "todo.org" "Inbox"))
+        (org-tasksync-test--move-heading "todo.org" "Sub" "todo.org" "Inbox"))
+      (org-tasksync-test--sync-twice-each mac linux)
+      (org-tasksync-test--should-hold-move mac task parent)
+      (org-tasksync-test--as mac
+        (setq layout (org-tasksync-test--layout "todo.org")))
+      (should (string-match-p "^\\*\\* Sub$"
+                              (org-tasksync-test--slurp (expand-file-name "todo.org" (plist-get mac :org)))))
+      (org-tasksync-test--as linux
+        (should (equal (org-tasksync-test--layout "todo.org") layout))))))
+
+(ert-deftest org-tasksync-move-to-another-file-holds-on-both-devices ()
+  (org-tasksync-test--with-two-files
+    (let (task parent layout)
+      (org-tasksync-test--as mac
+        (setq task (org-tasksync-test--id-of "b.org" "Beta child")
+              parent (org-tasksync-test--id-of "a.org" "Alpha"))
+        (org-tasksync-test--move-heading "b.org" "Beta child" "a.org" "Alpha"))
+      (org-tasksync-test--sync-twice-each mac linux)
+      (org-tasksync-test--should-hold-move mac task parent)
+      (org-tasksync-test--as mac
+        (setq layout (org-tasksync-test--layout "a.org" "b.org")))
+      (org-tasksync-test--as linux
+        (should (equal (org-tasksync-test--layout "a.org" "b.org") layout))
+        (should (string-match-p "^\\*\\* Beta child$"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+        (should-not (string-match-p "Beta child"
+                                    (org-tasksync-test--slurp (org-tasksync-test--file "b.org")))))
+      (should (= 0 (org-tasksync-test--archive-count))))))
+
+(ert-deftest org-tasksync-move-to-top-level-holds-on-both-devices ()
+  (org-tasksync-test--with-two
+    (let (task layout)
+      (org-tasksync-test--as mac
+        (setq task (org-tasksync-test--id-of "todo.org" "TODO Write"))
+        (org-tasksync-test--move-heading "todo.org" "TODO Write" "todo.org" nil))
+      (org-tasksync-test--sync-twice-each mac linux)
+      (org-tasksync-test--should-hold-move mac task "file:todo.org")
+      (org-tasksync-test--as mac
+        (setq layout (org-tasksync-test--layout "todo.org")))
+      (org-tasksync-test--as linux
+        (should (equal (org-tasksync-test--layout "todo.org") layout))
+        (should (string-match-p "^\\* TODO Write$"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+        (should (string-match-p "^\\*\\* Sub$"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))))
+
+(ert-deftest org-tasksync-move-into-a-file-the-other-device-does-not-sync-removes-it-there ()
+  (org-tasksync-test--with-two-files
+    (org-tasksync-test--as linux
+      (setq org-agenda-files (list (org-tasksync-test--file "a.org"))))
+    (let (task)
+      (org-tasksync-test--as mac
+        (setq task (org-tasksync-test--id-of "a.org" "Alpha child"))
+        (org-tasksync-test--move-heading "a.org" "Alpha child" "b.org" nil))
+      (dolist (device (list mac linux mac linux))
+        (org-tasksync-test--as device
+          (when (eq device linux) (setq org-agenda-files (list (org-tasksync-test--file "a.org"))))
+          (org-tasksync-test--sync)))
+      (org-tasksync-test--as linux
+        (setq org-agenda-files (list (org-tasksync-test--file "a.org")))
+        (should-not (string-match-p "Alpha child"
+                                    (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+        (should (string-match-p "Beta child"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "b.org")))))
+      (org-tasksync-test--as mac
+        (should (string-match-p "^\\* Alpha child$"
+                                (org-tasksync-test--slurp (org-tasksync-test--file "b.org"))))
+        (should-not (string-match-p "Alpha child"
+                                    (org-tasksync-test--slurp (org-tasksync-test--file "a.org")))))
+      (should (= 0 (org-tasksync-test--archive-count)))
+      (should (equal "file:b.org"
+                     (org-tasksync-event-value
+                      (car (last (cl-remove-if-not
+                                  (lambda (e) (equal (org-tasksync-event-task e) task))
+                                  (org-tasksync-test--events 'parent))))))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
