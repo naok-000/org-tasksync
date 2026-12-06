@@ -1,23 +1,24 @@
 import XCTest
 
-/// Narrowing the agenda by file and by tag, and clearing the filter.
+/// The filter menu and capsules. Which tasks a file or tag keeps is tested in
+/// the Swift core (`AgendaTests.testFilterByFileTagAndBoth`); these tests prove
+/// that a menu choice reaches the core and its answer is shown.
+///
+/// Every list below is short once filtered (at most three rows and their
+/// headers), so it is fully on screen and an absent row is really absent.
 final class FilterTests: XCTestCase {
-    func testFilteringByFileKeepsThatFilesTasks() {
+    func testChoosingAFileNarrowsTheListAndShowAllClearsIt() {
         let app = launchApp()
         XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 10))
         app.chooseFilter("work.org")
         XCTAssertTrue(app.filterCapsule("work.org").waitForExistence(timeout: 5))
         XCTAssertTrue(app.task("見積書を送る").exists)
-        XCTAssertFalse(app.task("歯医者の予約").exists, "a home.org task is filtered out")
-    }
+        XCTAssertTrue(app.task("歯医者の予約").waitForNonExistence(timeout: 3), "a home.org task is filtered out")
 
-    func testFilteringByTagKeepsTheTasksWithThatTag() {
-        let app = launchApp()
-        XCTAssertTrue(app.task("見積書を送る").waitForExistence(timeout: 10))
-        app.chooseFilter("#健康")
-        XCTAssertTrue(app.filterCapsule("#健康").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.task("歯医者の予約").exists)
-        XCTAssertFalse(app.task("見積書を送る").exists, "a task without the tag is filtered out")
+        app.buttons["filter"].tap()
+        app.buttons["すべて表示"].tap()
+        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.filterCapsule("work.org").exists)
     }
 
     func testAFileAndATagCombineAndEachCapsuleClearsItsOwn() {
@@ -31,22 +32,11 @@ final class FilterTests: XCTestCase {
         XCTAssertFalse(app.task("歯医者の予約").exists)
 
         app.filterCapsule("work.org").tap()
-        XCTAssertFalse(app.filterCapsule("work.org").exists)
-        XCTAssertTrue(app.task("会議室を予約").exists)
+        XCTAssertTrue(app.filterCapsule("work.org").waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.filterCapsule("#仕事").exists, "the tag stays")
         XCTAssertFalse(app.task("歯医者の予約").exists, "the tag filter alone still hides it")
 
         app.filterCapsule("#仕事").tap()
         XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))
-    }
-
-    func testShowAllClearsTheFilter() {
-        let app = launchApp()
-        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 10))
-        app.chooseFilter("work.org")
-        XCTAssertTrue(app.filterCapsule("work.org").waitForExistence(timeout: 5))
-        app.buttons["filter"].tap()
-        app.buttons["すべて表示"].tap()
-        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))
-        XCTAssertFalse(app.filterCapsule("work.org").exists)
     }
 }

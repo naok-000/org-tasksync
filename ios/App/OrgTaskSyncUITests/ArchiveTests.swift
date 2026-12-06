@@ -8,6 +8,7 @@ final class ArchiveTests: XCTestCase {
         app.openMenuEntry("アーカイブ")
         XCTAssertTrue(app.navigationBars["アーカイブ"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.task("旧ブログを移行する").exists)
+        // The archive holds one task, so the whole list is on screen.
         XCTAssertFalse(app.task("歯医者の予約").exists)
     }
 
@@ -17,7 +18,8 @@ final class ArchiveTests: XCTestCase {
         app.task("歯医者の予約").swipeLeft()
         app.buttons["アーカイブ"].tap()
         XCTAssertTrue(app.staticTexts["「歯医者の予約」をアーカイブ"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.task("歯医者の予約").exists, "it left the agenda")
+        // The row was on the first screen, in the section it still would be in.
+        XCTAssertTrue(app.task("歯医者の予約").waitForNonExistence(timeout: 3), "it left the agenda")
         app.openMenuEntry("アーカイブ")
         XCTAssertTrue(app.navigationBars["アーカイブ"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))

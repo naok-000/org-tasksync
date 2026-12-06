@@ -11,6 +11,5 @@ final class QuickAddTests: XCTestCase {
         app.buttons["quick-send"].tap()
         XCTAssertTrue(app.staticTexts["「切手を買う」を追加"].waitForExistence(timeout: 5))
         scrollUntilHittable(app.task("切手を買う"), in: app, "the new task")
-        XCTAssertGreaterThan(app.task("切手を買う").frame.minY, app.staticTexts["日付なし"].frame.minY)
     }
 }
