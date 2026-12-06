@@ -359,7 +359,7 @@ fields are only a parent."
 (ert-deftest org-tasksync-org-read-gives-places ()
   (org-tasksync-test--with-files ((a "* A\n:PROPERTIES:\n:ID: x\n:END:\n")
                                   (b "* B\n:PROPERTIES:\n:ID: y\n:END:\n** C\n"))
-    (let ((places (cdr (org-tasksync-org-read (list a b)))))
+    (let ((places (cadr (org-tasksync-org-read (list a b)))))
       (should (equal (gethash "x" places) "file:a.org"))
       (should (equal (gethash "y" places) "file:b.org"))
       (should (= (hash-table-count places) 3)))))
@@ -457,6 +457,97 @@ fields are only a parent."
         (should (string-match-p "^\\*\\* Child$" archive))
         (should (= 2 (length (split-string archive ":ID: +d")))))
       (should (equal (org-tasksync-test--slurp a) "* Here\n")))))
+
+(require 'org-tasksync-pick)
+
+(defconst org-tasksync-test--conflict-sample
+  "* Buy soy milk
+:PROPERTIES:
+:ID: m1
+:END:
+:CONFLICT:
+- title (iphone, 2026-12-06 10:00) :: Buy oat milk
+:END:
+Body text
+"
+  "A heading with a CONFLICT drawer.")
+
+(defun org-tasksync-test--cev (field value &optional device)
+  "Return an event for FIELD of task m1 with VALUE, made on DEVICE at 10:00 UTC."
+  (org-tasksync-event-create :id (format "%s-%S" field value) :task "m1" :field field
+                             :value value :replaces nil :device (or device "iphone")
+                             :at "2026-12-06T10:00:00.000Z"))
+
+(defun org-tasksync-test--ctable (&rest items)
+  "Return a conflicts table of task m1 with ITEMS, each (FIELD . EVENTS)."
+  (let ((table (make-hash-table :test #'equal)))
+    (puthash "m1" items table)
+    table))
+
+(defmacro org-tasksync-test--utc (&rest body)
+  "Run BODY with local time set to UTC."
+  `(unwind-protect (progn (set-time-zone-rule "UTC") ,@body)
+     (set-time-zone-rule nil)))
+
+(ert-deftest org-tasksync-org-write-renders-the-conflict-drawer-after-the-property-drawer ()
+  (org-tasksync-test--utc
+   (org-tasksync-test--with-files ((a "* Buy soy milk\n:PROPERTIES:\n:ID: m1\n:END:\nBody text\n"))
+     (let ((view (car (org-tasksync-org-read (list a)))))
+       (org-tasksync-org-write
+        (list a) view nil
+        (org-tasksync-test--ctable
+         `(title ,(org-tasksync-test--cev 'title "Buy oat milk")))))
+     (should (equal (org-tasksync-test--slurp a) org-tasksync-test--conflict-sample)))))
+
+(ert-deftest org-tasksync-org-write-conflict-drawer-reads-back-and-rewrites-identically ()
+  (org-tasksync-test--utc
+   (org-tasksync-test--with-files ((a org-tasksync-test--conflict-sample))
+     (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
+       (should (equal (gethash "m1" drawers) '(title)))
+       (should (equal (cdr (assq 'body (gethash "m1" view))) "Body text\n"))
+       (org-tasksync-org-write (list a) view nil)
+       (should (equal (org-tasksync-test--slurp a) org-tasksync-test--conflict-sample))
+       (org-tasksync-org-write
+        (list a) view nil
+        (org-tasksync-test--ctable
+         `(title ,(org-tasksync-test--cev 'title "Buy oat milk"))))
+       (should (equal (org-tasksync-test--slurp a) org-tasksync-test--conflict-sample))))))
+
+(ert-deftest org-tasksync-org-write-removes-the-drawer-when-nothing-conflicts ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--conflict-sample))
+    (org-tasksync-org-write (list a) (car (org-tasksync-org-read (list a))) nil
+                            (make-hash-table :test #'equal))
+    (should (equal (org-tasksync-test--slurp a)
+                   "* Buy soy milk\n:PROPERTIES:\n:ID: m1\n:END:\nBody text\n"))))
+
+(ert-deftest org-tasksync-org-write-body-keeps-the-conflict-drawer-out-and-in-place ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--conflict-sample))
+    (let ((view (car (org-tasksync-org-read (list a)))))
+      (setf (alist-get 'body (gethash "m1" view)) "New body\n")
+      (org-tasksync-org-write (list a) view nil)
+      (should (equal (org-tasksync-test--slurp a)
+                     (replace-regexp-in-string "Body text" "New body"
+                                               org-tasksync-test--conflict-sample))))))
+
+(ert-deftest org-tasksync-org-write-conflict-drawer-writes-multi-line-and-empty-values ()
+  (org-tasksync-test--utc
+   (org-tasksync-test--with-files ((a "* T\n:PROPERTIES:\n:ID: m1\n:END:\nmine\n"))
+     (org-tasksync-org-write
+      (list a) (car (org-tasksync-org-read (list a))) nil
+      (org-tasksync-test--ctable
+       `(body ,(org-tasksync-test--cev 'body "line one\n\nline three\n" "mac"))
+       `(todo ,(org-tasksync-test--cev 'todo nil))
+       `(tags ,(org-tasksync-test--cev 'tags '("a" "b")))
+       `(title ,(org-tasksync-test--cev 'title ""))))
+     (should (equal (org-tasksync-test--slurp a)
+                    (concat "* T\n:PROPERTIES:\n:ID: m1\n:END:\n:CONFLICT:\n"
+                            "- body (mac, 2026-12-06 10:00) :: line one\n  \n  line three\n"
+                            "- todo (iphone, 2026-12-06 10:00) :: (none)\n"
+                            "- tags (iphone, 2026-12-06 10:00) :: a:b\n"
+                            "- title (iphone, 2026-12-06 10:00) :: (empty)\n:END:\nmine\n")))
+     (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
+       (should (equal (gethash "m1" drawers) '(body todo tags title)))
+       (should (equal (cdr (assq 'body (gethash "m1" view))) "mine\n"))))))
 
 (provide 'org-tasksync-org-test)
 ;;; org-tasksync-org-test.el ends here

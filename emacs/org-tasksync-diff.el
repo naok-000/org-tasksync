@@ -32,7 +32,8 @@ is the alist from `org-tasksync-org-versions'.  EVENTS-AT is an alist of
 \(VERSION . EVENTS) with the events at each version in VERSIONS.
 
 BASE maps (TASK . FIELD) to (VALUE . IDS): the picked value and the IDs of
-the candidates behind it.  For a task in PLACES they are taken at the
+the candidates behind it.  It maps (conflict TASK . FIELD) to t when those
+candidates are in conflict.  For a task in PLACES they are taken at the
 version of the file it sits in, or, when that version lacks the task, at the
 version of another file that has it.  HOMES maps each task that the version
 of a file in VERSIONS placed in that file, by its `parent' chain, to that
@@ -41,19 +42,23 @@ a deleted task can be archived."
   (let ((base (make-hash-table :test #'equal))
         (homes (make-hash-table :test #'equal))
         (picked (mapcar (lambda (version)
-                          (cons version (org-tasksync-picked-view
-                                         (cdr (assoc version events-at)))))
+                          (let ((events (cdr (assoc version events-at))))
+                            (list version (org-tasksync-picked-view events)
+                                  (org-tasksync-conflicts events))))
                         (delete-dups (mapcar #'cdr versions))))
         (took (make-hash-table :test #'equal)))
     (cl-flet ((take (task version)
-                (pcase-let ((`(,view . ,ids) (cdr (assoc version picked))))
+                (pcase-let ((`((,view . ,ids) ,conflicts) (cdr (assoc version picked))))
                   (when-let* ((fields (gethash task view)))
                     (dolist (cell fields)
                       (let ((key (cons task (car cell))))
-                        (puthash key (cons (cdr cell) (gethash key ids)) base)))
+                        (puthash key (cons (cdr cell) (gethash key ids)) base)
+                        (puthash (cons 'conflict key)
+                                 (and (assq (car cell) (gethash task conflicts)) t)
+                                 base)))
                     (puthash task t took)))))
       (dolist (entry versions)
-        (pcase-let ((`(,view . ,_) (cdr (assoc (cdr entry) picked))))
+        (pcase-let ((`((,view . ,_) ,_) (cdr (assoc (cdr entry) picked))))
           (dolist (task (hash-table-keys view))
             (when (equal (org-tasksync--home task view) (car entry))
               (puthash task (car entry) homes)
@@ -66,14 +71,18 @@ a deleted task can be archived."
               (unless (gethash task took) (take task (cdr entry))))))))
     (cons base homes)))
 
-(defun org-tasksync-import-events (org-view base homes)
+(defun org-tasksync-import-events (org-view base homes &optional drawers)
   "Return the new events for the edits ORG-VIEW shows against BASE.
 BASE and HOMES come from `org-tasksync-base'.  A field whose value differs
 from BASE makes an event replacing BASE's IDs.  A task without BASE entries
 is new: each field makes an event replacing nothing.  A task in HOMES that
 ORG-VIEW lacks was deleted: it gets an `archived' event with value t, unless
 BASE already says t.  A present heading counts as `archived' nil, so one that
-the user moved back from an archive file makes an `archived' event setting nil."
+the user moved back from an archive file makes an `archived' event setting nil.
+DRAWERS maps each task to the fields that still have an item in its CONFLICT
+drawer.  A field that BASE has in conflict, whose value is unchanged but has
+no item left, makes an event with that value replacing BASE's IDs: the user
+kept the shown value."
   (let (events)
     (dolist (task (sort (hash-table-keys org-view) #'string<))
       (let ((fields (gethash task org-view)))
@@ -82,7 +91,10 @@ the user moved back from an archive file makes an `archived' event setting nil."
                  (cell (assq symbol fields))
                  (old (gethash (cons task symbol) base)))
             (when (and cell
-                       (not (and old (equal (car old) (cdr cell)))))
+                       (or (not (and old (equal (car old) (cdr cell))))
+                           (and drawers
+                                (gethash (cons 'conflict (cons task symbol)) base)
+                                (not (memq symbol (gethash task drawers))))))
               (push (org-tasksync-event-new task symbol (cdr cell) (cdr old))
                     events))))))
     (dolist (task (sort (hash-table-keys homes) #'string<))

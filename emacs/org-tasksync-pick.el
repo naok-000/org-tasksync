@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'org-tasksync-field)
 (require 'org-tasksync-event)
 
 (defun org-tasksync--newer-p (a b)
@@ -48,6 +49,33 @@ That is the one with the latest `at', or on equal `at' the greater `id'."
   (let ((first (org-tasksync-event-value (car cands))))
     (cl-notevery (lambda (e) (equal (org-tasksync-event-value e) first))
                  (cdr cands))))
+
+(defun org-tasksync-conflicts (events)
+  "Return a table of the conflicts in EVENTS.
+It maps each task ID that has a conflicting field to an alist of
+\(FIELD . OTHERS), in the order of `org-tasksync-fields'.  OTHERS are the
+candidates of that field that are not shown and whose value differs from
+the shown one, the newest first."
+  (let ((table (make-hash-table :test #'equal)))
+    (maphash
+     (lambda (key cands)
+       (when (org-tasksync-conflict-p cands)
+         (let ((shown (org-tasksync-event-value (car cands))))
+           (push (cons (cdr key)
+                       (cl-remove-if (lambda (e) (equal (org-tasksync-event-value e) shown))
+                                     (cdr cands)))
+                 (gethash (car key) table)))))
+     (org-tasksync-candidates events))
+    (maphash (lambda (task items)
+               (puthash task
+                        (sort items (lambda (a b)
+                                      (< (cl-position (car a) org-tasksync-fields
+                                                      :key #'org-tasksync-field-symbol)
+                                         (cl-position (car b) org-tasksync-fields
+                                                      :key #'org-tasksync-field-symbol))))
+                        table))
+             table)
+    table))
 
 (defun org-tasksync-picked-view (events)
   "Return (VIEW . IDS) for EVENTS.

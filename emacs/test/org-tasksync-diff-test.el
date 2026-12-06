@@ -140,5 +140,57 @@
     (should (= 0 (hash-table-count (car res))))
     (should (= 0 (hash-table-count (cdr res))))))
 
+(ert-deftest org-tasksync-base-flags-fields-whose-candidates-conflict ()
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
+                       (org-tasksync-test--event "e2" "a" 'title "B")
+                       (org-tasksync-test--event "e3" "a" 'todo "TODO")
+                       (org-tasksync-test--event "e4" "a" 'todo "TODO")
+                       (org-tasksync-test--event "e5" "a" 'parent "file:a.org")))
+         (base (car (org-tasksync-base (org-tasksync-test--homes '("a" . "file:a.org"))
+                                       '(("file:a.org" . "v")) `(("v" . ,events))))))
+    (should (gethash '(conflict "a" . title) base))
+    (should-not (gethash '(conflict "a" . todo) base))
+    (should-not (gethash '(conflict "a" . parent) base))))
+
+(defun org-tasksync-test--drawers (&rest entries)
+  "Build a drawers table from ENTRIES, each (TASK . FIELDS)."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (entry entries) (puthash (car entry) (cdr entry) table))
+    table))
+
+(ert-deftest org-tasksync-import-conflict-item-gone-keeps-the-value-replacing-every-id ()
+  (let* ((view (org-tasksync-test--view '("t1" (title . "A") (todo . "TODO"))))
+         (base (org-tasksync-test--base '(("t1" . title) "A" "e1" "e2")
+                                        '((conflict "t1" . title) . t)
+                                        '(("t1" . todo) "TODO" "e3")))
+         (events (org-tasksync-import-events view base (org-tasksync-test--none)
+                                             (org-tasksync-test--drawers))))
+    (should (= (length events) 1))
+    (should (eq (org-tasksync-event-field (car events)) 'title))
+    (should (equal (org-tasksync-event-value (car events)) "A"))
+    (should (equal (org-tasksync-event-replaces (car events)) '("e1" "e2")))))
+
+(ert-deftest org-tasksync-import-conflict-item-still-there-makes-no-event ()
+  (let ((view (org-tasksync-test--view '("t1" (title . "A"))))
+        (base (org-tasksync-test--base '(("t1" . title) "A" "e1" "e2")
+                                       '((conflict "t1" . title) . t))))
+    (should-not (org-tasksync-import-events
+                 view base (org-tasksync-test--none)
+                 (org-tasksync-test--drawers '("t1" title))))))
+
+(ert-deftest org-tasksync-import-edited-conflicting-field-replaces-every-id ()
+  (let* ((view (org-tasksync-test--view '("t1" (title . "C"))))
+         (base (org-tasksync-test--base '(("t1" . title) "A" "e1" "e2")
+                                        '((conflict "t1" . title) . t)))
+         (events (org-tasksync-import-events view base (org-tasksync-test--none)
+                                             (org-tasksync-test--drawers '("t1" title)))))
+    (should (equal (org-tasksync-event-replaces (car events)) '("e1" "e2")))))
+
+(ert-deftest org-tasksync-import-unconflicted-field-without-an-item-makes-no-event ()
+  (let ((view (org-tasksync-test--view '("t1" (title . "A"))))
+        (base (org-tasksync-test--base '(("t1" . title) "A" "e1" "e2"))))
+    (should-not (org-tasksync-import-events
+                 view base (org-tasksync-test--none) (org-tasksync-test--drawers)))))
+
 (provide 'org-tasksync-diff-test)
 ;;; org-tasksync-diff-test.el ends here

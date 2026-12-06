@@ -92,5 +92,25 @@ Expected values are decoded like event values: null and false are nil."
     (should (equal (org-tasksync-test--results events)
                    (org-tasksync-test--expected-rows (cdr vec))))))
 
+(defun org-tasksync-test--ev (id field value at &optional replaces)
+  "Return an event with ID for FIELD of task t1, made at AT on device dev-ID."
+  (org-tasksync-event-create :id id :task "t1" :field field :value value
+                             :replaces replaces :at at :device (concat "dev-" id)))
+
+(ert-deftest org-tasksync-conflicts-lists-the-other-values-of-conflicting-fields ()
+  (let* ((table (org-tasksync-conflicts
+                 (list (org-tasksync-test--ev "a" 'title "A" "2026-12-06T01:00:00.000Z")
+                       (org-tasksync-test--ev "b" 'title "B" "2026-12-06T02:00:00.000Z")
+                       (org-tasksync-test--ev "c" 'todo "TODO" "2026-12-06T01:00:00.000Z"))))
+         (items (gethash "t1" table)))
+    (should (equal (mapcar #'car items) '(title)))
+    (should (equal (mapcar #'org-tasksync-event-id (cdar items)) '("a")))))
+
+(ert-deftest org-tasksync-conflicts-ignores-candidates-with-the-same-value ()
+  (should (= 0 (hash-table-count
+                (org-tasksync-conflicts
+                 (list (org-tasksync-test--ev "a" 'title "A" "2026-12-06T01:00:00.000Z")
+                       (org-tasksync-test--ev "b" 'title "A" "2026-12-06T02:00:00.000Z")))))))
+
 (provide 'org-tasksync-pick-test)
 ;;; org-tasksync-pick-test.el ends here

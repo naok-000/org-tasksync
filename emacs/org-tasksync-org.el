@@ -85,9 +85,13 @@ other files, even when it ends in `.org'.  Agenda files outside
   "\\(SCHEDULED\\|DEADLINE\\|CLOSED\\):[ \t]*\\(<[^>\n]*>\\|\\[[^]\n]*\\]\\)"
   "Regexp matching one keyword and timestamp of a planning line.")
 
-(defconst org-tasksync-org--logbook-re
-  "^[ \t]*:LOGBOOK:[ \t]*\n\\(?:.*\n\\)*?[ \t]*:END:[ \t]*\\(?:\n\\|\\'\\)"
-  "Regexp matching a LOGBOOK drawer.")
+(defconst org-tasksync-org--drawers-re
+  "^[ \t]*:\\(?:LOGBOOK\\|CONFLICT\\):[ \t]*\n\\(?:.*\n\\)*?[ \t]*:END:[ \t]*\\(?:\n\\|\\'\\)"
+  "Regexp matching a LOGBOOK or CONFLICT drawer, which are not part of the body.")
+
+(defconst org-tasksync-org--conflict-re
+  "^[ \t]*:CONFLICT:[ \t]*\n\\(?:.*\n\\)*?[ \t]*:END:[ \t]*\\(?:\n\\|\\'\\)"
+  "Regexp matching a CONFLICT drawer.")
 
 ;;; The heading line
 
@@ -311,19 +315,19 @@ next heading."
                   (point-max))))))
 
 (defun org-tasksync-org--read-body ()
-  "Return the body text without LOGBOOK drawers."
+  "Return the body text without LOGBOOK and CONFLICT drawers."
   (let ((bounds (org-tasksync-org--body-bounds)))
     (replace-regexp-in-string
-     org-tasksync-org--logbook-re ""
+     org-tasksync-org--drawers-re ""
      (buffer-substring-no-properties (car bounds) (cdr bounds)))))
 
 (defun org-tasksync-org--write-body (value)
-  "Replace the body with VALUE, keeping the LOGBOOK drawers."
+  "Replace the body with VALUE, keeping the LOGBOOK and CONFLICT drawers."
   (org-tasksync-org--ensure-newline)
   (let* ((bounds (org-tasksync-org--body-bounds))
          (old (buffer-substring-no-properties (car bounds) (cdr bounds)))
          (logbooks (let ((start 0) found)
-                     (while (string-match org-tasksync-org--logbook-re old start)
+                     (while (string-match org-tasksync-org--drawers-re old start)
                        (push (match-string 0 old) found)
                        (setq start (match-end 0)))
                      (apply #'concat (nreverse found))))
@@ -336,6 +340,75 @@ next heading."
       (delete-region (car bounds) (cdr bounds))
       (goto-char (car bounds))
       (insert text))))
+
+;;; Conflict drawer
+
+(defvar org-tasksync-org--conflicts nil
+  "While writing: the conflicts table of `org-tasksync-conflicts', or nil.
+Nil means the CONFLICT drawers are left as they are.")
+
+(defun org-tasksync-org--conflict-bounds ()
+  "Return (BEG . END) of the CONFLICT drawer in the body at point, or nil."
+  (let ((bounds (org-tasksync-org--body-bounds)))
+    (save-excursion
+      (goto-char (car bounds))
+      (when (re-search-forward org-tasksync-org--conflict-re (cdr bounds) t)
+        (cons (match-beginning 0) (match-end 0))))))
+
+(defun org-tasksync-org--read-conflict-fields ()
+  "Return the symbols of the fields that have an item in the CONFLICT drawer."
+  (when-let* ((bounds (org-tasksync-org--conflict-bounds)))
+    (let ((text (buffer-substring-no-properties (car bounds) (cdr bounds)))
+          (start 0) fields)
+      (while (string-match "^- \\([a-z]+\\) (" text start)
+        (cl-pushnew (intern (match-string 1 text)) fields)
+        (setq start (match-end 0)))
+      (nreverse fields))))
+
+(defun org-tasksync-org--show-value (field value)
+  "Return VALUE of FIELD as text for a CONFLICT item."
+  (cond ((eq field 'archived) (if value "true" "false"))
+        ((eq field 'tags) (if value (mapconcat #'identity value ":") "(none)"))
+        ((null value) "(none)")
+        (t (let ((text (string-remove-suffix "\n" value)))
+             (if (string-empty-p text) "(empty)" text)))))
+
+(defun org-tasksync-org--conflict-text (items)
+  "Return the CONFLICT drawer for ITEMS, an alist of (FIELD . EVENTS)."
+  (concat
+   ":CONFLICT:\n"
+   (mapconcat
+    (lambda (item)
+      (mapconcat
+       (lambda (e)
+         (let ((lines (split-string (org-tasksync-org--show-value
+                                     (car item) (org-tasksync-event-value e))
+                                    "\n")))
+           (concat (format "- %s (%s, %s) :: %s\n" (car item)
+                           (org-tasksync-event-device e)
+                           (format-time-string "%Y-%m-%d %H:%M"
+                                               (date-to-time (org-tasksync-event-at e)))
+                           (car lines))
+                   (mapconcat (lambda (l) (concat "  " l "\n")) (cdr lines) ""))))
+       (cdr item) ""))
+    items "")
+   ":END:\n"))
+
+(defun org-tasksync-org--write-conflicts ()
+  "Make the CONFLICT drawer of the heading at point match its conflicts.
+Nothing changes when the drawer already reads as it should, or when there
+is no conflicts table."
+  (when org-tasksync-org--conflicts
+    (let* ((items (gethash (org-tasksync-org--id) org-tasksync-org--conflicts))
+           (text (and items (org-tasksync-org--conflict-text items)))
+           (old (org-tasksync-org--conflict-bounds)))
+      (unless (equal text (and old (buffer-substring-no-properties (car old) (cdr old))))
+        (org-tasksync-org--ensure-newline)
+        (save-excursion
+          (when old (delete-region (car old) (cdr old)))
+          (when text
+            (goto-char (car (org-tasksync-org--body-bounds)))
+            (insert text)))))))
 
 ;;; Buffers
 
@@ -453,12 +526,15 @@ buffer gaining unsaved changes."
            when reader collect (cons (org-tasksync-field-symbol field) (funcall reader))))
 
 (defun org-tasksync-org-read (files)
-  "Return (VIEW . PLACES) for FILES, a list of file names.
+  "Return (VIEW PLACES DRAWERS) for FILES, a list of file names.
 VIEW maps each task ID to an alist of (FIELD . VALUE).  PLACES maps each task
-ID to the `file:NAME' of the file it sits in.  A heading without `:ID:' gets
-a new one first, and the buffer is saved if it had no unsaved changes before."
+ID to the `file:NAME' of the file it sits in.  DRAWERS maps each task ID whose
+CONFLICT drawer has items to the fields that have an item.  A heading without
+`:ID:' gets a new one first, and the buffer is saved if it had no unsaved
+changes before."
   (let ((view (make-hash-table :test #'equal))
-        (places (make-hash-table :test #'equal)))
+        (places (make-hash-table :test #'equal))
+        (drawers (make-hash-table :test #'equal)))
     (dolist (file files)
       (when (file-exists-p file)
         (with-current-buffer (org-tasksync-org--buffer file)
@@ -469,10 +545,12 @@ a new one first, and the buffer is saved if it had no unsaved changes before."
                (unless (org-tasksync-org--id)
                  (org-entry-put nil "ID" (org-tasksync--uuid)))
                (puthash (org-tasksync-org--id) (org-tasksync-org--read-heading) view)
-               (puthash (org-tasksync-org--id) key places)))
+               (puthash (org-tasksync-org--id) key places)
+               (when-let* ((fields (org-tasksync-org--read-conflict-fields)))
+                 (puthash (org-tasksync-org--id) fields drawers))))
             (when (and (not was-modified) (buffer-modified-p))
               (org-tasksync-org--save (current-buffer)))))))
-    (cons view places)))
+    (list view places drawers)))
 
 ;;; Write
 
@@ -480,7 +558,8 @@ a new one first, and the buffer is saved if it had no unsaved changes before."
   "Write the values in FIELDS, an alist, that differ from the heading at point.
 `parent' is left to `org-tasksync-org--write-parent', which moves text across
 the whole buffer, and `archived' to `org-tasksync-org--write-archived', which
-removes the subtree; both run after all headings are visited."
+removes the subtree; both run after all headings are visited.  The CONFLICT
+drawer is written last."
   (dolist (field org-tasksync-fields)
     (let* ((symbol (org-tasksync-field-symbol field))
            (writer (org-tasksync-field-writer field))
@@ -488,7 +567,8 @@ removes the subtree; both run after all headings are visited."
            (cell (assq symbol fields)))
       (when (and cell writer (not (memq symbol '(parent archived)))
                  (not (equal (funcall reader) (cdr cell))))
-        (funcall writer (cdr cell))))))
+        (funcall writer (cdr cell)))))
+  (org-tasksync-org--write-conflicts))
 
 (defun org-tasksync-org--find-id (id)
   "Move point to the heading with ID in the current buffer, or return nil."
@@ -524,7 +604,7 @@ PARENT is the parent's task ID, or nil for a top-level heading."
             (goto-char start)
             (org-tasksync-org--apply fields)))))))
 
-(defun org-tasksync-org-write (files view version)
+(defun org-tasksync-org-write (files view version &optional conflicts)
   "Write VIEW into FILES, a list of file names, and mark them as VERSION.
 Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
@@ -534,10 +614,14 @@ whose `archived' is t are not inserted, and a heading that is present is
 archived with `org-archive-subtree' after the moves.  A heading whose
 `parent' differs is moved with its subtree (see
 `org-tasksync-org--write-parent').  The `#+TASKSYNC:' line of each file is
-set to VERSION, unless that is nil.
+set to VERSION, unless that is nil.  CONFLICTS is the table of
+`org-tasksync-conflicts': each task's CONFLICT drawer is made to match it,
+and is removed when the task has no conflict.  When CONFLICTS is nil the
+drawers are left alone.
 The caller has checked that no file has unsaved changes; this writes
 unconditionally."
-  (let ((buffers (mapcar #'org-tasksync-org--buffer files))
+  (let ((org-tasksync-org--conflicts conflicts)
+        (buffers (mapcar #'org-tasksync-org--buffer files))
         (ticks (make-hash-table :test #'eq))
         (tops (make-hash-table :test #'equal))
         (owner (make-hash-table :test #'equal))
