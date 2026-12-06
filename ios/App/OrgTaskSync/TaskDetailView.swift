@@ -15,53 +15,68 @@ struct TaskDetailView: View {
         }
     }
 
+    /// Where the task sits, one level up: its file or its parent's title.
+    private func place(_ task: TaskItem) -> String? {
+        switch task.parent {
+        case .file(let f): return "In \(f)"
+        case .task(let p): return app.model.tasks[p].map { "Under \($0.title)" }
+        }
+    }
+
     private func content(_ task: TaskItem) -> some View {
         let conflicts = app.model.conflictList().first { $0.task.id == id }?.fields ?? []
-        return List {
+        return Form {
             ForEach(conflicts, id: \.field) { ConflictSection(taskID: id, conflict: $0) }
 
-            Section("Title") {
+            Section {
                 CommitTextField("Title", value: task.title) { text in
                     if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                         app.edit { try app.editor.setTitle(id, text) }
                     }
                 }
+                .font(.title3.weight(.semibold))
+            } footer: {
+                if let place = place(task) { Text(place) }
             }
 
             Section {
                 Picker(
-                    "Keyword",
                     selection: Binding(
                         get: { task.todo },
                         set: { k in app.edit { try app.editor.setTodo(id, k) } })
                 ) {
                     Text("None").tag(String?.none)
                     ForEach(app.todoKeywords, id: \.self) { Text($0).tag(String?.some($0)) }
+                } label: {
+                    Label("Keyword", systemImage: "checklist")
                 }
                 Picker(
-                    "Priority",
                     selection: Binding(
                         get: { task.priority },
                         set: { p in app.edit { try app.editor.setPriority(id, p) } })
                 ) {
                     Text("None").tag(Priority?.none)
                     ForEach(Priority.allCases, id: \.self) { Text($0.rawValue).tag(Priority?.some($0)) }
+                } label: {
+                    Label("Priority", systemImage: "exclamationmark.circle")
                 }
-                LabeledContent("Tags") {
+                LabeledContent {
                     CommitTextField("None", value: task.tags.joined(separator: " ")) { text in
                         let tags = text.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
                         app.edit { try app.editor.setTags(id, tags) }
                     }
                     .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.never)
+                } label: {
+                    Label("Tags", systemImage: "tag")
                 }
             }
 
-            Section("Dates") {
-                DateRow(title: "Scheduled", stamp: task.scheduled) { stamp in
+            Section {
+                DateRow(title: "Scheduled", symbol: "calendar", stamp: task.scheduled) { stamp in
                     app.edit { try app.editor.setScheduled(id, stamp) }
                 }
-                DateRow(title: "Deadline", stamp: task.deadline) { stamp in
+                DateRow(title: "Deadline", symbol: "flag", stamp: task.deadline) { stamp in
                     app.edit { try app.editor.setDeadline(id, stamp) }
                 }
             }
@@ -73,8 +88,8 @@ struct TaskDetailView: View {
             }
 
             Section {
-                NavigationLink("Move") { MoveView(id: id) }
-                Button("Add child", systemImage: "plus") { addingChild = true }
+                NavigationLink { MoveView(id: id) } label: { Label("Move", systemImage: "folder") }
+                Button("Add Child", systemImage: "plus") { addingChild = true }
                 if task.archived {
                     Button("Unarchive", systemImage: "tray.and.arrow.up") {
                         app.edit { try app.editor.unarchive(id) }
@@ -103,31 +118,40 @@ private struct ConflictSection: View {
     var body: some View {
         Section {
             ForEach(conflict.candidates, id: \.eventID) { candidate in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(describe(candidate.value))
-                        .font(.body)
-                    Text("\(candidate.device) · \(candidate.at.display)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(describe(candidate.value))
+                        Text(origin(candidate))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                     Button("Keep this") {
                         app.edit {
                             try app.editor.resolve(taskID, conflict.field, choosing: candidate.eventID)
                         }
                     }
                     .buttonStyle(.bordered)
-                    .padding(.top, 2)
                 }
-                .padding(.vertical, 2)
-                .listRowBackground(Color.orange.opacity(0.15))
             }
         } header: {
-            Label("Conflict in \(conflict.field.rawValue.capitalized)", systemImage: "exclamationmark.triangle.fill")
-                .font(.headline)
-                .foregroundStyle(.orange)
-                .textCase(nil)
+            Label {
+                Text("Conflict in \(conflict.field.rawValue.capitalized)")
+                    .foregroundStyle(.primary)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+            .font(.headline)
+            .textCase(nil)
         } footer: {
-            Text("Edits made on different devices disagree. Keep the value you want.")
+            Text("This field was changed on more than one device. Keep the value you want.")
         }
+    }
+
+    private func origin(_ candidate: ConflictCandidate) -> String {
+        let parts = [candidate.device, candidate.at.display] + (candidate.isShown ? ["Shown"] : [])
+        return parts.joined(separator: " · ")
     }
 
     private func describe(_ value: FieldValue) -> String {
@@ -185,6 +209,7 @@ struct CommitTextField: View {
 /// SCHEDULED or DEADLINE: a date picker with a clear button, or a button to set one.
 private struct DateRow: View {
     let title: String
+    let symbol: String
     let stamp: OrgTimestamp?
     let set: (OrgTimestamp?) -> Void
 
@@ -192,11 +217,13 @@ private struct DateRow: View {
         if let stamp {
             HStack {
                 DatePicker(
-                    title,
                     selection: Binding(
                         get: { stamp.dayStart },
                         set: { set(OrgTimestamp(date: $0, keepingTimeOf: stamp)) }),
-                    displayedComponents: .date)
+                    displayedComponents: .date
+                ) {
+                    Label(title, systemImage: symbol)
+                }
                 if let t = stamp.timeText {
                     Text(t).foregroundStyle(.secondary)
                 }
@@ -206,7 +233,7 @@ private struct DateRow: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            Button("Set \(title)", systemImage: "calendar.badge.plus") {
+            Button("Set \(title)", systemImage: symbol) {
                 set(OrgTimestamp(date: Date(), keepingTimeOf: nil))
             }
         }
