@@ -1,0 +1,53 @@
+{
+  "description": "An edit that lists both sides of a conflict in replaces ends the conflict.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "Buy milk",
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "Buy oat milk",
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "Buy soy milk",
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:05:00.000Z",
+      "device": "iphone"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "Buy oat and soy milk",
+      "replaces": [
+        "00000000-0000-4000-8000-000000000002",
+        "00000000-0000-4000-8000-000000000003"
+      ],
+      "at": "2026-12-06T10:10:00.000Z",
+      "device": "mac"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "shown": "Buy oat and soy milk",
+      "conflict": false,
+      "others": []
+    }
+  ]
+}

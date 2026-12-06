@@ -1,0 +1,50 @@
+{
+  "description": "Three concurrent edits of tags: the latest is shown, the others are listed latest first. Tags are lists, compared by value.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "value": [],
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "value": ["home"],
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:01:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "value": ["errand", "home"],
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:03:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "value": [],
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:02:00.000Z",
+      "device": "mac"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "shown": ["errand", "home"],
+      "conflict": true,
+      "others": [[], ["home"]]
+    }
+  ]
+}

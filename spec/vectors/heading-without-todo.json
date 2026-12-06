@@ -1,0 +1,167 @@
+{
+  "description": "A heading with todo null is a task like any other, and has a child task linked by parent. Empty tags and false archived are values.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "parent item 1",
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "todo",
+      "value": null,
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "value": [],
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "archived",
+      "value": false,
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "value": "file:inbox.org",
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "title",
+      "value": "child todo 1",
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "todo",
+      "value": "TODO",
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "tags",
+      "value": [],
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "archived",
+      "value": false,
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000001",
+      "replaces": [],
+      "at": "2026-12-06T09:00:00.000Z",
+      "device": "mac"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "shown": "parent item 1",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "todo",
+      "shown": null,
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "tags",
+      "shown": [],
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "archived",
+      "shown": false,
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "shown": "file:inbox.org",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "title",
+      "shown": "child todo 1",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "todo",
+      "shown": "TODO",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "tags",
+      "shown": [],
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "archived",
+      "shown": false,
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000001",
+      "conflict": false,
+      "others": []
+    }
+  ]
+}

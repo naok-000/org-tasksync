@@ -1,0 +1,23 @@
+{
+  "description": "A single event for one field is shown, with no conflict.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "value": "Buy milk",
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "title",
+      "shown": "Buy milk",
+      "conflict": false,
+      "others": []
+    }
+  ]
+}

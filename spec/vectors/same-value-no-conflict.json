@@ -1,0 +1,41 @@
+{
+  "description": "Concurrent edits that give the same value are not a conflict.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "priority",
+      "value": null,
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "priority",
+      "value": "A",
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:01:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "priority",
+      "value": "A",
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:02:00.000Z",
+      "device": "iphone"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "priority",
+      "shown": "A",
+      "conflict": false,
+      "others": ["A"]
+    }
+  ]
+}
