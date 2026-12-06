@@ -97,5 +97,23 @@
     (let ((back (org-tasksync-event-read (org-tasksync-event-write a))))
       (should (equal back a)))))
 
+(defconst org-tasksync-test--lines-file
+  (expand-file-name "../../spec/lines/events.jsonl"
+                    (file-name-directory (or load-file-name buffer-file-name))))
+
+(ert-deftest org-tasksync-canonical-lines-round-trip-byte-for-byte ()
+  "Every line of spec/lines/events.jsonl is what the writer makes of it.
+The writer returns UTF-8 bytes, so the file is read as bytes too."
+  (let ((bytes (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (insert-file-contents-literally org-tasksync-test--lines-file)
+                 (buffer-string)))
+        (written nil))
+    (dolist (line (split-string bytes "\n" t))
+      (push (org-tasksync-event-write (org-tasksync-event-read line)) written)
+      (should (equal (car written) line)))
+    (should (equal (mapconcat (lambda (l) (concat l "\n")) (nreverse written) "")
+                   bytes))))
+
 (provide 'org-tasksync-event-test)
 ;;; org-tasksync-event-test.el ends here
