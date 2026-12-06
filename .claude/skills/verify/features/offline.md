@@ -17,7 +17,7 @@
 Preconditions: the baseline of `README.md`.
 
 - **Go offline.** `mv "$RUN/store.git" "$RUN/store.away"`.
-- **offline-report.** On mac: edit the title, `C-x C-s`, `M-x`, `-l org-tasksync-sync`, `Enter`. The echo area shows `org-tasksync: store failed: ...`.
+- **offline-report.** On mac: edit the title, `C-x C-s`, `M-x`, `-l org-tasksync-sync`, `Enter`. The echo area shows `org-tasksync: sync stopped: ...`.
 - **offline-keep.** `cat` of mac's org file shows the edit and the same `#+TASKSYNC:` line as before the sync.
 - **Come back.** `mv "$RUN/store.away" "$RUN/store.git"`.
 - **offline-deliver.** Sync mac, then sync linux. linux shows the edited title.
