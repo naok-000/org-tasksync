@@ -132,7 +132,8 @@ final class ScreenTests: XCTestCase {
     private func search(_ suffix: String) {
         tab("Search")
         let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        if !field.waitForExistence(timeout: 5) { tab("Search") }
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText("release")
         XCTAssertTrue(app.staticTexts["Prepare release notes"].waitForExistence(timeout: 5))

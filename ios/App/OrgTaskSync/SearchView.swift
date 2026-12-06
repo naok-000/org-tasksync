@@ -21,18 +21,18 @@ struct SearchView: View {
 
     var body: some View {
         NavigationStack {
-            let results = results
+            let found = results
             List {
-                if !results.active.isEmpty {
+                if !found.active.isEmpty {
                     Section("Tasks") {
-                        ForEach(results.active, id: \.id) { task in
+                        ForEach(found.active, id: \.id) { task in
                             NavigationLink(value: task.id) { TaskRow(task: task) }
                         }
                     }
                 }
-                if !results.archived.isEmpty {
+                if !found.archived.isEmpty {
                     Section("Archived") {
-                        ForEach(results.archived, id: \.id) { task in
+                        ForEach(found.archived, id: \.id) { task in
                             NavigationLink(value: task.id) { TaskRow(task: task) }
                         }
                     }
@@ -43,7 +43,7 @@ struct SearchView: View {
                     ContentUnavailableView(
                         "Search Tasks", systemImage: "magnifyingglass",
                         description: Text("Find a task by its title, a tag, or its notes."))
-                } else if results.active.isEmpty && results.archived.isEmpty {
+                } else if found.active.isEmpty && found.archived.isEmpty {
                     ContentUnavailableView.search(text: query)
                 }
             }
