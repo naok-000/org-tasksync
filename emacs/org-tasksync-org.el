@@ -374,7 +374,9 @@ Nil means the CONFLICT drawers are left as they are.")
              (if (string-empty-p text) "(empty)" text)))))
 
 (defun org-tasksync-org--conflict-text (items)
-  "Return the CONFLICT drawer for ITEMS, an alist of (FIELD . EVENTS)."
+  "Return the CONFLICT drawer for ITEMS, an alist of (FIELD . EVENTS).
+Every line after the first of a value starts with two spaces and a bar, so
+no line of a value can read as `:END:', a drawer or a heading."
   (concat
    ":CONFLICT:\n"
    (mapconcat
@@ -389,7 +391,8 @@ Nil means the CONFLICT drawers are left as they are.")
                            (format-time-string "%Y-%m-%d %H:%M"
                                                (date-to-time (org-tasksync-event-at e)))
                            (car lines))
-                   (mapconcat (lambda (l) (concat "  " l "\n")) (cdr lines) ""))))
+                   (mapconcat (lambda (l) (concat (if (string-empty-p l) "  |" (concat "  | " l)) "\n"))
+                              (cdr lines) ""))))
        (cdr item) ""))
     items "")
    ":END:\n"))

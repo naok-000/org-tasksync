@@ -541,13 +541,36 @@ Body text
        `(title ,(org-tasksync-test--cev 'title ""))))
      (should (equal (org-tasksync-test--slurp a)
                     (concat "* T\n:PROPERTIES:\n:ID: m1\n:END:\n:CONFLICT:\n"
-                            "- body (mac, 2026-12-06 10:00) :: line one\n  \n  line three\n"
+                            "- body (mac, 2026-12-06 10:00) :: line one\n  |\n  | line three\n"
                             "- todo (iphone, 2026-12-06 10:00) :: (none)\n"
                             "- tags (iphone, 2026-12-06 10:00) :: a:b\n"
                             "- title (iphone, 2026-12-06 10:00) :: (empty)\n:END:\nmine\n")))
      (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
        (should (equal (gethash "m1" drawers) '(body todo tags title)))
        (should (equal (cdr (assq 'body (gethash "m1" view))) "mine\n"))))))
+
+(ert-deftest org-tasksync-org-write-conflict-drawer-is-safe-for-any-value ()
+  (org-tasksync-test--utc
+   (let* ((value "first\n:END:\n* not a heading\n:LOGBOOK:\n\nlast\n")
+          (text (concat "* T\n:PROPERTIES:\n:ID: m1\n:END:\n:CONFLICT:\n"
+                        "- body (iphone, 2026-12-06 10:00) :: first\n"
+                        "  | :END:\n  | * not a heading\n  | :LOGBOOK:\n  |\n  | last\n"
+                        ":END:\nmine\n")))
+     (org-tasksync-test--with-files ((a "* T\n:PROPERTIES:\n:ID: m1\n:END:\nmine\n"))
+       (let ((table (org-tasksync-test--ctable
+                     `(body ,(org-tasksync-test--cev 'body value)))))
+         (org-tasksync-org-write (list a) (car (org-tasksync-org-read (list a))) nil table)
+         (should (equal (org-tasksync-test--slurp a) text))
+         (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
+           (should (equal (gethash "m1" drawers) '(body)))
+           (should (equal (cdr (assq 'body (gethash "m1" view))) "mine\n"))
+           (org-tasksync-org-write (list a) view nil)
+           (should (equal (org-tasksync-test--slurp a) text))
+           (org-tasksync-org-write (list a) view nil table)
+           (should (equal (org-tasksync-test--slurp a) text))
+           (org-tasksync-org-write (list a) view nil (make-hash-table :test #'equal))
+           (should (equal (org-tasksync-test--slurp a)
+                          "* T\n:PROPERTIES:\n:ID: m1\n:END:\nmine\n"))))))))
 
 (provide 'org-tasksync-org-test)
 ;;; org-tasksync-org-test.el ends here

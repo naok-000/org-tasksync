@@ -862,7 +862,7 @@ The edit of `linux' is the later one, so both files show `Write linux'."
           (should (string-match-p "^linux body\n" text))
           (should (equal (org-tasksync-test--drawer text)
                          (concat ":CONFLICT:\n" (org-tasksync-test--item 'body "mac one\nmac two\n")
-                                 "mac one\n  mac two\n:END:\n"))))))
+                                 "mac one\n  | mac two\n:END:\n"))))))
     (let ((candidates (org-tasksync-test--candidate-ids 'body)))
       (org-tasksync-test--as mac
         (org-tasksync-test--edit "todo.org" "linux body" "merged body" t))
@@ -879,6 +879,45 @@ The edit of `linux' is the later one, so both files show `Write linux'."
                                       :key #'org-tasksync-event-value :test #'equal)))
                            #'string<)
                      candidates)))))
+
+(ert-deftest org-tasksync-sync-resolves-a-body-conflict-with-awkward-lines-by-deleting-the-item ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "Body text\n"
+                               "mac\n:END:\n*bold* not a heading\n\n:LOGBOOK:\nlast\n" t))
+    (org-tasksync-test--later)
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "todo.org" "Body text\n" "linux body\n" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (let ((text (org-tasksync-test--todo)))
+          (should (string-match-p "^linux body\n" text))
+          (should (string-match-p "^  | :END:\n  | \\*bold\\* not a heading\n  |\n  | :LOGBOOK:\n  | last\n:END:\n"
+                                  (org-tasksync-test--drawer text))))))
+    (should-not (cl-find-if (lambda (e) (and (stringp (org-tasksync-event-value e))
+                                             (string-match-p "linux body" (org-tasksync-event-value e))
+                                             (string-match-p "CONFLICT\\|bold"
+                                                             (org-tasksync-event-value e))))
+                            (org-tasksync-test--events 'body)))
+    (let ((candidates (org-tasksync-test--candidate-ids 'body)))
+      (org-tasksync-test--as mac
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+          (goto-char (point-min))
+          (re-search-forward "^- body (")
+          (let ((beg (line-beginning-position)))
+            (re-search-forward "^:END:\n")
+            (delete-region beg (match-beginning 0)))
+          (let ((inhibit-message t)) (save-buffer))))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should (string-match-p "^linux body\n" (org-tasksync-test--todo)))
+          (should-not (string-match-p ":CONFLICT:\\|bold" (org-tasksync-test--todo)))))
+      (should-not (org-tasksync-test--conflicts 'body))
+      (should (= 2 (length candidates))))))
 
 (ert-deftest org-tasksync-sync-deleting-one-item-resolves-only-its-field ()
   (org-tasksync-test--with-two
