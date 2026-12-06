@@ -24,6 +24,7 @@ struct CaptureView: View {
     @State private var todo: String? = "TODO"
     @State private var scheduled: Date?
     @State private var deadline: Date?
+    @FocusState private var titleFocused: Bool
 
     /// `parent` is where the task goes, or nil for the inbox.
     init(parent: Parent?) {
@@ -35,34 +36,40 @@ struct CaptureView: View {
             Form {
                 Section {
                     TextField("Title", text: $title)
+                        .focused($titleFocused)
+                        .submitLabel(.done)
                 }
                 Section {
-                    Picker("Place", selection: $place) {
+                    Picker(selection: $place) {
                         Section("Files") {
                             ForEach(app.files, id: \.self) { Text($0).tag(Parent.file($0)) }
                         }
                         Section("Under task") {
                             ForEach(app.activeTasks, id: \.id) { Text($0.title).tag(Parent.task($0.id)) }
                         }
+                    } label: {
+                        Label("Place", systemImage: "folder")
                     }
-                    Picker("Keyword", selection: $todo) {
+                    Picker(selection: $todo) {
                         Text("None").tag(String?.none)
                         ForEach(app.todoKeywords, id: \.self) { Text($0).tag(String?.some($0)) }
+                    } label: {
+                        Label("Keyword", systemImage: "checklist")
                     }
                 }
-                Section("Dates") {
-                    OptionalDate(title: "Scheduled", date: $scheduled)
-                    OptionalDate(title: "Deadline", date: $deadline)
+                Section {
+                    OptionalDate(title: "Scheduled", symbol: "calendar", date: $scheduled)
+                    OptionalDate(title: "Deadline", symbol: "flag", date: $deadline)
                 }
             }
             .navigationTitle("New Task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel", systemImage: "xmark", role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
+                    Button("Add", systemImage: "checkmark", role: .confirm) {
                         app.edit {
                             _ = try app.editor.capture(
                                 title: title.trimmingCharacters(in: .whitespaces), in: place,
@@ -74,19 +81,22 @@ struct CaptureView: View {
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
+            .onAppear { titleFocused = true }
         }
+        .presentationDetents([.medium, .large])
     }
 }
 
 /// A toggle that reveals a date picker.
 private struct OptionalDate: View {
     let title: String
+    let symbol: String
     @Binding var date: Date?
 
     var body: some View {
-        Toggle(
-            title,
-            isOn: Binding(get: { date != nil }, set: { date = $0 ? Date() : nil }))
+        Toggle(isOn: Binding(get: { date != nil }, set: { date = $0 ? Date() : nil })) {
+            Label(title, systemImage: symbol)
+        }
         if let current = date {
             DatePicker(
                 "\(title) date",
