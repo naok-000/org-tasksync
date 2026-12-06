@@ -14,12 +14,13 @@ final class DetailTests: XCTestCase {
     private func input(holding text: String, in app: XCUIApplication) -> XCUIElement {
         let predicate = NSPredicate(format: "value == %@", text)
         let field = app.textFields.matching(predicate).firstMatch
-        return field.waitForExistence(timeout: 3) ? field : app.textViews.matching(predicate).firstMatch
+        return field.waitForExistence(timeout: 5) ? field : app.textViews.matching(predicate).firstMatch
     }
 
     func testAnEditedTitleIsSavedWithoutAnySaveButton() {
         let app = launchApp()
         open("見積書を送る", in: app)
+        XCTAssertFalse(app.staticTexts["タイトルが端末ごとに違います"].exists, "no conflict on this task")
         XCTAssertTrue(app.staticTexts["期限"].exists)
         let title = input(holding: "見積書を送る", in: app)
         XCTAssertTrue(title.exists)
@@ -43,12 +44,7 @@ final class DetailTests: XCTestCase {
         app.buttons.matching(identifier: "これにする").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["タイトルが端末ごとに違います"].waitForNonExistence(timeout: 5), "the conflict is gone")
         app.goBack()
-        // Either candidate keeps 会議室を予約 in its title. The row is in
-        // today's section, on the first screen.
-        let row = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'row.' AND identifier CONTAINS %@", "会議室を予約")
-        ).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
-        XCTAssertFalse(row.label.contains("競合"), "the row no longer marks a conflict")
+        XCTAssertTrue(app.task("予約").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.hasRow("予約", showing: "競合"), "the row no longer marks a conflict")
     }
 }

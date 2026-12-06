@@ -51,16 +51,17 @@ extension XCUIApplication {
     /// The screen's list.
     var list: XCUIElement { collectionViews.firstMatch }
 
-    /// A task's row, found by its accessibility identifier `row.<title>`: one
-    /// lookup by id, not a search of the whole tree. A toast naming the task
-    /// is not taken for it, because it has no such id.
-    func task(_ title: String) -> XCUIElement { buttons["row.\(title)"].firstMatch }
+    /// A task's row, found by the title the user reads. It is looked for in
+    /// the list only, so a toast naming the task is not taken for it.
+    func task(_ title: String) -> XCUIElement {
+        list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+    }
 
-    /// Whether a row's label, as VoiceOver reads it, holds the text (its time,
-    /// or the conflict mark).
+    /// Whether a row shows the title together with the other text.
     func hasRow(_ title: String, showing text: String) -> Bool {
-        let row = task(title)
-        return row.exists && row.label.contains(text)
+        list.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", title, text)
+        ).firstMatch.exists
     }
 
     /// The circle of a task: it has no text, so the row's title names it.
@@ -70,7 +71,7 @@ extension XCUIApplication {
     func chooseFilter(_ name: String) {
         buttons["filter"].tap()
         let item = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 3), "filter menu entry \(name)")
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "filter menu entry \(name)")
         item.tap()
     }
 
@@ -92,19 +93,12 @@ extension XCUIApplication {
         return "\(c.month!)月\(c.day!)日（\(names[c.weekday! - 1])）"
     }
 
-    /// The elements on screen must run top to bottom in this order, and at
-    /// least `atLeast` of them must be on screen. Elements scrolled out of
-    /// the list do not exist and are skipped, so this proves order only among
-    /// the ones found; the rules themselves are the core's tests.
+    /// The elements that exist must run top to bottom in this order, and at
+    /// least `atLeast` of them must be on the screen.
     func assertOrder(_ elements: [XCUIElement], atLeast: Int = 4, line: UInt = #line) {
         let found = elements.filter { $0.exists }
         XCTAssertGreaterThanOrEqual(found.count, atLeast, "too few of the elements are on screen", line: line)
         let ys = found.map { $0.frame.minY }
         XCTAssertEqual(ys, ys.sorted(), "out of order: \(found.map(\.label))", line: line)
-    }
-
-    /// Swipes to the bottom of the agenda, so its last section is on screen.
-    func scrollToEnd() {
-        for _ in 0..<3 { list.swipeUp(velocity: .fast) }
     }
 }

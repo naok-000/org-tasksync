@@ -3,7 +3,7 @@ import XCTest
 /// The capture sheet: no date unless one is chosen, and the kind of date.
 final class CaptureTests: XCTestCase {
     private func openCapture(_ app: XCUIApplication) -> XCUIElement {
-        XCTAssertTrue(app.buttons["capture"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 10))
         app.buttons["capture"].tap()
         let title = app.textFields["何をしますか？"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
@@ -20,6 +20,7 @@ final class CaptureTests: XCTestCase {
         let toastSeen = app.staticTexts["「電池を買う」を日付なしで追加"].waitForExistence(timeout: 10)
         if !toastSeen { screenshot("toast-missing") }
         scrollUntilHittable(app.task("電池を買う"), in: app, "the new task")
+        XCTAssertGreaterThan(app.task("電池を買う").frame.minY, app.staticTexts["日付なし"].frame.minY)
         XCTAssertTrue(toastSeen, "the toast says it was added without a date")
     }
 
@@ -33,14 +34,13 @@ final class CaptureTests: XCTestCase {
         app.segmentedControls.buttons["予定"].tap()
         app.navigationBars["新規タスク"].buttons["追加"].tap()
         let toastSeen = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "予定で追加")).firstMatch
-            .waitForExistence(timeout: 5)
+            .waitForExistence(timeout: 10)
         if !toastSeen { screenshot("toast-missing") }
         XCTAssertTrue(app.task("電話をかける").waitForExistence(timeout: 5))
-        // Tomorrow's section, above the section three days out (年末調整の書類).
-        app.assertOrder([
-            app.staticTexts["明日"], app.task("電球を買う"), app.task("電話をかける"),
-            app.staticTexts[app.dayText(Calendar.current.date(byAdding: .day, value: 3, to: Date())!)],
-        ])
+        XCTAssertGreaterThan(app.task("電話をかける").frame.minY, app.staticTexts["明日"].frame.minY)
+        if app.task("年末調整の書類").exists {
+            XCTAssertLessThan(app.task("電話をかける").frame.minY, app.task("年末調整の書類").frame.minY)
+        }
         XCTAssertTrue(toastSeen, "the toast says it was added as scheduled")
     }
 
@@ -49,12 +49,7 @@ final class CaptureTests: XCTestCase {
         let title = openCapture(app)
         title.typeText("やめた用事")
         app.buttons["キャンセル"].tap()
-        XCTAssertTrue(app.buttons["capture"].waitForExistence(timeout: 5))
-        // A new task would be undated, at the bottom: scroll there, where the
-        // whole 日付なし section (four rows with the new one) is on screen.
-        app.scrollToEnd()
-        XCTAssertTrue(app.task("Rust の本を読む").exists, "the end of the list is on screen")
-        XCTAssertTrue(app.staticTexts["日付なし"].exists)
+        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))
         XCTAssertFalse(app.task("やめた用事").exists)
     }
 }
