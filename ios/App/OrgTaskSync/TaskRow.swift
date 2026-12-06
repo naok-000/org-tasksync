@@ -45,7 +45,8 @@ struct PriorityMark: View {
 
 /// One task in a list: the title, with the agenda's time at its trailing
 /// end, then a quieter line with the keyword, priority, the agenda's note and
-/// the tags. At accessibility text sizes the time moves under the title.
+/// the tags. At accessibility text sizes the time moves under the title and
+/// the note and tags under the keyword.
 struct TaskRow: View {
     let task: TaskItem
     /// The agenda's time of day.
@@ -112,12 +113,20 @@ struct TaskRow: View {
 
     @ViewBuilder private var metaLine: some View {
         if task.todo != nil || task.priority != nil || detail != nil {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let todo = task.todo {
-                    KeywordBadge(keyword: todo)
-                }
-                if let priority = task.priority {
-                    PriorityMark(priority: priority)
+            let layout =
+                typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+            layout {
+                if task.todo != nil || task.priority != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let todo = task.todo {
+                            KeywordBadge(keyword: todo)
+                        }
+                        if let priority = task.priority {
+                            PriorityMark(priority: priority)
+                        }
+                    }
                 }
                 if let detail {
                     detail

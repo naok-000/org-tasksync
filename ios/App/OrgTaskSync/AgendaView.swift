@@ -4,6 +4,7 @@ import TaskSyncCore
 struct AgendaView: View {
     @Environment(AppModel.self) private var app
     @State private var capturing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct DayGroup: Identifiable {
         let id: String
@@ -61,7 +62,11 @@ struct AgendaView: View {
                             AgendaRow(item: item, isOverdue: section.id == "overdue")
                         }
                     } header: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        let layout =
+                            typeSize.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                        layout {
                             Text(section.title)
                             if let subtitle = section.subtitle {
                                 Text(subtitle)
