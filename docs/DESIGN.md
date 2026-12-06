@@ -169,7 +169,7 @@ The user gives only the store's address, such as the URL of an empty git reposit
 ### 5.1 Git
 
 - The repository holds one file per device, named `<device>.jsonl`, one event per line. Only that device writes to its file, and it only appends.
-- A version is the commit the remote branch points at.
+- The store uses the remote's default branch. If the remote has no commits yet, it uses `main`, whatever the device's own git settings say, so every device writes to the same branch. A version is the commit that branch points at.
 - Each device works in its own clone, which the package creates on setup in a cache folder named after the device and the repository URL. Deleting the clone is harmless; the next sync clones again.
 - `list()` fetches and reads every file at the fetched commit. Before accepting that commit, it checks that each file in it still starts with that file's content in the previously fetched commit, and that no file disappeared. If not, it reports the failure and keeps the previously fetched commit, so a rewritten history can never remove events.
 - `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts. If the push fails for any other reason, it drops the local commit and fails, so the clone never holds events the remote lacks.
