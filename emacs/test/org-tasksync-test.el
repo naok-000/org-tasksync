@@ -739,6 +739,230 @@ The task has its first `parent' event and the move, and nothing after."
         (should (equal text (org-tasksync-test--todo)))
         (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)))))
 
+
+(defun org-tasksync-test--todo ()
+  "Return the text of todo.org of the current device."
+  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
+
+(defun org-tasksync-test--drawer (text)
+  "Return the CONFLICT drawer of TEXT, or nil."
+  (and (string-match "^:CONFLICT:\n\\(?:.*\n\\)*?:END:\n" text) (match-string 0 text)))
+
+(defun org-tasksync-test--item (field value)
+  "Return the drawer item line of the store's candidate of FIELD with VALUE."
+  (let ((e (cl-find value (org-tasksync-test--events field)
+                    :key #'org-tasksync-event-value :test #'equal)))
+    (format "- %s (%s, %s) :: " field (org-tasksync-event-device e)
+            (format-time-string "%Y-%m-%d %H:%M" (date-to-time (org-tasksync-event-at e))))))
+
+(defun org-tasksync-test--delete-line (regexp)
+  "Delete the line matching REGEXP in todo.org of the current device and save."
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+    (goto-char (point-min))
+    (re-search-forward regexp)
+    (delete-region (line-beginning-position) (1+ (line-end-position)))
+    (let ((inhibit-message t)) (save-buffer))))
+
+(defmacro org-tasksync-test--sync-both ()
+  "Sync `mac' then `linux'."
+  '(progn (org-tasksync-test--as mac (org-tasksync-test--sync))
+          (org-tasksync-test--as linux (org-tasksync-test--sync))))
+
+(defmacro org-tasksync-test--with-title-conflict (&rest body)
+  "Run BODY after both devices edited the title of Write and synced twice.
+The edit of `linux' is the later one, so both files show `Write linux'."
+  (declare (indent 0))
+  `(org-tasksync-test--with-two
+     (org-tasksync-test--as mac
+       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t))
+     (org-tasksync-test--later)
+     (org-tasksync-test--as linux
+       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write linux" t))
+     (org-tasksync-test--sync-both)
+     (org-tasksync-test--sync-both)
+     ,@body))
+
+(defun org-tasksync-test--candidate-ids (field)
+  "Return the IDs of the conflicting candidates of FIELD, sorted."
+  (sort (mapcar #'org-tasksync-event-id (car (org-tasksync-test--conflicts field))) #'string<))
+
+(ert-deftest org-tasksync-sync-shows-a-conflict-in-a-drawer-on-both-devices ()
+  (org-tasksync-test--with-title-conflict
+    (let ((item (concat (org-tasksync-test--item 'title "Write mac") "Write mac\n")))
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (let ((text (org-tasksync-test--todo)))
+            (should (string-match-p "^\\*\\* TODO Write linux\n" text))
+            (should (equal (org-tasksync-test--drawer text) (concat ":CONFLICT:\n" item ":END:\n")))
+            (should (string-match-p "^\\*\\* TODO Write linux\n:PROPERTIES:\n:ID: [^\n]+\n:END:\n:CONFLICT:\n" text))))))))
+
+(ert-deftest org-tasksync-sync-resolves-a-conflict-by-editing-the-field ()
+  (org-tasksync-test--with-title-conflict
+    (let ((candidates (org-tasksync-test--candidate-ids 'title)))
+      (should (= 2 (length candidates)))
+      (org-tasksync-test--as linux
+        (should (org-tasksync-test--drawer (org-tasksync-test--todo)))
+        (org-tasksync-test--edit "todo.org" "TODO Write linux" "TODO Write both" t))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should (string-match-p "^\\*\\* TODO Write both\n" (org-tasksync-test--todo)))
+          (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))
+      (should-not (org-tasksync-test--conflicts 'title))
+      (let ((new (cl-find "Write both" (org-tasksync-test--events 'title)
+                          :key #'org-tasksync-event-value :test #'equal)))
+        (should (equal (sort (copy-sequence (org-tasksync-event-replaces new)) #'string<)
+                       candidates))))))
+
+(ert-deftest org-tasksync-sync-resolves-a-conflict-by-deleting-the-item ()
+  (org-tasksync-test--with-title-conflict
+    (let ((candidates (org-tasksync-test--candidate-ids 'title)))
+      (org-tasksync-test--as mac
+        (org-tasksync-test--delete-line "^- title ("))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should (string-match-p "^\\*\\* TODO Write linux\n" (org-tasksync-test--todo)))
+          (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))
+      (should-not (org-tasksync-test--conflicts 'title))
+      (let ((new (cl-find-if (lambda (e) (and (equal (org-tasksync-event-value e) "Write linux")
+                                              (= 2 (length (org-tasksync-event-replaces e)))))
+                             (org-tasksync-test--events 'title))))
+        (should (equal (sort (copy-sequence (org-tasksync-event-replaces new)) #'string<)
+                       candidates))))))
+
+(ert-deftest org-tasksync-sync-an-untouched-drawer-changes-nothing ()
+  (org-tasksync-test--with-title-conflict
+    (let ((events (length (org-tasksync-test--all-events))) texts)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should (org-tasksync-test--drawer (org-tasksync-test--todo)))
+          (push (org-tasksync-test--todo) texts)))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (should (= events (length (org-tasksync-test--all-events))))
+      (dolist (device (list linux mac))
+        (org-tasksync-test--as device
+          (should (equal (org-tasksync-test--todo) (pop texts))))))))
+
+(ert-deftest org-tasksync-sync-renders-a-body-conflict-and-resolves-it ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "Body text\n" "mac one\nmac two\n" t))
+    (org-tasksync-test--later)
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "todo.org" "Body text\n" "linux body\n" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (let ((text (org-tasksync-test--todo)))
+          (should (string-match-p "^linux body\n" text))
+          (should (equal (org-tasksync-test--drawer text)
+                         (concat ":CONFLICT:\n" (org-tasksync-test--item 'body "mac one\nmac two\n")
+                                 "mac one\n  mac two\n:END:\n"))))))
+    (let ((candidates (org-tasksync-test--candidate-ids 'body)))
+      (org-tasksync-test--as mac
+        (org-tasksync-test--edit "todo.org" "linux body" "merged body" t))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should (string-match-p "^merged body\n" (org-tasksync-test--todo)))
+          (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))
+      (should-not (org-tasksync-test--conflicts 'body))
+      (should (equal (sort (copy-sequence
+                            (org-tasksync-event-replaces
+                             (cl-find "merged body\n" (org-tasksync-test--events 'body)
+                                      :key #'org-tasksync-event-value :test #'equal)))
+                           #'string<)
+                     candidates)))))
+
+(ert-deftest org-tasksync-sync-deleting-one-item-resolves-only-its-field ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO [#A] Write mac" t))
+    (org-tasksync-test--later)
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO [#B] Write linux" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (let ((priority (org-tasksync-test--candidate-ids 'priority))
+          (title (org-tasksync-test--candidate-ids 'title)))
+      (should (= 2 (length priority)))
+      (org-tasksync-test--as linux
+        (should (string-match-p "\\`:CONFLICT:\n- title (.*\n- priority (.*\n:END:\n\\'"
+                                (org-tasksync-test--drawer (org-tasksync-test--todo)))))
+      (org-tasksync-test--as mac
+        (org-tasksync-test--delete-line "^- title ("))
+      (org-tasksync-test--sync-both)
+      (org-tasksync-test--sync-both)
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (let ((drawer (org-tasksync-test--drawer (org-tasksync-test--todo))))
+            (should (string-match-p "^- priority (mac, [^)]*) :: A$" drawer))
+            (should-not (string-match-p "^- title" drawer)))))
+      (should-not (org-tasksync-test--conflicts 'title))
+      (should (equal (org-tasksync-test--candidate-ids 'priority) priority))
+      (should (equal (sort (copy-sequence
+                            (org-tasksync-event-replaces
+                             (cl-find-if (lambda (e) (and (equal (org-tasksync-event-value e) "Write linux")
+                                                          (= 2 (length (org-tasksync-event-replaces e)))))
+                                         (org-tasksync-test--events 'title))))
+                           #'string<)
+                     title)))))
+
+(ert-deftest org-tasksync-sync-keeps-the-drawer-out-of-the-body ()
+  (org-tasksync-test--with-title-conflict
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (should (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))
+    (should-not (cl-find-if (lambda (e) (and (stringp (org-tasksync-event-value e))
+                                             (string-match-p "CONFLICT" (org-tasksync-event-value e))))
+                            (org-tasksync-test--all-events)))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "Body text" "Body edited" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (let ((text (org-tasksync-test--todo)))
+          (should (string-match-p ":CONFLICT:\n- title" text))
+          (should (string-match-p "^Body edited\n" text)))))
+    (should-not (cl-find-if (lambda (e) (and (stringp (org-tasksync-event-value e))
+                                             (string-match-p "CONFLICT" (org-tasksync-event-value e))))
+                            (org-tasksync-test--all-events)))))
+
+(ert-deftest org-tasksync-sync-without-a-conflict-writes-no-drawer ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (dolist (device (list mac linux))
+      (org-tasksync-test--as device
+        (should-not (string-match-p "CONFLICT" (org-tasksync-test--todo)))))))
+
+(ert-deftest org-tasksync-sync-candidates-with-the-same-value-make-no-drawer ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write same" t))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write same" t))
+    (org-tasksync-test--sync-both)
+    (org-tasksync-test--sync-both)
+    (should (= 2 (cl-count "Write same" (org-tasksync-test--events 'title)
+                           :key #'org-tasksync-event-value :test #'equal)))
+    (let ((events (length (org-tasksync-test--all-events))))
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should-not (string-match-p "CONFLICT" (org-tasksync-test--todo)))
+          (should (string-match-p "^\\*\\* TODO Write same\n" (org-tasksync-test--todo)))))
+      (org-tasksync-test--sync-both)
+      (should (= events (length (org-tasksync-test--all-events)))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
 
