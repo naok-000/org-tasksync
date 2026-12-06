@@ -79,7 +79,17 @@ kept none of EVENTS, if that fails.")
                    (org-tasksync-store--run org-tasksync-cache-directory
                                             "clone" "--quiet" url dir)))
         (unless (eq status 0) (error "git clone failed: %s" err))))
+    (org-tasksync-store--use-main-if-empty dir)
     (org-tasksync-git-store-create :directory dir :url url :device device)))
+
+(defun org-tasksync-store--use-main-if-empty (dir)
+  "Point the clone at DIR to `main' if its remote has no branch yet.
+The remote's unborn HEAD and the global git config are ignored, so every
+device writes to the same branch."
+  (when (string-empty-p
+         (nth 1 (org-tasksync-store--run
+                 dir "for-each-ref" "--count=1" "refs/remotes/origin")))
+    (org-tasksync-store--run dir "symbolic-ref" "HEAD" "refs/heads/main")))
 
 (defun org-tasksync-store--git (store &rest args)
   "Run git with ARGS in the clone of STORE.  Return (STATUS STDOUT STDERR)."

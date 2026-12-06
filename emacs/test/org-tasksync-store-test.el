@@ -249,6 +249,18 @@ environment."
       (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-list sa)))
                      '("id-1" "id-2"))))))
 
+(ert-deftest org-tasksync-store-empty-remote-with-master-head-gets-main ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (let ((empty (expand-file-name "empty.git" root)))
+      (org-tasksync-store-test--git root "init" "--quiet" "--bare" "-b" "main" empty)
+      (org-tasksync-store-test--git empty "symbolic-ref" "HEAD" "refs/heads/master")
+      (let ((one (org-tasksync-store-open (list 'git empty) "c"))
+            (two (org-tasksync-store-open (list 'git empty) "d")))
+        (org-tasksync-store-add one (list (org-tasksync-store-test--event 1 "c")))
+        (should (equal (string-trim (org-tasksync-store-test--git empty "rev-list" "--count" "main")) "1"))
+        (should-not (string-match-p "master" (org-tasksync-store-test--git empty "branch" "--list")))
+        (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-list two))) '("id-1")))))))
+
 (ert-deftest org-tasksync-store-uses-the-remotes-default-branch ()
   (org-tasksync-store-test--with-default-branch "master"
     (org-tasksync-store-test--with (r a b sa sb)
