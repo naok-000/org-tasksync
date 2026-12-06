@@ -21,6 +21,7 @@
             pkgs.git
             pkgs.prettier
             pkgs.tlaplus
+            pkgs.tmux
           ];
         };
       });

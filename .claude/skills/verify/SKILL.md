@@ -1,0 +1,80 @@
+---
+name: verify
+description: Drive org-tasksync the way a user does, with one real terminal Emacs per device in tmux sharing a throwaway bare git repository, and capture proof that org TODOs stay in step. Use to prove any change to the Emacs package (setup, sync, import, export, store) works in real Emacs, not only in ERT.
+---
+
+# Verify org-tasksync in real Emacs
+
+Each device is a real `emacs -nw -Q` in its own tmux session, with its own org directory, state directory and git clone, all under one run directory. The store is a bare repository in the same run directory. Nothing touches the user's own Emacs, org files or git config.
+
+Pick a run directory in your scratchpad, for example `<scratchpad>/verify-<short-name>`, and pass it as the first argument to every script. Scripts live in `.claude/skills/verify/scripts/` and re-run themselves inside the repository's `nix develop` shell, which pins Emacs, git and tmux.
+
+## Launch
+
+```sh
+S=.claude/skills/verify/scripts
+$S/launch.sh "$RUN" mac linux
+```
+
+It creates `$RUN/store.git`, and for each device `$RUN/devices/<device>/{org,state,store,init.el}`, then starts Emacs in tmux session `ots-<tag>-<device>`. The device's `init.el` loads the package from this checkout's `emacs/` and sets `org-directory`, `org-agenda-files` (the device's `org/` directory), `org-tasksync-device-name`, `org-tasksync-state-directory` and `org-tasksync-store-directory`. Ready means the device's Emacs server answers; `launch.sh` waits for it and prints `device <name> ready`. Devices start with empty org directories; seed them through Emacs, as below. More devices can be launched into the same run later.
+
+## Doctor
+
+```sh
+$S/doctor.sh "$RUN" mac linux
+```
+
+Read-only. For each device it checks that the tmux session exists, that Emacs answers, that `org-tasksync` was loaded from this checkout with the right device name and store directory, and that the clone's `origin` is `$RUN/store.git`. Prints `ok <device>` or `BAD <device>: <problems>`. Run it first whenever anything looks off.
+
+## Drive
+
+Act only through keystrokes, as a user would:
+
+```sh
+$S/keys.sh "$RUN" mac C-x C-f              # tmux key names
+$S/keys.sh "$RUN" mac -l "$RUN/devices/mac/org/inbox.org"   # literal text
+$S/keys.sh "$RUN" mac Enter
+$S/keys.sh "$RUN" mac M-x
+$S/keys.sh "$RUN" mac -l org-tasksync-sync
+$S/keys.sh "$RUN" mac Enter
+```
+
+`keys.sh` returns once Emacs is idle again, so a sync has finished when it returns. The user-facing commands are `M-x org-tasksync-setup` and `M-x org-tasksync-sync`. Edit org text with ordinary keys (`M-<`, `C-e`, `C-s`, typing) and save with `C-x C-s`.
+
+`look.sh "$RUN" <device> '<elisp>'` prints a value from a device's Emacs. Use it only to observe, never to perform an action the user would perform.
+
+## Evidence
+
+```sh
+$S/snap.sh "$RUN" linux after-sync     # saves $RUN/evidence/NN-after-sync-linux.txt and prints it
+```
+
+Proof standards:
+
+- Drive the real user path: keystrokes and `M-x` commands. Never call `org-tasksync-*` functions through `look.sh` to make something happen.
+- Capture the action and the resulting state on every device involved: a screen before and after, not only the final one.
+- Check side effects next to the screen: the org file on disk (`$RUN/devices/<d>/org/`), the store's history (`git -C "$RUN/store.git" log --oneline`), the device's events (`$RUN/devices/<d>/state/events.jsonl`). Save their output into `$RUN/evidence/` too.
+- The store is a real git repository; nothing is mocked. To simulate being offline, point a clone's `origin` at a missing path and restore it afterwards (see `features/offline.md`).
+
+## Cleanup
+
+```sh
+$S/cleanup.sh "$RUN"
+```
+
+Kills only the tmux sessions this run started (recorded in `$RUN/sessions`), and removes `$RUN/devices`, `$RUN/store.git` and the run's socket directory. `$RUN/evidence` survives. Run it after every run, failed ones included.
+
+## Features
+
+Read `features/README.md`, then the feature file for what you changed. A change is verified when every sub-feature its file lists that the change could affect has been driven.
+
+## Helpers
+
+| Script                                  | Use                                    |
+| --------------------------------------- | -------------------------------------- |
+| `launch.sh RUN DEVICE...`               | start devices                          |
+| `doctor.sh RUN DEVICE...`               | read-only health check                 |
+| `keys.sh RUN DEVICE KEY...` / `-l TEXT` | type into a device, wait until idle    |
+| `snap.sh RUN DEVICE NAME`               | save and print the screen              |
+| `look.sh RUN DEVICE EXPR`               | read-only Elisp value                  |
+| `cleanup.sh RUN`                        | stop and remove the run, keep evidence |
