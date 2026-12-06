@@ -12,11 +12,6 @@ public struct FieldKey: Hashable {
     }
 }
 
-/// UTF-8 byte order, which is what DESIGN says to compare `at` and `id` in.
-private func bytesLess(_ a: String, _ b: String) -> Bool {
-    a.utf8.lexicographicallyPrecedes(b.utf8)
-}
-
 extension Event {
     /// True when `self` is shown in preference to `other`: the later `at`,
     /// or on equal `at` the greater `id`.

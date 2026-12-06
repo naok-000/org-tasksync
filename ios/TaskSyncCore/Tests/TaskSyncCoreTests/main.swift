@@ -6,4 +6,5 @@ XCTMain([
     testCase(FieldTests.allTests),
     testCase(PickTests.allTests),
     testCase(GitStoreTests.allTests),
+    testCase(OrgTimestampTests.allTests),
 ])
