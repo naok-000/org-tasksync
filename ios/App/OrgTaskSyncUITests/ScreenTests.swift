@@ -271,12 +271,21 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(ys, ys.sorted(), "out of order: \(found.map(\.label))", line: line)
     }
 
-    private func scrollTo(_ element: XCUIElement) {
+    /// Swipes the list up until the element is on screen. The keyboard is
+    /// put away first, and the swipe is on the list itself. Gives up with a
+    /// screenshot of where it stopped.
+    private func scrollTo(_ element: XCUIElement, line: UInt = #line) {
+        if app.keyboards.count > 0 {
+            app.tap()  // not on a control: ends editing
+            if app.keyboards.count > 0, app.keyboards.buttons["Return"].exists { app.keyboards.buttons["Return"].tap() }
+        }
+        let list = app.collectionViews.firstMatch
         var tries = 0
-        while !(element.exists && element.isHittable) && tries < 6 {
-            app.swipeUp()
+        while !(element.exists && element.isHittable) && tries < 12 {
+            (list.exists ? list : app).swipeUp()
             tries += 1
         }
+        if !(element.exists && element.isHittable) { shoot("scroll-gave-up", "debug") }
     }
 
     /// Opens the filter menu and chooses the entry that starts with `name`.

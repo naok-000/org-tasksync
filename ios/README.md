@@ -6,15 +6,15 @@ The app logic below the screens (`docs/IOS.md`, "App logic") is here too, as pla
 
 ## App logic
 
-| Type                                     | What it is                                                                                                                                                                                                  |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TaskID`, `Parent`                       | A task's ID, never empty and never `file:...`; where a task sits, `.file(path)` or `.task(id)`.                                                                                                             |
-| `OrgTimestamp`                           | Parses one `<...>` or `[...]` stamp for its date and optional time. Repeaters and warnings are checked for form, kept in `text`, and left out of ordering. `OrgTimestamp(year:month:day:time:)` writes one. |
-| `LocalState(directory:)`                 | `pending.jsonl`, `cache.jsonl`, `cache-version` in a directory the caller owns. Each file is replaced by writing a temporary file and renaming it, so a crash keeps the old or the new content.             |
+| Type                                     | What it is                                                                                                                                                                                                                 |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TaskID`, `Parent`                       | A task's ID, never empty and never `file:...`; where a task sits, `.file(path)` or `.task(id)`.                                                                                                                            |
+| `OrgTimestamp`                           | Parses one `<...>` or `[...]` stamp for its date and optional time. Repeaters and warnings are checked for form, kept in `text`, and left out of ordering. `OrgTimestamp(year:month:day:time:)` writes one.                |
+| `LocalState(directory:)`                 | `pending.jsonl`, `cache.jsonl`, `cache-version` in a directory the caller owns. Each file is replaced by writing a temporary file and renaming it, so a crash keeps the old or the new content.                            |
 | `TaskModel(events:pendingIDs:)`          | The picked state as `TaskItem`s, and the views: `agenda()`, `agendaSections(today:filter:)`, `filterChoices(today:)`, `outline()`, `archived()`, `conflictList()`. `LocalState.model()` builds it from cache plus pending. |
-| `CivilDate`                              | A calendar day with its own arithmetic (days, months with Org's overflow, weekday), so dates behave the same on every platform. |
-| `TaskEditor(local:device:todoKeywords:)` | Every user action as events, kept as pending, including `complete(_:today:)`, which moves a repeating task to its next date. `device` defaults to `"iphone"`, the keywords to `TODO`, `DONE`, `CANCELLED`.                                                                                 |
-| `SyncEngine(store:local:)`               | `sync()`: add pending, drop exactly those from pending, list, replace the cache.                                                                                                                            |
+| `CivilDate`                              | A calendar day with its own arithmetic (days, months with Org's overflow, weekday), so dates behave the same on every platform.                                                                                            |
+| `TaskEditor(local:device:todoKeywords:)` | Every user action as events, kept as pending, including `complete(_:today:)`, which moves a repeating task to its next date. `device` defaults to `"iphone"`, the keywords to `TODO`, `DONE`, `CANCELLED`.                 |
+| `SyncEngine(store:local:)`               | `sync()`: add pending, drop exactly those from pending, list, replace the cache.                                                                                                                                           |
 
 The screens need three calls: `local.model()` to read, a `TaskEditor` method to write, and `SyncEngine.sync()` to exchange. A screen keeps no state of its own.
 
