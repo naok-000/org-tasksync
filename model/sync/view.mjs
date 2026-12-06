@@ -2,14 +2,12 @@
 const MAC = 1;
 const PHONE = 3;
 
-const shared = (v) => Object.values(v.store).flat();
 const has = (set, e) => set.some((x) => x.id === e.id);
-const unsent = (v, d) => v.known[d].some((e) => e.dev === d && !has(v.store[d], e));
-const behind = (v, d) => shared(v).some((e) => !has(v.known[d], e));
+const unsent = (v, d) => v.known[d].some((e) => !has(v.store, e));
+const behind = (v, d) => v.store.some((e) => !has(v.known[d], e));
 
-const heads = (k) => k.filter((e) => !k.some((o) => o.base === e.id));
-const better = (a, b) => a.lam > b.lam || (a.lam === b.lam && a.dev > b.dev);
-const winner = (k) => heads(k).reduce((w, e) => (better(e, w) ? e : w));
+const candidates = (k) => k.filter((e) => !k.some((o) => o.replaces.includes(e.id)));
+const winner = (k) => candidates(k).reduce((w, e) => (e.id > w.id ? e : w));
 
 const mac = (v) => {
   if (v.file[MAC] !== v.snap[MAC]) return "edit typed, not yet recorded";
@@ -31,17 +29,18 @@ export const state = (v) => ({ Mac: mac(v), iPhone: phone(v) });
 
 export const step = (action, from, to) => {
   const changed = (key, d) => JSON.stringify(from[key][d]) !== JSON.stringify(to[key][d]);
+  const sentBy = (d) => to.store.length === new Set([...from.store, ...from.known[d]].map((e) => e.id)).size;
   switch (action) {
     case "EmacsUserEdits":
       return "you edit the title in Emacs and save";
     case "EmacsImports":
       return "Mac sync records the edit";
-    case "EmacsMaterializes":
-      return "Mac sync writes the winning title into the org file";
+    case "EmacsExports":
+      return "Mac sync writes the shown title into the org file";
     case "PhoneUserEdits":
       return "you edit the title on the iPhone";
     case "Pushes":
-      return changed("store", MAC) ? "Mac sends its edits" : "iPhone sends its edits";
+      return sentBy(MAC) ? "Mac sends its edits" : "iPhone sends its edits";
     case "Pulls":
       return changed("known", MAC) ? "Mac receives" : "iPhone receives";
     default:

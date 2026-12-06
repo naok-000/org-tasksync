@@ -1,52 +1,53 @@
-# 同期設計のTLA+モデル
+# TLA+ model of the sync design
 
-コードを書く前に、同期の設計が4つの規則を守るかをTLCで全探索して確かめるモデルである。対象はコードではなく設計案なので、通ってもコードの正しさは保証しない。
+This model checks, before any code exists, that the sync design in `docs/DESIGN.md` keeps four rules, by having TLC try every order of steps. It describes the design, not code, so a pass says nothing about whether an implementation is correct.
 
-## 確かめる設計
+## The design it checks
 
-- 各端末は「1つのfieldの編集」をeventとして持つ。eventは、置き換えた値を`base`として記録する。
-- 共有storeには端末ごとに追記専用のlogを置き、各logはその端末だけが書く。pushは自分のeventをlogへ写し、pullは全logのeventを手元に足す。
-- 表示する値は、他のeventに置き換えられていないevent、つまりheadのうち、Lamport clockが最大のものである。clockが等しい時は端末番号の大きい方を選ぶ。選ばれなかったheadは競合として残る。
-- iPhoneでは、編集するとその場でeventになる。
-- Emacsでは、利用者がorg fileを編集する。importは変わったfileをeventにし、`base`には同期が最後にfileへ書いた値を入れる。materializeは勝った値をfileに書くが、fileに未importの編集が残っている間は書かない。
+- Each device keeps events, each one an edit to one field. An event lists the values it replaced in `replaces`.
+- The shared store is a set of events that only grows. Push adds the device's events to it; pull adds the store's events to the device.
+- Candidates are events that no event replaces. One candidate is shown as is. Several candidates are a conflict: the latest edit is shown first, and the others are kept.
+- On iPhone, the app shows every candidate. An edit replaces them all and becomes an event at once.
+- In Emacs, the user edits the org file. Import turns a changed file into an event that replaces the value sync last wrote to the file. Export writes the picked value into the file, but not while the file holds an edit that has not been imported.
 
-## 規則
+## Rules
 
-| 規則 | 平易な言い方 |
-| --- | --- |
-| `NoLostTyping` | 利用者が書いた値は、本人が上書きした場合を除いて消えない |
-| `NoSilentOverwrite` | 編集が置き換えるのは、その利用者が見ていた値だけである |
-| `EventuallyAgree` | 編集が止まって同期が続けば、全端末の表示が同じ値に揃う |
-| `NoDeadlock` | 全端末が揃う前に、同期が進めなくなる事はない |
+| Rule                | In plain words                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `NoLostTyping`      | Nothing a user types is lost, unless they type over it themselves.                   |
+| `NoSilentOverwrite` | An edit replaces only the value its user was looking at.                             |
+| `EventuallyAgree`   | Once users stop editing and devices keep syncing, every screen shows the same value. |
+| `NoDeadlock`        | Sync never gets stuck before the devices agree.                                      |
 
-## 実行
+## Running it
 
 ```sh
-./check.sh          # designが通り、各壊れた変種がそれぞれの規則で落ちる事を確かめる
-./check.sh design   # 1つのconfigだけ流し、TLCの出力を見る
+./check.sh          # the design must pass, and each broken variant must fail its rule
+./check.sh design   # run one config and print TLC's output
 ```
 
-nixが要る。TLCは`nixpkgs#tlaplus`から取り、1.7.4で確かめた。全体で十数秒かかる。
+It needs nix. TLC comes from the repository flake's dev shell. A full run takes about 11 seconds.
 
-壊れた変種は、各規則が実際に落ちうる事を示すためにある。
+Each broken variant shows that a rule can fail:
 
-- `materialize-unguarded`: 未importの編集があってもfileに書く。iPhoneの編集を受け取った直後に、Emacsで打った値が消えて`NoLostTyping`が落ちる。
-- `one-shared-file`: 端末ごとのlogではなく1つの共有fileを置き、pullで手元を置き換える。まだpushしていないiPhoneの編集が消えて`NoLostTyping`が落ちる。
-- `base-latest`: Emacsの編集の`base`に、利用者が見ていた値ではなく端末が知る最新の値を入れる。利用者が見ていないiPhoneの編集を上書きして`NoSilentOverwrite`が落ちる。
-- `prefer-own-on-tie`: clockが等しい時に各端末が自分の編集を選ぶ。MacとLinuxの表示が永久に食い違って`EventuallyAgree`が落ちる。
+- `export-unguarded`: export writes into the file even when it holds an edit not yet imported. Right after the iPhone's edit arrives, the text typed in Emacs is lost, and `NoLostTyping` fails.
+- `replace-not-add`: push replaces the store's events with the device's, and pull replaces the device's events with the store's, as when every device overwrites one shared file. An iPhone edit that was not pushed yet is lost, and `NoLostTyping` fails.
+- `replaces-latest`: an Emacs edit replaces the value the device shows now, not the one the user saw. It replaces an iPhone edit the user never saw, and `NoSilentOverwrite` fails.
+- `prefer-own`: in a conflict, each device shows its own edit first. The Mac and the Linux machine show different values forever, and `EventuallyAgree` fails.
 
-## 範囲
+## Scope
 
-`design.cfg`は、Emacs 2台、iPhone 1台、編集3回までを全探索する。18,184状態である。
+`design.cfg` covers 2 Emacs devices, 1 iPhone, and up to 3 edits: 11,653 states. Edits are numbered in the order they were typed, and the number stands for the edit's time.
 
-モデルが扱わない事は次のとおりである。
+The model leaves out:
 
-- 扱うのは1つのtaskの1つのfieldだけである。fieldごとに独立して勝ち負けを決める前提で、taskの作成、子task、archive、削除との競合は扱わない。
-- push、pullはそれぞれ1回の不可分な操作として扱う。gitなどの輸送層での失敗や途中停止は扱わない。
-- Emacsのbufferは常に保存済みとみなす。未保存のbufferとfileの食い違いは扱わない。
-- 競合として残ったheadを、各端末でどう見せるかは扱わない。
-- 端末が自分のlogを失う場合、例えば再installは扱わない。
+- Everything but one field of one task. Fields are assumed to pick their values independently. Creating, nesting, archiving, and deleting tasks are not modelled, nor conflicts between them and edits.
+- Failures inside push and pull. Each is one atomic step; a git failure or a stop half way is not modelled.
+- Unsaved Emacs buffers. The buffer is assumed to be saved.
+- How a kept conflict is shown on each device.
+- Emacs losing what it last wrote to the org files. The design's fallback, an edit that replaces nothing, is not modelled.
+- Wrong device clocks, which can change which side of a conflict is shown first.
 
-## 図
+## Chart
 
-`chart.cfg`はMac 1台とiPhone 1台、編集2回までの小さいconfigで、`view.mjs`は状態図に使う言葉を定める。pstackの`/statechart` skillに`Sync.tla`、`chart.cfg`、`view.mjs`を渡すと、状態図と各規則の結果が出る。
+`chart.cfg` is a small config with one Mac, one iPhone, and up to 2 edits. `view.mjs` holds the words for the state chart. Give `Sync.tla`, `chart.cfg`, and `view.mjs` to pstack's `/statechart` skill to draw the chart and check each rule.

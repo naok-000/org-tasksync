@@ -1,156 +1,203 @@
-# DESIGN: 同期の形式と、輸送層との境界
+# DESIGN: events, the event store, and sync
 
-この文書は、全端末が共有するevent logの形式と、logを運ぶ輸送層の境界を定める。輸送層は当面gitで実装するが、この境界を守る別の方式に差し替えられるよう、核の処理はgitを知らない。設計の正しさの一部は`model/sync/`のTLA+モデルで確かめてあり、確かめていない部分は末尾の「未確定」に挙げる。
+This document defines the events that record every edit, how a device picks the value to show from them, and the interface to the store that shares events between devices. The interface deals in events, not files, so the store can be a git repository, a database, or a web service without changing the code that reads and writes events. The first store is a git repository.
+
+Part of this design is checked by the TLA+ model in `model/sync/`. Section 10 lists what the model does not check and what is not decided yet.
 
 ---
 
-## 1. 全体の構成
+## 1. Parts
 
-処理は3つの層に分かれ、層の間はファイルだけで受け渡す。
+| Part      | What it does                                                                           | Implementations                                   |
+| --------- | -------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Front end | Shows tasks and takes the user's edits                                                 | The org files in Emacs; the app screens on iPhone |
+| Core      | Turns edits into events, keeps a local copy of all events, and picks the value to show | One in Emacs Lisp, one in Swift                   |
+| Store     | Holds every event and shares it between devices                                        | A git repository, for now                         |
 
-| 層 | 役割 | 実装 |
-| --- | --- | --- |
-| 端末の画面 | 利用者が見て編集する | Emacsではorg file、iPhoneではアプリの画面 |
-| 核 | 画面の変更をeventにし、全eventから表示する値を決める | Emacs Lisp版とSwift版の2つ |
-| 輸送層 | 端末間でlog fileを運ぶ | 当面はgit |
+The core talks to the store only through the interface in section 5.
 
-核と輸送層が共有するのは、端末ごとの作業directoryだけである。
+---
+
+## 2. Events
+
+An event records one edit to one field of one task. Events are never changed or removed once made.
+
+<!-- prettier-ignore -->
+```jsonl
+{"id":"0f8e2c4a-…","task":"6c1e…","field":"todo","value":"DONE","replaces":["9b31d7e0-…"],"at":"2026-12-06T01:15:00.123Z","device":"mac"}
+```
+
+| Key        | Meaning                                                                                                                    |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `id`       | A random UUID that names the event.                                                                                        |
+| `task`     | The task's ID. In org files, the UUID in the heading's `:ID:` property.                                                    |
+| `field`    | One of the fields in section 3.                                                                                            |
+| `value`    | The new value, in the form section 3 gives for the field.                                                                  |
+| `replaces` | The `id`s of the events whose values this edit replaces: the field's values before the edit. Empty if the field had none.  |
+| `at`       | When the edit was made, in UTC as `YYYY-MM-DDTHH:MM:SS.sssZ`, so that comparing two of them as strings compares the times. |
+| `device`   | Name of the device that made the event. For people only, for example to say where a conflict came from.                    |
+
+`replaces` lists the values that were on screen when the user started editing. It does not list the newest events the device has. In the model's `base-latest` variant, which uses the newest event, an edit silently replaces another device's edit that the user never saw, instead of keeping both as a conflict.
+
+`replaces` describes the history of one field, not the outline of tasks. The outline is the `parent` field in section 3.
+
+---
+
+## 3. Tasks and fields
+
+Every heading in the synced org files is a task, whether or not it has a TODO keyword. A heading's child headings are tasks of their own, linked to it by `parent`.
+
+```org
+** parent item 1              <- a task with todo = null
+*** TODO child todo 1         <- a task whose parent is "parent item 1"
+```
+
+| `field`     | Form of `value`                                                           | Example                    |
+| ----------- | ------------------------------------------------------------------------- | -------------------------- |
+| `title`     | String                                                                    | `"Buy milk"`               |
+| `body`      | String: the org text after the heading's metadata, up to the next heading | `"Two bottles\n"`          |
+| `todo`      | TODO keyword, or `null` for a heading without one                         | `"TODO"`, `"DONE"`, `null` |
+| `priority`  | `"A"`, `"B"`, `"C"`, or `null`                                            | `"A"`                      |
+| `tags`      | Array of strings, sorted                                                  | `["errand","home"]`        |
+| `scheduled` | Org timestamp string, or `null`                                           | `"<2026-12-07 Mon 09:00>"` |
+| `deadline`  | Org timestamp string, or `null`                                           | `null`                     |
+| `parent`    | The parent's task ID, or `"file:<org file name>"` for a top-level heading | `"file:inbox.org"`         |
+| `archived`  | Boolean                                                                   | `true`                     |
+
+Creating a task means making one event for each of its fields under a new `task` ID. There is no separate "create" event. Tasks are never deleted; archiving takes the place of deletion.
+
+---
+
+## 4. Picking the value to show
+
+Each field of each task picks its value on its own:
+
+1. Collect the field's events that no other event lists in its `replaces`, that is, the edits nobody has replaced yet. These are the candidates.
+2. If there is one candidate, or all candidates have the same `value`, show that value. Candidates with the same value are not a conflict.
+3. Otherwise they are edits made without seeing each other: a conflict. Show the candidate with the latest `at`, or on equal `at` the greater `id`, comparing UTF-8 bytes. Keep the other candidates as the conflict.
+
+A new edit lists in `replaces` every candidate the user was shown. So when the user sees both sides of a conflict and edits the field, the edit replaces both and the conflict is gone.
+
+The result depends only on which events a device has, not on the order they arrived in. So two devices that have the same events always show the same values. In the model's `prefer-own` variant, where each device shows its own edit first, devices never agree.
+
+### Example
 
 ```text
-<作業dir>/
-  device          この端末のdevice ID。1行
-  logs/
-    <device ID>.log  端末ごとのevent log。1端末に1 file
-  snapshot.json   Emacsのみ。同期が最後にorg fileへ書いた、またはorg fileから読んだ値
+e1 "Buy milk"                    replaces: []
+├─ e2 "Buy oat milk"             replaces: [e1]       Mac, 10:00
+├─ e3 "Buy soy milk"             replaces: [e1]       iPhone offline, 10:05
+└─ e4 "Buy oat and soy milk"     replaces: [e2, e3]   after the user saw both
 ```
 
----
+Before e4, the candidates are e2 and e3: a conflict, showing e3 because it was typed later. After e4, the only candidate is e4.
 
-## 2. Event log
+### Why this approach
 
-### 2.1 Fileと書き手
+Well-known ways to sync data between devices, and why this design takes the one it does:
 
-- 1つのlog fileを書くのは、file名のdevice IDを持つ端末だけである。他の端末はそのfileを読むだけである。
-- log fileは追記だけで変わる。既存の行を書き換えたり消したりしない。
-- 文字はUTF-8、改行はLFで、1行が1 eventである。各行は1つのJSON objectである。
+| Approach                                        | Why not, or why                                                                                                                      |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Last write wins, by time or by a logical clock  | A concurrent edit is lost without a trace.                                                                                           |
+| Version vectors, as in Amazon Dynamo and Riak   | Detect conflicts exactly, but each value carries a counter per device. `replaces` gives the same answer with one field.              |
+| Three-way merge, as in git merge                | Needs the history to find the common ancestor, which in practice ties the store to git.                                              |
+| CRDTs, such as Automerge                        | Merge even concurrent text, but need large libraries, and none exists for Emacs Lisp. Conflicts are rare enough to show to the user. |
+| Operational transformation, or a central server | Need a server that is always reachable.                                                                                              |
+| Edits that list what they replaced, as here     | Detects conflicts exactly, keeps both sides, and works with any store.                                                               |
 
-この2つの約束により、どの端末がいつ同期しても、同じfileを2つの端末が同時に書き換える事は起こらない。モデルの変種`one-shared-file`は、この約束を破ると利用者の編集が消える事を示している。
-
-### 2.2 Device ID
-
-- device IDは、installの時に1回だけ作る。形は`<人が読む名前>-<乱数8桁の16進>`で、例えば`mac-3f9a01c2`である。
-- 再installした端末は、新しいdevice IDを作る。古いIDを使い回すと`seq`が1から始まり直し、既存のeventとIDが重なるからである。
-
-### 2.3 Eventの形
-
-```json
-{"device":"mac-3f9a01c2","seq":17,"clock":42,"task":"6c1e…","field":"todo","value":"DONE","base":"iphone-0b77d4e1:9","at":"2026-12-06T10:15:00+09:00"}
-```
-
-| key | 意味 |
-| --- | --- |
-| `device` | eventを作った端末のdevice ID。file名と一致する |
-| `seq` | その端末で何番目のeventか。1から始まり、1ずつ増える |
-| `clock` | Lamport clock。作る時点で端末が知る全eventの`clock`の最大値に1を足す |
-| `task` | taskのID。org fileでは見出しの`:ID:`propertyで、UUIDである |
-| `field` | 2.4の表のどれか |
-| `value` | 新しい値。形は`field`ごとに2.4で決める |
-| `base` | このeventが置き換えた値を書いたeventのID、つまり`<device>:<seq>`。そのfieldに値が無かった時は`null` |
-| `at` | 作った時刻。人が読むためだけにあり、勝ち負けには使わない |
-
-`base`には、利用者が編集を始めた時に画面に出ていた値のeventを入れる。端末が知る最新のeventを入れてはいけない。モデルの変種`base-latest`は、最新のeventを入れると、利用者が見ていない他端末の編集を黙って消す事を示している。
-
-### 2.4 Field
-
-勝ち負けはtaskとfieldの組ごとに独立して決める。
-
-| `field` | `value`の形 | 例 |
-| --- | --- | --- |
-| `title` | 文字列 | `"牛乳を買う"` |
-| `body` | 文字列。見出しのmetadataの後から次の見出しまでのorg text | `"2本\n"` |
-| `todo` | TODO keywordの文字列 | `"TODO"`、`"DONE"`、`"CANCELLED"` |
-| `priority` | `"A"`、`"B"`、`"C"`、または`null` | `"A"` |
-| `tags` | 文字列の配列。昇順に並べる | `["errand","home"]` |
-| `scheduled` | org timestampの文字列、または`null` | `"<2026-12-07 Mon 09:00>"` |
-| `deadline` | org timestampの文字列、または`null` | `null` |
-| `parent` | 親taskのID、または`"file:<org file名>"` | `"file:inbox.org"` |
-| `archived` | 真偽値 | `true` |
-
-taskの作成は、新しい`task`に対する各fieldのeventの集まりで表す。作成専用のeventは置かない。削除は扱わず、archiveで代える。
-
-### 2.5 表示する値の決め方
-
-taskとfieldの組ごとに、次の手順で値を決める。
-
-1. その組のeventのうち、他のeventの`base`に名前が出ないものを集める。これをheadと呼ぶ。
-2. headのうち`clock`が最大のものを勝ちとする。`clock`が等しい時は、`device`をUTF-8のbyte列として比べ、大きい方を勝ちとする。
-3. 勝ちの`value`を表示する。勝たなかったheadは、同時に起きた編集で負けた側であり、logに残り続ける。
-
-同じeventの集まりからは、どの端末でも同じ勝ちが選ばれなければならない。モデルの変種`prefer-own-on-tie`は、`clock`が等しい時に自分の編集を選ぶと、端末間の表示が永久に揃わない事を示している。
+When devices have the wrong time, the conflict may show the wrong side first. Nothing is lost, because the other side stays as part of the conflict.
 
 ---
 
-## 3. 輸送層の境界
+## 5. The store interface
 
-輸送層は、作業directoryの`logs/`を他の端末と同じにするだけの部品である。eventの中身は読まず、勝ち負けも知らない。
+The store holds a set of events. It has two operations:
 
-### 3.1 輸送層が提供する操作
+| Operation     | What it does                                                                          |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `add(events)` | Keeps the given events. Adding an event the store already has, by `id`, does nothing. |
+| `list()`      | Returns every event the store has.                                                    |
 
-| 操作 | 結果 |
-| --- | --- |
-| `push` | 共有先にある自分のlog fileを、手元の自分のlog fileと同じにする |
-| `pull` | 共有先にある他端末のlog fileを、手元の`logs/`に写す |
+Every store keeps two rules:
 
-どちらの操作も、途中で止まっても再実行すれば同じ結果に至らなければならない。
+- It never changes or removes an event.
+- An event it has accepted is eventually returned by `list()` to every device.
 
-### 3.2 輸送層が守る約束
+A sync is two steps:
 
-- `pull`は自分のlog fileを書き換えない。
-- `pull`で写すfileは、手元の同じfileの内容で始まっていなければならない。そうでなければ写さずに失敗を報告する。この確認により、輸送層の不具合や共有先の巻き戻しでeventが消える事を防ぐ。
-- `push`も同様に、共有先の自分のfileが手元の内容の先頭部分でなければ、上書きせずに失敗を報告する。
+1. Push: `add()` the local events the store does not have.
+2. Pull: `list()`, and add the events this device does not have to its local copy.
 
-この約束を満たせば、git、rsync、WebDAV、object storageのどれでも輸送層になれる。
+Both steps only add events, so a sync that stops part way is finished by the next one. The model's `replace-not-add` variant, where the store and the devices replace each other's events instead of adding to them, loses the user's edits. That is what happens when every device overwrites one shared file, as with the current iCloud setup.
 
-### 3.3 Gitでの実装
+Later, `list()` can take a marker that an earlier call returned, so that it returns only newer events. A device that loses the marker calls `list()` without it and gets everything again.
 
-- 共有先は、端末ごとのlog fileだけを持つgit repositoryである。作業directoryの`logs/`を、そのclone先にする。`device`と`snapshot.json`は端末に固有なので、cloneの外に置く。
-- `push`は、自分のlog fileの差分をcommitしてpushする。pushが先を越されて拒まれた時は、fetchしてrebaseし、再びpushする。各端末は自分のfileしか変えないので、rebaseで内容が競合する事は無い。
-- `pull`は、fetchしてrebaseする。rebaseの前後で、3.2の先頭部分の確認を行う。
+### 5.1 Git
 
-iPhoneでgitを動かす方法は未確定である。6の「未確定」を参照する。
+- The repository holds one file per device, named `<device>.jsonl`, one event per line. Only that device writes to its file, and it only appends.
+- `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts.
+- `list()` fetches, rebases, and reads every file. Before accepting the new contents, it checks that each file still starts with what the device read last time. If not, it reports the failure instead of reading on, so a rewritten history can never remove events.
 
----
+### 5.2 Other stores
 
-## 4. Emacs側
-
-Emacsでは利用者がorg fileを直接編集するので、核はorg fileと`snapshot.json`を比べて編集を見つける。
-
-- `snapshot.json`は、taskとfieldの組ごとに、同期が最後にorg fileへ書いた、またはorg fileから読んだ値と、その値のeventのIDを持つ。
-- importは、org fileの値が`snapshot.json`と違う組をeventにする。`base`には`snapshot.json`が持つeventのIDを入れる。その後、`snapshot.json`をorg fileの値に更新する。
-- materializeは、勝った値をorg fileに書き、`snapshot.json`も同じ値に更新する。
-- materializeは、org fileにimportしていない編集が残っている間は書かない。具体的には、materializeの直前にimportをもう一度行い、bufferに未保存の変更がある間は書かない。モデルの変種`materialize-unguarded`は、この確認を外すと利用者が打った値が消える事を示している。
-- 同期の順序は、import、`push`、`pull`、import、materializeである。`push`と`pull`の間も利用者は編集できるので、2回目のimportを省いてはいけない。
+Any store that keeps the two rules works. For example, a relational database with one table, whose primary key is the event `id`, where inserting an existing `id` is ignored. A web service or CloudKit works the same way.
 
 ---
 
-## 5. 2つの核を揃える仕組み
+## 6. What a device keeps
 
-Emacs Lisp版とSwift版が同じ勝ちを選ぶ事を、共通のtest dataで確かめる。
+A device keeps only things it can lose safely:
 
-- `spec/vectors/`に、入力のlog fileの組と、期待する表示値と負けたheadの一覧を置く。
-- 両方の実装のtestが、同じ`spec/vectors/`を読んで比べる。
-- 勝ち負けの規則を変える時は、先に`spec/vectors/`を変える。
+- A local copy of the events. Without it the device cannot work offline. If it is lost, a pull rebuilds it from the store.
+- In Emacs only, for each field of each task, the `id` of the event whose value sync last wrote to or read from the org files. This is how Emacs tells the user's edit apart from a change that came from another device; it is what the user's next edit replaces. If it is lost, Emacs records each difference between an org file and the picked value as an edit with an empty `replaces`. That edit replaces nothing, so both values stay as a conflict and nothing is lost.
+
+### 6.1 Emacs: import and export
+
+In Emacs the user edits org files directly, so sync finds edits by comparing the org files with the values it last recorded.
+
+- Import makes an event for each field whose value in the org file differs from the recorded one. Its `replaces` holds the recorded event `id`. Import then records the org file's value.
+- Export writes the picked values into the org files and records them.
+- Export never writes while an org file holds an edit that has not been imported. In practice, export imports once more just before writing, and does not write while a buffer has unsaved changes. In the model's `export-unguarded` variant, which skips this check, text the user typed is lost.
+- One sync runs: import, push, pull, import, export. The user can edit while push and pull run, so the second import must not be skipped.
 
 ---
 
-## 6. 未確定
+## 7. Adding a device
 
-次の事はまだ決めていない。モデルで確かめていない事も含む。
+Only the first device adopts the org files it already has: its first import turns every heading into a task, writes an `:ID:` into each heading, and makes the events.
 
-- 負けたheadを利用者にどう見せるか。org fileでは見出しの下に置く案があるが決めていない。
-- `parent`の同時編集で、AをBの子に、BをAの子に同時にした時の循環の扱い。モデルに加えてから決める。
-- archiveと他のfieldの編集が同時に起きた時の扱い。モデルに加えてから決める。
-- どの見出しを同期の対象にするか。TODO keywordを持つ見出しだけにするか、子の見出しを`body`に含めるかを決めていない。
-- iPhoneでの輸送層の実装。libgit2を使う案と、git hostingのHTTP APIを使う案がある。
-- logが増え続ける事への対処。当面は増えるに任せる。
-- 共有先に置くlogの暗号化。当面はprivate repositoryに置く前提とする。
+A device that joins later starts from the store:
+
+1. It moves any org files it already has into a backup folder. It never deletes them.
+2. It pulls every event and writes fresh org files from them.
+
+So nothing the user had is lost, and no heading turns into a duplicate task. Reading a joining device's own copies as new edits would make every heading without an `:ID:` a second task, and every heading with one a conflict with itself. The same-value rule in section 4 still keeps an accidental second import of the same text from showing as a conflict.
+
+---
+
+## 8. Growth of the log
+
+Events are kept forever for now. At tens of edits a day, the log grows by roughly 2 MB a year, an estimate from about 200 bytes per event. Revisit this when a sync takes more than a second or the log passes 10 MB.
+
+Compacting the log is not simply deleting replaced events on one device. Suppose `x` replaced `w`, and `y` later replaced `x`. If a device deletes `w` and `x`, the store still has `w`, and the next pull brings it back. Nothing lists `w` in `replaces` any more, so it returns as a conflict. A compaction design must therefore cover the store too, or make devices remember what they deleted. Model it in `model/sync/` before building it.
+
+---
+
+## 9. Keeping the two cores in agreement
+
+Shared test data checks that the Emacs Lisp and Swift cores pick the same values.
+
+- `spec/vectors/` holds sets of events, with the values each set must show and the candidates it must keep as conflicts.
+- The tests of both cores read the same `spec/vectors/` and compare.
+- A change to how values are picked starts with a change to `spec/vectors/`.
+
+---
+
+## 10. Open questions
+
+These are not decided yet, and some are not covered by the model.
+
+- How a conflict is shown to the user. In org files, one option is to put the losing value under the task's heading. If Emacs shows only one side, an edit there replaces only that side, and the conflict stays until the user resolves it where both sides are shown.
+- What happens when two edits to `parent` make a cycle, such as A moved under B while B is moved under A. To be added to the model before deciding.
+- What happens when a task is archived on one device while it is edited on another. Also to be modelled first.
+- How the iPhone reaches the git repository: libgit2, or the git host's HTTP API.
+- Events are not encrypted. For now the repository is assumed to be private.
