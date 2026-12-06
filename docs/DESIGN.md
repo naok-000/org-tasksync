@@ -2,7 +2,7 @@
 
 This document defines the events that record every edit, how a device picks the value to show from them, and the interface to the store that shares events between devices. The interface deals in events, not files, so the store can be a git repository, a database, or a web service without changing the code that reads and writes events. The first store is a git repository.
 
-Part of this design is checked by the TLA+ model in `model/sync/`. Section 10 lists what the model does not check and what is not decided yet.
+Part of this design is checked by the TLA+ model in `model/sync/`. Section 11 lists what the model does not check and what is not decided yet.
 
 ---
 
@@ -173,7 +173,7 @@ A file without a `#+TASKSYNC:` line, such as one the user just added to the agen
 
 When export is refused, the edit that sync pushed is found again by the next import and pushed a second time, with the same value and the same `replaces`. The same-value rule keeps that from showing as a conflict; it costs one extra event.
 
-`archived` is never read from the org files, only from the store, so a heading that is still in a file after another device archived it is not un-archived.
+Section 8 says how a heading's presence in a synced file sets `archived`.
 
 The pulled events are kept as a cache, so that the next sync only fetches what is new.
 
@@ -202,7 +202,31 @@ A device syncs its agenda files, `org-agenda-files`, that lie under `org-directo
 
 ---
 
-## 8. Growth of the log
+## 8. Archiving
+
+`archived` is an ordinary field: archiving and un-archiving are edits of it, picked like any other field, and independent of edits to the task's other fields. In an org file, a task is active while its heading sits in a synced file and archived while it does not. A task's `archived` value never comes from a heading's text.
+
+The rule for every Emacs device: whenever a task leaves the active org files because it is archived, it ends up in that device's archive file, the one `org-archive-location` names, as if the user had pressed `C-c C-x C-a`.
+
+| How the task leaves an Emacs device's files | What happens there                                                                                                                                                                                                               |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The user archives it with `C-c C-x C-a`     | Org moves it to the archive file. The next import finds the heading gone and makes an `archived` event.                                                                                                                          |
+| The user deletes the heading                | The next import finds it gone and makes an `archived` event, and the same sync writes a copy into the archive file, rebuilt from the synced fields. The `:LOGBOOK:` drawer and `CLOSED`, which do not sync, are not in the copy. |
+| Another device archived it                  | Export moves the heading to the archive file.                                                                                                                                                                                    |
+
+So a deleted heading is archived, not deleted, everywhere. There is no way to delete a task from all devices; archiving takes its place (section 3).
+
+- Archiving a heading archives its whole subtree. In Emacs, the moved subtree takes its child headings with it, and each child's next import finds it gone and archives it. The iPhone makes an `archived` event for the task and for each descendant.
+- Un-archiving brings a task back. When the store says a task is not archived and no synced file has it, export writes it back under its parent, from the store's values. When the user moves a heading back from the archive file into a synced file, the next import finds it present while the version it was written from says archived, and makes an event setting `archived` to false. That is sound only because export moves every archived heading out and moves the file's version only when it writes, so an archived heading in a synced file can only be one the user brought back.
+- An archive file is written once, when its task leaves, and is never synced, read for sync, or written again. Deleting from it deletes only that copy; the store still has the task. A device that never had a task gets no copy, so a joining device's archive file does not fill with old tasks.
+- Archive files are excluded from the synced files even when they lie in a synced folder and end in `.org`, because an archived heading in a synced file would count as un-archived.
+- An edit of another field made while the task is archived elsewhere is kept in the store like any edit. It does not reach an archive file, but it is there when the task is un-archived.
+
+The model in `model/sync/` checks one field of one task. `archived` is that field with the org file showing presence instead of text, so the model's rules cover it: export may not move a file's version without writing what it shows, which here means moving the heading out.
+
+---
+
+## 9. Growth of the log
 
 Events are kept forever for now. At tens of edits a day, the log grows by roughly 2 MB a year, an estimate from about 200 bytes per event. Revisit this when a sync takes more than a second or the log passes 10 MB.
 
@@ -210,7 +234,7 @@ Compacting the log is not simply deleting replaced events on one device. Suppose
 
 ---
 
-## 9. Keeping the two cores in agreement
+## 10. Keeping the two cores in agreement
 
 Shared test data checks that the Emacs Lisp and Swift cores pick the same values.
 
@@ -220,12 +244,11 @@ Shared test data checks that the Emacs Lisp and Swift cores pick the same values
 
 ---
 
-## 10. Open questions
+## 11. Open questions
 
 These are not decided yet, and some are not covered by the model.
 
 - How a conflict is shown to the user. In org files, one option is to put the losing value under the task's heading. If Emacs shows only one side, an edit there replaces only that side, and the conflict stays until the user resolves it where both sides are shown.
 - What happens when two edits to `parent` make a cycle, such as A moved under B while B is moved under A. To be added to the model before deciding.
-- What happens when a task is archived on one device while it is edited on another. Also to be modelled first.
 - How the iPhone reaches the git repository: libgit2, or the git host's HTTP API.
 - Events are not encrypted. For now the repository is assumed to be private.

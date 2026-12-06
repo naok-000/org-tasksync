@@ -23,4 +23,4 @@ Preconditions: the baseline of `README.md`.
 ## Gotchas
 
 - Which edit is "later" comes from each device's clock; both devices here share one clock, so typing order decides.
-- There is no conflict display in Emacs yet (DESIGN section 10); prove `conflict-kept` through the events, as above.
+- There is no conflict display in Emacs yet (DESIGN section 11); prove `conflict-kept` through the events, as above.
