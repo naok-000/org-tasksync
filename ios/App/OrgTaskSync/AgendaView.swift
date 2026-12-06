@@ -66,18 +66,14 @@ struct AgendaView: View {
             Button {
                 syncing = true
             } label: {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                    .overlay(alignment: .topTrailing) {
-                        if app.unsentCount > 0 {
-                            Text("\(app.unsentCount)")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(.red, in: .capsule)
-                                .offset(x: 10, y: -8)
-                        }
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                    if app.unsentCount > 0 {
+                        Text("\(app.unsentCount)")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.red)
                     }
+                }
             }
             .accessibilityLabel(
                 app.unsentCount > 0 ? "同期の状態、\(app.unsentCount)件が未送信" : "同期の状態")

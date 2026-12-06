@@ -205,7 +205,8 @@ final class ScreenTests: XCTestCase {
     private func files(_ suffix: String) {
         app.buttons["more"].tap()
         app.buttons["ファイル別"].tap()
-        XCTAssertTrue(app.navigationBars["ファイル別"].waitForExistence(timeout: 5))
+        if !app.navigationBars["ファイル別"].waitForExistence(timeout: 5) { shoot("files-failure", suffix) }
+        XCTAssertTrue(app.navigationBars["ファイル別"].exists)
         XCTAssertTrue(row("案件Aの対応").exists)
         XCTAssertTrue(row("見積書を送る").exists, "children are disclosed")
         shoot("files", suffix)
