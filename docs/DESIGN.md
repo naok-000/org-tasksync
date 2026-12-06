@@ -173,6 +173,8 @@ The user gives only the store's address, such as the URL of an empty git reposit
 - `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts. If the push fails for any other reason, it drops the local commit and fails, so the clone never holds events the remote lacks.
 - `at(version)` reads every file at that commit.
 
+On the iPhone the git store follows the same rules through libgit2, which speaks plain git over HTTPS to any git server, so the app depends on no host's API. The clone lives in the app's cache folder; the access token lives in the iOS Keychain. A host's HTTP API, such as GitHub's, was rejected because it would tie the app to that host, against VISION's wish not to treat a platform as a free database.
+
 ### 5.2 Other stores
 
 Any store that keeps the three rules works. For example, a relational database with one table, whose primary key is the event `id`, where inserting an existing `id` is ignored and a version is the highest row number. A web service or CloudKit works the same way.
@@ -282,5 +284,4 @@ Shared test data checks that the Emacs Lisp and Swift cores pick the same values
 
 These are not decided yet, and some are not covered by the model.
 
-- How the iPhone reaches the git repository: libgit2, or the git host's HTTP API.
 - Events are not encrypted. For now the repository is assumed to be private.
