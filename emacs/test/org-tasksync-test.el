@@ -367,7 +367,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
       (org-tasksync-test--sync)
       (with-current-buffer (find-file-noselect (org-tasksync-test--file "b.org"))
         (goto-char (point-max))
-        (insert "** Beta new\n")
+        (insert "* Beta new top\n")
         (let ((inhibit-message t)) (save-buffer)))
       (org-tasksync-test--sync))
     (org-tasksync-test--as mac
