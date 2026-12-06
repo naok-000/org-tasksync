@@ -9,25 +9,27 @@ Target: Emacs 29 or later, with the Org it ships. Package prefix `org-tasksync-`
 The core is pure functions over plain data. Org files and the store are adapters at the edges, and they are the only code that does I/O.
 
 ```text
-org files ──read──▶ org view ─┐
-                               ├─ import (diff) ──▶ new events ──▶ local events
-recorded  ─────────────────────┘                                      │
-                                                                       ▼
-store ◀── add / list ──▶ local events ──▶ pick ──▶ picked view ──export──▶ org files, recorded
+org files ──read──▶ org view, versions ─┐
+store ──at(version)──▶ base ────────────┴─ import (diff) ──▶ new events ──add──▶ store
+store ──list──▶ events, version ──▶ pick ──▶ picked view ──export──▶ org files (+ version line)
 ```
+
+The store and the org files are the only sources of truth (DESIGN section 6). The package keeps no other state; the git clone it manages is a cache.
 
 The rejected shape walked the org buffer once and made events and wrote values in the same pass. It needs fewer intermediate tables, but it mixes I/O with the rules, cannot be tested from `spec/vectors/` without org buffers, and still needs a separate path to insert tasks that arrive from other devices.
 
 ## Data shapes
 
-| Shape       | Elisp type                                                                                              | Owner                     |
-| ----------- | ------------------------------------------------------------------------------------------------------- | ------------------------- |
-| Event       | `cl-defstruct org-tasksync-event`: `id task field value replaces at device`                             | `org-tasksync-event.el`   |
-| Field       | Symbol: `title body todo priority tags scheduled deadline parent archived`                              | `org-tasksync-field.el`   |
-| Field value | String, `nil`, list of strings (`tags`), or `t`/`nil` (`archived`)                                      | `org-tasksync-field.el`   |
-| View        | Hash table, `equal` test: task ID → alist of `(FIELD . VALUE)`                                          | the module that builds it |
-| Candidates  | Hash table, `equal` test: `(TASK . FIELD)` → list of events                                             | `org-tasksync-pick.el`    |
-| Recorded    | Hash table: `(TASK . FIELD)` → `(VALUE . IDS)`, IDS being the events the org file showed for that value | `org-tasksync-local.el`   |
+| Shape       | Elisp type                                                                                                                           | Owner                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------- |
+| Event       | `cl-defstruct org-tasksync-event`: `id task field value replaces at device`                                                          | `org-tasksync-event.el`   |
+| Field       | Symbol: `title body todo priority tags scheduled deadline parent archived`                                                           | `org-tasksync-field.el`   |
+| Field value | String, `nil`, list of strings (`tags`), or `t`/`nil` (`archived`)                                                                   | `org-tasksync-field.el`   |
+| View        | Hash table, `equal` test: task ID → alist of `(FIELD . VALUE)`                                                                       | the module that builds it |
+| Candidates  | Hash table, `equal` test: `(TASK . FIELD)` → list of events                                                                          | `org-tasksync-pick.el`    |
+| Base        | Hash table: `(TASK . FIELD)` → `(VALUE . IDS)`: what the org files showed after the last sync, IDS being the candidates behind VALUE | `org-tasksync-diff.el`    |
+| Version     | String naming a store state; for git, a commit hash                                                                                  | `org-tasksync-store.el`   |
+| Store spec  | The defcustom `org-tasksync-store`: `(METHOD ADDRESS)`, for now `(git URL)`                                                          | `org-tasksync-store.el`   |
 
 Fields live in one registry, the constant `org-tasksync-fields`, a list of `org-tasksync-field` structs with the slots `symbol`, `empty`, `valid-p`, `reader`, and `writer`. `empty` is how an empty value is written to JSON: `:null`, `:false`, or `[]`. Reading is strict about it, so `tags` must be `[]` and `archived` must be `false` when empty. `valid-p` checks a decoded value's type; `title`, `body`, and `parent` must be strings. `reader` and `writer` are the org adapter's, from unit 2. Code that needs per-field behaviour looks it up in the registry instead of branching on the field name.
 
@@ -55,19 +57,14 @@ Pure. Implements DESIGN section 4.
 - `(org-tasksync-conflict-p CANDS)` → non-nil when one candidate list does not all have the same value.
 - `(org-tasksync-picked-view EVENTS)` → `(VIEW . IDS)`. VIEW is a view of the shown values. IDS maps each `(TASK . FIELD)` to the IDs of all its candidates, which are what an edit of that value replaces.
 
-### `org-tasksync-local.el`
-
-What a device keeps, under `org-tasksync-state-directory`:
-
-- `events.jsonl`: the local copy of events. `(org-tasksync-local-events)`, `(org-tasksync-local-add EVENTS)`, which ignores events already present by `id`.
-- `recorded.json`: the recorded table. `(org-tasksync-local-recorded)`, `(org-tasksync-local-set-recorded TABLE)`.
-
 ### `org-tasksync-org.el`
 
 The only module that knows Org.
 
-- `(org-tasksync-org-read FILES)` → org view. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before.
-- `(org-tasksync-org-write FILES VIEW)` → updates fields of headings whose `:ID:` is in VIEW and inserts tasks that are not in any file yet, under their parent, only into files in FILES. Writes nothing to a file whose buffer has unsaved changes; returns those files and reports them with `message`. Fields whose value already matches are left untouched, so writing back what was read changes nothing.
+- `(org-tasksync-org-read FILES)` → `(VIEW . PLACES)`. VIEW is the org view; PLACES maps each task ID to the `file:NAME` of the file it sits in. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before.
+- `(org-tasksync-org-versions FILES)` → alist of `(FILE-KEY . VERSION)` read from each file's `#+TASKSYNC:` line; a file without one is absent.
+- `(org-tasksync-org-snapshot FILES)` → an opaque value that changes when any of FILES changes on disk or in a buffer, or a visiting buffer gains unsaved changes. Export compares it with the value taken at import.
+- `(org-tasksync-org-write FILES VIEW VERSION)` → updates fields of headings whose `:ID:` is in VIEW, inserts tasks that are not in any file yet under their parent, only into files in FILES, and sets each file's `#+TASKSYNC:` line to VERSION, adding the line at the top if missing. Fields whose value already matches are left untouched. The caller has checked the snapshot; this function writes unconditionally.
 - A registry `reader` is a function of no arguments, run at a heading. A `writer` takes the new value, run at a heading. A nil writer means the field is not written yet (`parent` for existing headings, and `archived`).
 - `body` is the text after the planning line and the property drawer, up to the next heading, without the `:LOGBOOK:` drawer. The LOGBOOK drawer stays local, so a state change logged by Org is not an edit of `body`.
 
@@ -75,28 +72,28 @@ The only module that knows Org.
 
 DESIGN section 5.
 
-- `(cl-defgeneric org-tasksync-store-list (STORE))` → list of events.
-- `(cl-defgeneric org-tasksync-store-add (STORE EVENTS))`.
-- `org-tasksync-git-store`: struct with the clone's directory and the device name. Implements DESIGN section 5.1, including the check that every file only grew, which signals `org-tasksync-store-rewritten`. `add` runs the same fetch and rebase as `list` first, so it can signal that too. A push rejected because another device pushed first is retried up to 5 times; any other git failure signals an error with git's message. The remote is `origin`, and the branch is the one checked out.
+- `(org-tasksync-store-open SPEC DEVICE)` → a store for the store spec, dispatching on its METHOD with `cl-defgeneric`/`cl-defmethod` on an `eql` specializer, so a new method is one new `cl-defmethod`.
+- `(cl-defgeneric org-tasksync-store-list (STORE))` → `(EVENTS . VERSION)`.
+- `(cl-defgeneric org-tasksync-store-add (STORE EVENTS))` → the new VERSION, or signals having kept none of EVENTS.
+- `(cl-defgeneric org-tasksync-store-at (STORE VERSION))` → the events at VERSION.
+- `org-tasksync-git-store`: struct with the clone's directory, the URL, and the device name. The clone lives in `org-tasksync-cache-directory` (default `$XDG_CACHE_HOME/org-tasksync/`, else `~/.cache/org-tasksync/`), in a folder named `<device>-<first 8 hex of the URL's SHA-1>`; opening the store clones it there if missing. A version is the commit `origin/<branch>` points at. Implements DESIGN section 5.1, including the growth check, which signals `org-tasksync-store-rewritten`. A push rejected because another device pushed first is retried up to 5 times after a fetch and rebase; any other push failure drops the local commit (`reset --hard` to the upstream) and signals an error with git's message.
 
 ### `org-tasksync.el`
 
 Commands. The only module that calls the others in sequence.
 
-- The synced files are the files `(org-agenda-files)` returns that lie under `org-directory`; others are skipped and reported once. `file:NAME` is a file's path relative to `org-directory`. The clone is the defcustom `org-tasksync-store-directory`.
-- `org-tasksync-sync`: import; `store-list`; `store-add` the local events the store lacks; add the store's events to the local copy; import again; export. When the store fails, for example offline, it reports the error and still imports and exports locally.
-- `org-tasksync-setup`: if the store is empty, adopt the org files (DESIGN section 7, first device). Otherwise move the org files to a backup folder, pull, and export. Refuses when the store already has a file for this device name.
+- The synced files are the files `(org-agenda-files)` returns that lie under `org-directory`; others are skipped and reported once. `file:NAME` is a file's path relative to `org-directory`.
+- `org-tasksync-device-name` defaults to `(system-name)`.
+- `org-tasksync-sync`, DESIGN section 6.1: snapshot and read the files; compute the base from `store-at` of each distinct version; import; `store-add` the new events if any; `store-list`; if the snapshot is unchanged, write. When `store-add` or `store-list` fails, report it and stop without writing.
+- `org-tasksync-setup`: with no events in the store, run a sync, which adopts the files since they have no version. Otherwise move the synced files to a backup folder in `org-tasksync-cache-directory`, `store-list`, and write every file the events name. Refuses when the store has an event whose `device` is this device's name.
 
 ## Import and export
 
 `org-tasksync-diff.el` holds both as pure functions:
 
-- `(org-tasksync-import-events ORG-VIEW RECORDED FILES)` → `(EVENTS . RECORDED)`: the new events and the recorded table after them. FILES are the `file:NAME` keys of the files read; a missing task is archived only when the file it was last in, found by following the recorded `parent` values, is in FILES.
-- `(org-tasksync-recorded-after-export ORG-VIEW VIEW IDS RECORDED)` → the recorded table after export. ORG-VIEW is read from the org files again after writing VIEW. Where ORG-VIEW holds VIEW's value, the value is recorded with its candidate IDs from IDS; everywhere else the entry of RECORDED stays. So a skipped file or a field that is not written yet is never recorded as written.
-
-- Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. A recorded task whose heading is gone was deleted by the user, and gets an `archived` event with value `t`, because archiving takes the place of deletion. Then record the org view's values with the new event IDs.
+- `(org-tasksync-base PLACES VERSIONS EVENTS-AT)` → `(BASE . HOMES)`. VERSIONS is from `org-tasksync-org-versions`; EVENTS-AT maps a version to its events. For each task in PLACES, BASE holds the picked values and candidate IDs at the version of the file it sits in, or, when that version lacks the task, at another file's version that has it. HOMES maps each task some version has to the `file:NAME` that version's picked `parent` chain places it in, only for files in VERSIONS.
+- `(org-tasksync-import-events ORG-VIEW BASE HOMES)` → new events. A field whose org value differs from BASE makes an event replacing BASE's IDs; a task without BASE entries is new, one event per field replacing nothing; a task in HOMES but absent from ORG-VIEW gets an `archived` event with value `t`, unless its picked `archived` is already `t`.
 - Export does not insert archived tasks.
-- Export: write the picked view, then record each written value with its candidate IDs.
 
 ## Order of work
 
@@ -106,6 +103,10 @@ Commands. The only module that calls the others in sequence.
 4. `org-tasksync-sync`, `org-tasksync-setup`, and a test with two Emacs devices sharing one bare git repository.
 
 Units 2 and 3 touch separate files and can be built in parallel after unit 1.
+
+## Unit 5: sources of truth
+
+Rebuilds units 2 to 4 for DESIGN section 6: removes `org-tasksync-local.el` and `org-tasksync-recorded-after-export`, adds the version line, versions in the store interface, the managed clone, and the store spec. The shapes above are written for it.
 
 ## Changes accepted
 
