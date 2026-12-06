@@ -706,6 +706,24 @@ The task has its first `parent' event and the move, and nothing after."
                                   (lambda (e) (equal (org-tasksync-event-task e) task))
                                   (org-tasksync-test--events 'parent))))))))))
 
+;;; Archive copies and archive locations
+
+(ert-deftest org-tasksync-deleted-heading-is-copied-even-when-export-is-refused ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--delete-heading "Sub")
+      (let ((org-tasksync-before-export-hook
+             (list (lambda () (org-tasksync-test--edit "todo.org" "Inbox" "Inbox typed")))))
+        (should (cl-some (lambda (m) (string-match-p "nothing written" m))
+                         (org-tasksync-test--sync))))
+      (setq org-tasksync-before-export-hook nil)
+      (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text)))
+      (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text)))))
+      (with-current-buffer (find-buffer-visiting (org-tasksync-test--file "todo.org"))
+        (let ((inhibit-message t)) (save-buffer)))
+      (org-tasksync-test--sync)
+      (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))))
+
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
 

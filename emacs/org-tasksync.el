@@ -78,14 +78,15 @@ files for the next sync.  Files with unsaved changes are left out."
                (listed (progn
                          (when (car imported)
                            (store-call #'org-tasksync-store-add store (car imported)))
-                         (store-call #'org-tasksync-store-list store))))
+                         (store-call #'org-tasksync-store-list store)))
+               (view (car (org-tasksync-picked-view (car listed)))))
+          ;; Archive files are not synced files, so the copies do not wait for export.
+          (store-call #'org-tasksync-org-archive-copies
+                      (org-tasksync--deleted (car imported) (nth 2 imported))
+                      view)
           (run-hooks 'org-tasksync-before-export-hook)
           (if (equal (cadr imported) (org-tasksync-org-snapshot files))
-              (let ((view (car (org-tasksync-picked-view (car listed)))))
-                (org-tasksync-org-write files view (cdr listed))
-                (store-call #'org-tasksync-org-archive-copies
-                            (org-tasksync--deleted (car imported) (nth 2 imported))
-                            view))
+              (org-tasksync-org-write files view (cdr listed))
             (message "org-tasksync: a file changed during the sync; nothing written")))))))
 
 (defun org-tasksync--top-files (view)
