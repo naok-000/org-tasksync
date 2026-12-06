@@ -1,0 +1,33 @@
+name: check
+
+on:
+  push:
+    branches: [rewrite]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  emacs-and-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Emacs package
+        run: nix develop -c scripts/test.sh
+      - name: Sync model
+        run: model/sync/check.sh
+      - name: Outline model
+        run: model/tree/check.sh
+      - name: Markdown formatting
+        run: nix develop -c prettier --check '**/*.md'
+
+  swift-core:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Swift core
+        working-directory: ios/TaskSyncCore
+        run: nix develop ../.. -c sh -c 'swift run -Xlinker -L"$LIBGIT2_LIB" TaskSyncCoreTests'
