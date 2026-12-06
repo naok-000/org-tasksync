@@ -46,6 +46,25 @@
                 pkgs.tmux
               ];
             };
+            # The Swift core's tests, on Linux (scripts/test-swift.sh). Kept
+            # out of the default shell so the Emacs and model checks do not
+            # download the Swift toolchain. Swift's own stdenv lets SwiftPM
+            # find the toolchain's runtime libraries (libdispatch, Foundation).
+            swift = pkgs.mkShell.override { stdenv = pkgs.swift.stdenv; } {
+              packages = [
+                pkgs.swift
+                pkgs.swiftpm
+                pkgs.git
+                pkgs.libgit2
+              ];
+              # On Linux the Swift compiler does not read CPATH for the
+              # CLibgit2 module, so scripts/test-swift.sh passes the header
+              # directory with -Xcc -I.
+              shellHook = ''
+                export LIBGIT2_INCLUDE=${pkgs.libgit2.dev}/include
+                export LIBGIT2_LIB=${pkgs.libgit2.lib}/lib
+              '';
+            };
           }
       );
     };

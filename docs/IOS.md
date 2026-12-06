@@ -2,7 +2,7 @@
 
 This is the implementation sketch for the iPhone side of `docs/DESIGN.md`. Workers build against it, and a change to the shape is recorded here with who accepted it.
 
-The Swift package `ios/TaskSyncCore/` holds everything below the screens. It builds and tests on macOS through the repository flake without Xcode (`scripts/test-swift.sh`); the app itself will need Xcode.
+The Swift package `ios/TaskSyncCore/` holds everything below the screens. It builds and tests on Linux and on macOS through the repository flake without Xcode (`scripts/test-swift.sh`); the app itself needs Xcode.
 
 ## Store
 
