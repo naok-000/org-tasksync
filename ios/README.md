@@ -2,7 +2,29 @@
 
 `TaskSyncCore/` is a Swift package with the core rules of `docs/DESIGN.md` sections 2 to 4, the same ones `emacs/` implements: the field registry, events (parsed and validated once from a JSON line, written back with the keys in order), and picking the value to show with its conflicts, and `GitStore`, the git store of DESIGN section 5.1 on libgit2 (below). It does not depend on UIKit or SwiftUI, and it is checked against the shared vectors in `spec/vectors/`, read from the repository.
 
-The app itself, with its screens, is not here yet and will need Xcode.
+The app logic below the screens (`docs/IOS.md`, "App logic") is here too, as plain Swift with no UI, so the later SwiftUI screens only display it and call it (below). The screens are not here yet and will need Xcode.
+
+## App logic
+
+| Type                                     | What it is                                                                                                                                                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TaskID`, `Parent`                       | A task's ID, never empty and never `file:...`; where a task sits, `.file(path)` or `.task(id)`.                                                                                                             |
+| `OrgTimestamp`                           | Parses one `<...>` or `[...]` stamp for its date and optional time. Repeaters and warnings are checked for form, kept in `text`, and left out of ordering. `OrgTimestamp(year:month:day:time:)` writes one. |
+| `LocalState(directory:)`                 | `pending.jsonl`, `cache.jsonl`, `cache-version` in a directory the caller owns. Each file is replaced by writing a temporary file and renaming it, so a crash keeps the old or the new content.             |
+| `TaskModel(events:pendingIDs:)`          | The picked state as `TaskItem`s, and the views: `agenda()`, `outline()`, `archived()`, `conflictList()`. `LocalState.model()` builds it from cache plus pending.                                            |
+| `TaskEditor(local:device:todoKeywords:)` | Every user action as events, kept as pending. `device` defaults to `"iphone"`, the keywords to `TODO`, `DONE`, `CANCELLED`.                                                                                 |
+| `SyncEngine(store:local:)`               | `sync()`: add pending, drop exactly those from pending, list, replace the cache.                                                                                                                            |
+
+The screens need three calls: `local.model()` to read, a `TaskEditor` method to write, and `SyncEngine.sync()` to exchange. A screen keeps no state of its own.
+
+Choices that `docs/IOS.md` leaves open:
+
+- Edits that change nothing (the shown value, with one candidate) make no event. An edit of a field with several candidates always makes one.
+- A task without a `title` or a valid `parent` event, such as one a malformed log leaves half made, is not a task and is not shown.
+- Agenda items are the active (not archived) tasks, DONE ones included; the screen filters by `todo`. Order is date, then time (an untimed stamp first), then title, then ID. When SCHEDULED and DEADLINE are the same moment the item is the scheduled one. A stored `scheduled` or `deadline` that is not an org timestamp counts as no date.
+- Outline: a task whose parent is archived or unknown is shown as a root, so no active task disappears. Roots are ordered by file, then title; children by title; equal titles by ID (UTF-8 bytes). The outline has no source order to keep.
+- `sync()` writes the events the store accepted into the cache before removing them from pending, so a failing `list` never hides an edit.
+- `LocalState` is safe to call from several threads; a pending line that does not parse throws, because dropping it would lose an edit.
 
 ## The git store
 
