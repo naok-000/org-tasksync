@@ -1,0 +1,214 @@
+;;; org-tasksync-org-test.el --- Tests for the Org adapter  -*- lexical-binding: t -*-
+
+;;; Code:
+
+(require 'ert)
+(require 'org-tasksync-org)
+
+(defconst org-tasksync-test--sample
+  "* Projects :work:
+:PROPERTIES:
+:ID: p1
+:END:
+Intro text
+** TODO [#A] Write report :urgent:draft:
+SCHEDULED: <2026-12-07 Mon 09:00> DEADLINE: <2026-12-10 Thu>
+:PROPERTIES:
+:ID: r1
+:END:
+:LOGBOOK:
+- State \"TODO\" from \"\" [2026-12-06 Sun 10:00]
+:END:
+Two pages
+please
+*** DONE Review
+:PROPERTIES:
+:ID: v1
+:END:
+* Plain
+:PROPERTIES:
+:ID: n1
+:END:
+"
+  "A sample org file with every kind of field.")
+
+(defmacro org-tasksync-test--with-files (bindings &rest body)
+  "Run BODY with each (VAR CONTENT) in BINDINGS as a file in a temp directory.
+`dir' is bound to the directory, which `org-tasksync-org-directory' also names."
+  (declare (indent 1))
+  `(let* ((dir (file-name-as-directory (make-temp-file "tasksync" t)))
+          (org-tasksync-org-directory dir)
+          (org-tags-column 0)
+          ,@(mapcar (lambda (b) `(,(car b) (expand-file-name ,(format "%s.org" (car b)) dir)))
+                    bindings))
+     (unwind-protect
+         (progn
+           ,@(mapcar (lambda (b) `(write-region ,(cadr b) nil ,(car b) nil 'silent)) bindings)
+           ,@body)
+       (dolist (b (buffer-list))
+         (when (and (buffer-file-name b) (string-prefix-p dir (buffer-file-name b)))
+           (with-current-buffer b (set-buffer-modified-p nil))
+           (kill-buffer b)))
+       (delete-directory dir t))))
+
+(defun org-tasksync-test--slurp (file)
+  "Return the contents of FILE."
+  (with-temp-buffer (insert-file-contents file) (buffer-string)))
+
+(defun org-tasksync-test--field (view id field)
+  "Return FIELD of task ID in VIEW."
+  (cdr (assq field (gethash id view))))
+
+(ert-deftest org-tasksync-org-read-sample ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--sample))
+    (let ((view (org-tasksync-org-read (list a))))
+      (should (= (hash-table-count view) 4))
+      (should (equal (gethash "r1" view)
+                     '((title . "Write report") (body . "Two pages\nplease\n")
+                       (todo . "TODO") (priority . "A") (tags "draft" "urgent")
+                       (scheduled . "<2026-12-07 Mon 09:00>")
+                       (deadline . "<2026-12-10 Thu>")
+                       (parent . "p1") (archived))))
+      (should (equal (gethash "v1" view)
+                     '((title . "Review") (body . "") (todo . "DONE") (priority)
+                       (tags) (scheduled) (deadline) (parent . "r1") (archived))))
+      (should (equal (org-tasksync-test--field view "p1" 'body) "Intro text\n"))
+      (should (equal (org-tasksync-test--field view "p1" 'parent) "file:a.org"))
+      (should (equal (org-tasksync-test--field view "p1" 'tags) '("work")))
+      (should-not (org-tasksync-test--field view "n1" 'todo))
+      (should (equal (org-tasksync-test--field view "n1" 'parent) "file:a.org")))))
+
+(ert-deftest org-tasksync-org-read-gives-ids-and-saves ()
+  (org-tasksync-test--with-files ((a "* One\n** Two\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (should (= (hash-table-count view) 2))
+      (should (string-match-p "^\\* One\n:PROPERTIES:\n:ID: +[0-9a-f-]+\n:END:\n\\*\\* Two\n"
+                              (org-tasksync-test--slurp a)))
+      (should-not (buffer-modified-p (find-buffer-visiting a)))
+      (let ((child (cl-find "Two" (hash-table-keys view)
+                            :key (lambda (id) (org-tasksync-test--field view id 'title))
+                            :test #'equal)))
+        (should (equal (org-tasksync-test--field view child 'parent)
+                       (cl-find "One" (hash-table-keys view)
+                                :key (lambda (id) (org-tasksync-test--field view id 'title))
+                                :test #'equal)))))))
+
+(ert-deftest org-tasksync-org-read-leaves-modified-buffer-unsaved ()
+  (org-tasksync-test--with-files ((a "* One\n"))
+    (with-current-buffer (find-file-noselect a)
+      (goto-char (point-max)) (insert "* Two\n"))
+    (org-tasksync-org-read (list a))
+    (should (buffer-modified-p (find-buffer-visiting a)))
+    (should (equal (org-tasksync-test--slurp a) "* One\n"))))
+
+(ert-deftest org-tasksync-org-write-of-read-view-changes-nothing ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--sample))
+    (org-tasksync-org-write (list a) (org-tasksync-org-read (list a)))
+    (should (equal (org-tasksync-test--slurp a) org-tasksync-test--sample))))
+
+(defun org-tasksync-test--write-field (id field value)
+  "Write VALUE to FIELD of task ID in the sample file and return the new text."
+  (org-tasksync-test--with-files ((a org-tasksync-test--sample))
+    (let ((view (org-tasksync-org-read (list a))))
+      (setf (alist-get field (gethash id view)) value)
+      (should-not (org-tasksync-org-write (list a) view))
+      (org-tasksync-test--slurp a))))
+
+(ert-deftest org-tasksync-org-write-each-field ()
+  (progn
+    (should (string-match-p "^\\*\\* TODO \\[#A\\] New name :urgent:draft:$"
+                            (org-tasksync-test--write-field "r1" 'title "New name")))
+    (should (string-match-p "^\\*\\* DONE \\[#A\\] Write report"
+                            (org-tasksync-test--write-field "r1" 'todo "DONE")))
+    (should (string-match-p "^\\*\\* \\[#A\\] Write report"
+                            (org-tasksync-test--write-field "r1" 'todo nil)))
+    (should (string-match-p "^\\*\\* TODO \\[#C\\] Write report"
+                            (org-tasksync-test--write-field "r1" 'priority "C")))
+    (should (string-match-p "^\\*\\* TODO Write report :urgent:draft:$"
+                            (org-tasksync-test--write-field "r1" 'priority nil)))
+    (should (string-match-p "^\\*\\* TODO \\[#A\\] Write report$"
+                            (org-tasksync-test--write-field "r1" 'tags nil)))
+    (should (string-match-p "^\\*\\* TODO \\[#A\\] Write report :a:b:$"
+                            (org-tasksync-test--write-field "r1" 'tags '("b" "a"))))
+    (should (string-match-p "^SCHEDULED: <2026-12-08 Tue> DEADLINE: <2026-12-10 Thu>$"
+                            (org-tasksync-test--write-field "r1" 'scheduled "<2026-12-08 Tue>")))
+    (should (string-match-p "^SCHEDULED: <2026-12-07 Mon 09:00>$"
+                            (org-tasksync-test--write-field "r1" 'deadline nil)))
+    (should-not (string-match-p "SCHEDULED: <2026-12-07"
+                                (org-tasksync-test--write-field "r1" 'scheduled nil)))
+    (should (string-match-p "^\\*\\*\\* DONE Review\nSCHEDULED: <2026-12-09 Wed>\n:PROPERTIES:"
+                            (org-tasksync-test--write-field "v1" 'scheduled "<2026-12-09 Wed>")))
+    (should (string-match-p "^\\* Plain\n:PROPERTIES:\n:ID: n1\n:END:\nHello\n"
+                            (org-tasksync-test--write-field "n1" 'body "Hello\n")))))
+
+(ert-deftest org-tasksync-org-write-removing-only-planning-item-drops-the-line ()
+  (org-tasksync-test--with-files ((a "* T\nSCHEDULED: <2026-12-07 Mon>\n:PROPERTIES:\n:ID: x\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (setf (alist-get 'scheduled (gethash "x" view)) nil)
+      (org-tasksync-org-write (list a) view)
+      (should (equal (org-tasksync-test--slurp a) "* T\n:PROPERTIES:\n:ID: x\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-logbook-survives-body-write ()
+  (let ((text (org-tasksync-test--write-field "r1" 'body "Changed\n")))
+    (should (string-match-p ":LOGBOOK:\n- State \"TODO\" from" text))
+    (should (string-match-p ":END:\nChanged\n\\*\\*\\* DONE" text))
+    (should-not (string-match-p "Two pages" text)))
+  (org-tasksync-test--with-files ((a org-tasksync-test--sample))
+    (should-not (string-match-p "LOGBOOK"
+                                (org-tasksync-test--field (org-tasksync-org-read (list a))
+                                                          "r1" 'body)))))
+
+(ert-deftest org-tasksync-org-write-does-not-log-state-changes ()
+  (let* ((org-log-done 'time) (org-log-into-drawer t) (ran nil)
+         (hook (lambda () (setq ran t))))
+    (add-hook 'org-after-todo-state-change-hook hook)
+    (unwind-protect
+        (let ((text (org-tasksync-test--write-field "r1" 'todo "DONE")))
+          (should-not ran)
+          (should-not (string-match-p "CLOSED" text))
+          (should (= (length (split-string text "- State")) 2)))
+      (remove-hook 'org-after-todo-state-change-hook hook))))
+
+(ert-deftest org-tasksync-org-write-inserts-new-tasks ()
+  (org-tasksync-test--with-files ((a org-tasksync-test--sample))
+    (let ((view (org-tasksync-org-read (list a))))
+      (puthash "c2" '((title . "Child B") (todo . "TODO") (tags "x") (body . "Text\n")
+                      (parent . "c1") (archived))
+               view)
+      (puthash "c1" '((title . "Child A") (parent . "p1") (priority . "B")) view)
+      (puthash "top" '((title . "Last") (parent . "file:a.org") (scheduled . "<2026-12-11 Fri>"))
+               view)
+      (should-not (org-tasksync-org-write (list a) view))
+      (should (equal (org-tasksync-test--slurp a)
+                     (concat
+                      (substring org-tasksync-test--sample 0
+                                 (string-match "\\* Plain" org-tasksync-test--sample))
+                      "** [#B] Child A\n:PROPERTIES:\n:ID:       c1\n:END:\n"
+                      "*** TODO Child B :x:\n:PROPERTIES:\n:ID:       c2\n:END:\nText\n"
+                      (substring org-tasksync-test--sample
+                                 (string-match "\\* Plain" org-tasksync-test--sample))
+                      "* Last\nSCHEDULED: <2026-12-11 Fri>\n:PROPERTIES:\n:ID:       top\n:END:\n"))))))
+
+(ert-deftest org-tasksync-org-write-creates-missing-file-for-top-level-parent ()
+  (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (puthash "n" '((title . "Fresh") (parent . "file:new.org")) view)
+      (org-tasksync-org-write (list a) view)
+      (should (equal (org-tasksync-test--slurp (expand-file-name "new.org" dir))
+                     "* Fresh\n:PROPERTIES:\n:ID:       n\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-write-skips-modified-buffer ()
+  (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n")
+                                  (b "* Two\n:PROPERTIES:\n:ID: t\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a b))))
+      (with-current-buffer (find-buffer-visiting a)
+        (goto-char (point-max)) (insert "unsaved\n"))
+      (setf (alist-get 'title (gethash "o" view)) "Changed")
+      (setf (alist-get 'title (gethash "t" view)) "Changed")
+      (puthash "n" '((title . "New") (parent . "o")) view)
+      (should (equal (org-tasksync-org-write (list a b) view) (list a)))
+      (should (equal (org-tasksync-test--slurp a) "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
+      (should (string-prefix-p "* Changed\n" (org-tasksync-test--slurp b))))))
+
+(provide 'org-tasksync-org-test)
+;;; org-tasksync-org-test.el ends here
