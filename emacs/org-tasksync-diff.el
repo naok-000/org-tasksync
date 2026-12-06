@@ -72,8 +72,8 @@ BASE and HOMES come from `org-tasksync-base'.  A field whose value differs
 from BASE makes an event replacing BASE's IDs.  A task without BASE entries
 is new: each field makes an event replacing nothing.  A task in HOMES that
 ORG-VIEW lacks was deleted: it gets an `archived' event with value t, unless
-its picked `archived' is already t.  `archived' is never read from the org
-files, so it is imported only for a new task."
+BASE already says t.  A present heading counts as `archived' nil, so one that
+the user moved back from an archive file makes an `archived' event setting nil."
   (let (events)
     (dolist (task (sort (hash-table-keys org-view) #'string<))
       (let ((fields (gethash task org-view)))
@@ -82,7 +82,6 @@ files, so it is imported only for a new task."
                  (cell (assq symbol fields))
                  (old (gethash (cons task symbol) base)))
             (when (and cell
-                       (not (and old (eq symbol 'archived)))
                        (not (and old (equal (car old) (cdr cell)))))
               (push (org-tasksync-event-new task symbol (cdr cell) (cdr old))
                     events))))))

@@ -14,6 +14,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'org)
+(require 'org-archive)
 (require 'org-tasksync-field)
 (require 'org-tasksync-event)
 
@@ -25,11 +26,26 @@
   (string-match-p (concat org-tasksync-org--backup-re ".*/")
                   (file-relative-name file org-directory)))
 
+(defun org-tasksync-org-archive-file (file)
+  "Return the archive file that `org-archive-location' gives for FILE, or nil.
+A `#+ARCHIVE:' line of FILE counts.  A heading's own `ARCHIVE' property is
+not looked at.  The result is nil when the location names FILE itself."
+  (with-temp-buffer
+    (when (file-exists-p file) (insert-file-contents file))
+    (delay-mode-hooks (org-mode))
+    (setq default-directory (file-name-directory file))
+    (let* ((buffer-file-name file)
+           (archive (car (org-archive--compute-location org-archive-location))))
+      (and (org-string-nw-p archive)
+           (not (equal (file-truename archive) (file-truename file)))
+           archive))))
+
 (defun org-tasksync-org-files ()
   "Return the synced files: `org-agenda-files' that are under `org-directory'.
-Files inside a backup folder `org-tasksync-backup-*' are never synced.
-Agenda files outside `org-directory' are left out and reported once with
-`message'."
+Files inside a backup folder `org-tasksync-backup-*' are never synced, and
+neither is any archive file that `org-archive-location' gives for one of the
+other files, even when it ends in `.org'.  Agenda files outside
+`org-directory' are left out and reported once with `message'."
   (let (inside outside)
     (dolist (file (org-agenda-files))
       (cond ((not (file-in-directory-p file org-directory)) (push file outside))
@@ -38,7 +54,12 @@ Agenda files outside `org-directory' are left out and reported once with
     (when outside
       (message "org-tasksync: agenda files outside `org-directory' are not synced: %s"
                (string-join (nreverse outside) ", ")))
-    (nreverse inside)))
+    (setq inside (nreverse inside))
+    (let ((archives (delq nil (mapcar (lambda (f)
+                                        (when-let* ((a (org-tasksync-org-archive-file f)))
+                                          (file-truename a)))
+                                      inside))))
+      (cl-remove-if (lambda (f) (member (file-truename f) archives)) inside))))
 
 (defconst org-tasksync-org--heading-re "^\\*+\\(?:[ \t]\\|$\\)"
   "Regexp matching the start of a heading.")
@@ -186,6 +207,17 @@ nothing.  Only text is moved, so the heading's other lines are unchanged."
                       (org-end-of-subtree t t))
                     (unless (bolp) (insert "\n"))
                     (insert (org-tasksync-org--shift-levels text (- stars level)))))))))))))
+
+(defun org-tasksync-org--write-archived (value)
+  "When VALUE is t, archive the subtree at point with `org-archive-subtree'.
+It lands where `org-archive-location' says, as after `C-c C-x C-a', and the
+archive file is saved.  The kill ring is left alone."
+  (when value
+    (let ((org-archive-subtree-save-file-p t)
+          (kill-ring kill-ring)
+          (kill-ring-yank-pointer kill-ring-yank-pointer)
+          (inhibit-message t))
+      (org-archive-subtree))))
 
 ;;; Planning line
 
@@ -433,13 +465,14 @@ a new one first, and the buffer is saved if it had no unsaved changes before."
 (defun org-tasksync-org--apply (fields)
   "Write the values in FIELDS, an alist, that differ from the heading at point.
 `parent' is left to `org-tasksync-org--write-parent', which moves text across
-the whole buffer and so runs after all headings are visited."
+the whole buffer, and `archived' to `org-tasksync-org--write-archived', which
+removes the subtree; both run after all headings are visited."
   (dolist (field org-tasksync-fields)
     (let* ((symbol (org-tasksync-field-symbol field))
            (writer (org-tasksync-field-writer field))
            (reader (org-tasksync-field-reader field))
            (cell (assq symbol fields)))
-      (when (and cell writer (not (eq symbol 'parent))
+      (when (and cell writer (not (memq symbol '(parent archived)))
                  (not (equal (funcall reader) (cdr cell))))
         (funcall writer (cdr cell))))))
 
@@ -483,16 +516,19 @@ Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
 parent means the path NAME under `org-directory', which must be in FILES (it
 is created if missing); tasks of any other file are not inserted.  Tasks
-whose `archived' is t are not inserted.  A heading whose `parent' differs is
-moved with its subtree (see `org-tasksync-org--write-parent').  The
-`#+TASKSYNC:' line of each file is set to VERSION, unless that is nil.
+whose `archived' is t are not inserted, and a heading that is present is
+archived with `org-archive-subtree' after the moves.  A heading whose
+`parent' differs is moved with its subtree (see
+`org-tasksync-org--write-parent').  The `#+TASKSYNC:' line of each file is
+set to VERSION, unless that is nil.
 The caller has checked that no file has unsaved changes; this writes
 unconditionally."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
         (ticks (make-hash-table :test #'eq))
         (tops (make-hash-table :test #'equal))
         (owner (make-hash-table :test #'equal))
-        (moves nil))
+        (moves nil)
+        (archives nil))
     (cl-mapc (lambda (file buffer)
                (puthash (org-tasksync-org--key file) buffer tops)
                (puthash buffer (buffer-chars-modified-tick buffer) ticks))
@@ -505,6 +541,7 @@ unconditionally."
              (puthash id buffer owner)
              (when-let* ((fields (gethash id view)))
                (org-tasksync-org--apply fields)
+               (when (eq (cdr (assq 'archived fields)) t) (push id archives))
                (let ((parent (cdr (assq 'parent fields))))
                  (when (and (stringp parent)
                             (not (equal parent (org-tasksync-org--read-parent))))
@@ -531,19 +568,79 @@ unconditionally."
     (let ((org-tasksync-org--write-tops tops)
           (org-tasksync-org--write-buffers buffers)
           (org-tasksync-org--write-view view)
-          (writer (org-tasksync-field-writer (org-tasksync-field-get 'parent))))
+          (writer (org-tasksync-field-writer (org-tasksync-field-get 'parent)))
+          (archiver (org-tasksync-field-writer (org-tasksync-field-get 'archived))))
       (dolist (id (sort moves #'string<))
         (when-let* ((buffer (org-tasksync-org--buffer-of id)))
           (with-current-buffer buffer
             (beginning-of-line)
             (let ((parent (cdr (assq 'parent (gethash id view)))))
               (unless (equal parent (org-tasksync-org--read-parent))
-                (funcall writer parent)))))))
+                (funcall writer parent))))))
+      (dolist (id (sort archives #'string<))
+        (when-let* ((buffer (org-tasksync-org--buffer-of id)))
+          (with-current-buffer buffer
+            (beginning-of-line)
+            (funcall archiver t)))))
     (dolist (buffer buffers)
       (with-current-buffer buffer
         (when version (org-tasksync-org--set-version version))
         (unless (eql (buffer-chars-modified-tick) (gethash buffer ticks))
           (org-tasksync-org--save buffer))))))
+
+;;; Copies of deleted headings
+
+(defun org-tasksync-org--file-text (file)
+  "Return the text of FILE, from its buffer if visited, or nil if missing."
+  (if-let* ((buffer (find-buffer-visiting file)))
+      (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max)))
+    (when (file-exists-p file)
+      (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+
+(defun org-tasksync-org--insert-tree (buffer id view tasks)
+  "Insert task ID of TASKS from VIEW into BUFFER, then its children in TASKS."
+  (let* ((fields (gethash id view))
+         (parent (cdr (assq 'parent fields))))
+    (org-tasksync-org--insert buffer (and (member parent tasks) parent) id fields)
+    (dolist (child (sort (copy-sequence tasks) #'string<))
+      (when (equal (cdr (assq 'parent (gethash child view))) id)
+        (org-tasksync-org--insert-tree buffer child view tasks)))))
+
+(defun org-tasksync-org-archive-copies (deleted view)
+  "Archive copies of deleted tasks that no archive file has yet.
+DELETED is an alist of (TASK . FILE-KEY), the `file:NAME' each task was in.
+For each task whose ID is in no archive file of its file, append a copy
+rebuilt from its values in VIEW: a heading is inserted in a scratch buffer
+that stands for the file, and `org-archive-subtree' moves it, so the copy
+looks like a manual archive.  A task whose parent is also copied goes under
+its parent."
+  (let ((groups nil))
+    (dolist (entry deleted)
+      (push (car entry) (alist-get (cdr entry) groups nil nil #'equal)))
+    (pcase-dolist (`(,key . ,tasks) groups)
+      (let* ((file (expand-file-name (substring key 5) org-directory))
+             (afile (org-tasksync-org-archive-file file))
+             (text (and afile (org-tasksync-org--file-text afile)))
+             (missing (cl-remove-if
+                       (lambda (id)
+                         (and text (string-match-p
+                                    (concat "^[ \t]*:ID:[ \t]+" (regexp-quote id) "[ \t]*$")
+                                    text)))
+                       tasks))
+             (roots (cl-remove-if (lambda (id)
+                                    (member (cdr (assq 'parent (gethash id view))) missing))
+                                  missing)))
+        (when (and afile missing)
+          (with-temp-buffer
+            (delay-mode-hooks (org-mode))
+            (setq default-directory (file-name-directory file))
+            (let ((buffer-file-name file))
+              (dolist (root (sort roots #'string<))
+                (org-tasksync-org--insert-tree (current-buffer) root view missing)
+                (goto-char (point-min))
+                (org-tasksync-org--find-id root)
+                (org-tasksync-org--write-archived t)))
+            (set-buffer-modified-p nil)))))))
 
 (provide 'org-tasksync-org)
 ;;; org-tasksync-org.el ends here

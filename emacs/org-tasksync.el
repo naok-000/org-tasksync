@@ -37,16 +37,25 @@ It exists so that tests can change a file between import and export.")
           (delete-dups (mapcar #'cdr versions))))
 
 (defun org-tasksync--import (store files)
-  "Return (EVENTS SNAPSHOT) for the edits in FILES, read against STORE.
+  "Return (EVENTS SNAPSHOT HOMES) for the edits in FILES, read against STORE.
 EVENTS are the new events.  SNAPSHOT is taken after reading, which may add
-IDs to FILES, and is what export compares."
+IDs to FILES, and is what export compares.  HOMES is from `org-tasksync-base'."
   (pcase-let* ((`(,view . ,places) (org-tasksync-org-read files))
                (snapshot (org-tasksync-org-snapshot files))
                (versions (org-tasksync-org-versions files))
                (`(,base . ,homes)
                 (org-tasksync-base places versions
                                    (org-tasksync--events-at store versions))))
-    (list (org-tasksync-import-events view base homes) snapshot)))
+    (list (org-tasksync-import-events view base homes) snapshot homes)))
+
+(defun org-tasksync--deleted (events homes)
+  "Return (TASK . FILE-KEY) for each task that EVENTS archive, from HOMES.
+These are the tasks whose headings the user deleted since the last sync."
+  (cl-loop for e in events
+           when (and (eq (org-tasksync-event-field e) 'archived)
+                     (eq (org-tasksync-event-value e) t))
+           collect (cons (org-tasksync-event-task e)
+                         (gethash (org-tasksync-event-task e) homes))))
 
 ;;;###autoload
 (defun org-tasksync-sync ()
@@ -72,8 +81,11 @@ files for the next sync.  Files with unsaved changes are left out."
                          (store-call #'org-tasksync-store-list store))))
           (run-hooks 'org-tasksync-before-export-hook)
           (if (equal (cadr imported) (org-tasksync-org-snapshot files))
-              (org-tasksync-org-write
-               files (car (org-tasksync-picked-view (car listed))) (cdr listed))
+              (let ((view (car (org-tasksync-picked-view (car listed)))))
+                (org-tasksync-org-write files view (cdr listed))
+                (store-call #'org-tasksync-org-archive-copies
+                            (org-tasksync--deleted (car imported) (nth 2 imported))
+                            view))
             (message "org-tasksync: a file changed during the sync; nothing written")))))))
 
 (defun org-tasksync--top-files (view)

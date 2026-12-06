@@ -302,7 +302,8 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
           (should (archived)))
         (org-tasksync-test--as linux
           (org-tasksync-test--sync)
-          (should (string-match-p "\\*\\*\\* Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+          (should-not (string-match-p "Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
+          (should (string-match-p "^\\* Sub" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org_archive"))))
           (should (archived))
           (let ((before (length (org-tasksync-test--all-events))))
             (org-tasksync-test--sync)

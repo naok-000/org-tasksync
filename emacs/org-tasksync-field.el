@@ -46,7 +46,8 @@ value.  A nil writer means the field is not written."
                               :valid-p #'org-tasksync--string-or-nil-p)
    (org-tasksync-field-create :symbol 'parent :reader 'org-tasksync-org--read-parent
                               :writer 'org-tasksync-org--write-parent :empty :null :valid-p #'stringp)
-   (org-tasksync-field-create :symbol 'archived :reader 'ignore :empty :false
+   (org-tasksync-field-create :symbol 'archived :reader 'ignore
+                              :writer 'org-tasksync-org--write-archived :empty :false
                               :valid-p (lambda (v) (memq v '(nil t)))))
   "The registry: a list of `org-tasksync-field' structs.")
 
