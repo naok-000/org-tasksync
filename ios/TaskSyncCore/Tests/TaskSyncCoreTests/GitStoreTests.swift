@@ -1,0 +1,274 @@
+import Foundation
+import XCTest
+
+@testable import TaskSyncCore
+
+/// The list of emacs/test/org-tasksync-store-test.el, against bare
+/// repositories made with the flake's git and local file URLs. HTTPS and its
+/// credential callback are not exercised.
+final class GitStoreTests: XCTestCase {
+    static let allTests = [
+        ("testEmptyStoreListsNothing", testEmptyStoreListsNothing),
+        ("testEventAddedByOneDeviceIsListedByAnother", testEventAddedByOneDeviceIsListedByAnother),
+        ("testAddingTwiceMakesOneLineAndOneCommit", testAddingTwiceMakesOneLineAndOneCommit),
+        ("testAddingNothingNewDoesNotPush", testAddingNothingNewDoesNotPush),
+        ("testBothDevicesCommitBeforePushing", testBothDevicesCommitBeforePushing),
+        ("testRejectedFiveTimesFailsAndLeavesNoLocalCommit", testRejectedFiveTimesFailsAndLeavesNoLocalCommit),
+        ("testRewrittenHistoryThrowsAndKeepsThePreviousCommit", testRewrittenHistoryThrowsAndKeepsThePreviousCommit),
+        ("testUnparseableLinesAreSkipped", testUnparseableLinesAreSkipped),
+        ("testVersionsNameStoreStates", testVersionsNameStoreStates),
+        ("testFailedPushLeavesNoLocalCommit", testFailedPushLeavesNoLocalCommit),
+        ("testFailedFirstPushLeavesAnEmptyClone", testFailedFirstPushLeavesAnEmptyClone),
+        ("testDeletingTheCloneIsHarmless", testDeletingTheCloneIsHarmless),
+        ("testWhatTheSwiftStoreWritesIsWhatEmacsReads", testWhatTheSwiftStoreWritesIsWhatEmacsReads),
+    ]
+
+    var root: URL!
+    var remote: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("org-tasksync-test-\(UUID().uuidString)")
+        remote = root.appendingPathComponent("remote.git")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try git(root, "init", "--quiet", "--bare", "-b", "main", remote.path)
+    }
+
+    override func tearDownWithError() throws {
+        try FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Helpers
+
+    /// Runs git in `dir` and returns its standard output; fails the test on error.
+    @discardableResult
+    func git(_ dir: URL, _ args: String...) throws -> String {
+        try gitResult(dir, args).out
+    }
+
+    func gitResult(_ dir: URL, _ args: [String]) throws -> (status: Int32, out: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["git"] + args
+        p.currentDirectoryURL = dir
+        p.environment = ProcessInfo.processInfo.environment.merging([
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+        ]) { $1 }
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = Pipe()
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// The store of `device`, its clone next to the remote.
+    func store(_ device: String) throws -> GitStore {
+        try GitStore(
+            directory: root.appendingPathComponent("clone-\(device)"),
+            url: remote.absoluteString, device: device)
+    }
+
+    func clone(_ device: String) -> URL { root.appendingPathComponent("clone-\(device)") }
+
+    func event(_ n: Int, _ device: String) throws -> Event {
+        try Event(
+            line: "{\"id\":\"id-\(n)\",\"task\":\"t\",\"field\":\"title\",\"value\":\"v\(n)\","
+                + "\"replaces\":[],\"at\":\"2026-12-06T01:15:00.\(String(format: "%03d", n))Z\","
+                + "\"device\":\"\(device)\"}")
+    }
+
+    func ids(_ events: [Event]) -> [String] { events.map(\.id).sorted() }
+
+    func remoteCommits() throws -> Int {
+        Int(try git(remote, "rev-list", "--count", "main").trimmingCharacters(in: .whitespacesAndNewlines))!
+    }
+
+    func remoteFile(_ name: String) throws -> String { try git(remote, "show", "main:\(name)") }
+
+    // MARK: Tests
+
+    func testEmptyStoreListsNothing() throws {
+        let a = try store("a")
+        let (events, version) = try a.list()
+        XCTAssertEqual(events, [])
+        XCTAssertEqual(version, "")
+        XCTAssertEqual(try a.at(""), [])
+    }
+
+    func testEventAddedByOneDeviceIsListedByAnother() throws {
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(1, "a")])
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+    }
+
+    func testAddingTwiceMakesOneLineAndOneCommit() throws {
+        let a = try store("a")
+        let events = [try event(1, "a"), try event(2, "a")]
+        let v1 = try a.add(events)
+        let v2 = try a.add(events)
+        XCTAssertEqual(v1, v2)
+        XCTAssertEqual(try remoteCommits(), 1)
+        XCTAssertEqual(try remoteFile("a.jsonl").split(separator: "\n").count, 2)
+    }
+
+    func testAddingNothingNewDoesNotPush() throws {
+        let a = try store("a")
+        let events = [try event(1, "a")]
+        _ = try a.add(events)
+        var pushes = 0
+        a.beforePush = { _ in pushes += 1 }
+        _ = try a.add(events)
+        _ = try a.add([])
+        XCTAssertEqual(pushes, 0)
+    }
+
+    func testBothDevicesCommitBeforePushing() throws {
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(0, "a")])
+        _ = try b.list()
+        // B has committed, then A pushes, then B's push is rejected.
+        b.beforePush = { attempt in
+            if attempt == 1 { _ = try a.add([try self.event(1, "a")]) }
+        }
+        _ = try b.add([event(2, "b")])
+        XCTAssertEqual(ids(try a.list().events), ["id-0", "id-1", "id-2"])
+        XCTAssertEqual(ids(try b.list().events), ["id-0", "id-1", "id-2"])
+        XCTAssertEqual(try remoteCommits(), 3)
+    }
+
+    func testRejectedFiveTimesFailsAndLeavesNoLocalCommit() throws {
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(0, "a")])
+        _ = try b.list()
+        var n = 10
+        b.beforePush = { _ in
+            n += 1
+            _ = try a.add([try self.event(n, "a")])
+        }
+        XCTAssertThrowsError(try b.add([event(2, "b")]))
+        XCTAssertEqual(
+            try git(clone("b"), "rev-parse", "refs/heads/main"),
+            try git(clone("b"), "rev-parse", "refs/remotes/origin/main"))
+        b.beforePush = nil
+        XCTAssertFalse(ids(try b.list().events).contains("id-2"))
+    }
+
+    func testRewrittenHistoryThrowsAndKeepsThePreviousCommit() throws {
+        let a = try store("a"), b = try store("b")
+        let v1 = try a.add([event(1, "a")])
+        let v2 = try a.add([event(2, "a")])
+        _ = try b.list()
+        try git(remote, "update-ref", "refs/heads/main", v1)  // a force-push to v1
+
+        XCTAssertThrowsError(try b.list()) { error in
+            XCTAssertTrue("\(error)".contains("a.jsonl"), "\(error)")
+        }
+        XCTAssertEqual(try git(clone("b"), "rev-parse", "refs/remotes/origin/main").trimmingCharacters(in: .whitespacesAndNewlines), v2)
+        XCTAssertEqual(ids(try b.at(v2)), ["id-1", "id-2"])
+        XCTAssertThrowsError(try b.list())
+    }
+
+    func testUnparseableLinesAreSkipped() throws {
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(1, "a")])
+        let c = root.appendingPathComponent("worktree")
+        try git(root, "clone", "--quiet", remote.path, c.path)
+        let file = c.appendingPathComponent("a.jsonl")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        try (text + "not json\n{\"id\":\"x\",\"field\":\"from-the-future\"}\n")
+            .write(to: file, atomically: true, encoding: .utf8)
+        try git(c, "commit", "--quiet", "-am", "bad lines")
+        try git(c, "push", "--quiet", "origin", "main")
+
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+        XCTAssertEqual(b.skippedLines, 2)
+    }
+
+    func testVersionsNameStoreStates() throws {
+        let a = try store("a"), b = try store("b")
+        let v1 = try a.add([event(1, "a")])
+        let v2 = try b.add([event(2, "b")])
+        XCTAssertNotEqual(v1, v2)
+        XCTAssertEqual(ids(try b.at(v1)), ["id-1"])
+        XCTAssertEqual(ids(try b.at(v2)), ["id-1", "id-2"])
+        let (events, version) = try a.list()
+        XCTAssertEqual(version, v2)
+        XCTAssertEqual(events, try a.at(v2))
+        XCTAssertThrowsError(try a.at("0123456789abcdef0123456789abcdef01234567"))
+        XCTAssertThrowsError(try a.at("--version"))
+    }
+
+    func testFailedPushLeavesNoLocalCommit() throws {
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(1, "a")])
+        try declinePushes()
+        XCTAssertThrowsError(try a.add([event(2, "a")]))
+        XCTAssertEqual(
+            try git(clone("a"), "rev-parse", "refs/heads/main"),
+            try git(clone("a"), "rev-parse", "refs/remotes/origin/main"))
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+        try allowPushes()
+        _ = try a.add([event(2, "a")])
+        XCTAssertEqual(try remoteCommits(), 2)
+        XCTAssertEqual(ids(try b.list().events), ["id-1", "id-2"])
+    }
+
+    func testFailedFirstPushLeavesAnEmptyClone() throws {
+        let a = try store("a"), b = try store("b")
+        try declinePushes()
+        XCTAssertThrowsError(try a.add([event(1, "a")]))
+        XCTAssertNotEqual(try gitResult(clone("a"), ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status, 0)
+        try allowPushes()
+        _ = try a.add([event(1, "a")])
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+    }
+
+    func testDeletingTheCloneIsHarmless() throws {
+        let a = try store("a")
+        _ = try a.add([event(1, "a")])
+        try FileManager.default.removeItem(at: clone("a"))
+        let again = try store("a")
+        XCTAssertEqual(ids(try again.list().events), ["id-1"])
+        _ = try again.add([event(2, "a")])
+        XCTAssertEqual(try remoteFile("a.jsonl").split(separator: "\n").count, 2)
+    }
+
+    /// Emacs reads the repository the way `git show` and the shared event
+    /// format do, so the files must hold exactly `Event.line`, one per line.
+    func testWhatTheSwiftStoreWritesIsWhatEmacsReads() throws {
+        var seen = Set<String>()
+        let events = try Vector.all().flatMap(\.events).filter { seen.insert($0.id).inserted }
+        XCTAssertGreaterThan(events.count, 10)
+        let a = try store("a")
+        _ = try a.add(events)
+        XCTAssertEqual(try remoteFile("a.jsonl"), events.map { $0.line + "\n" }.joined())
+        XCTAssertEqual(try store("b").list().events, events)
+    }
+
+    // MARK: Failure injection
+
+    /// libgit2 pushes to a local path itself, without running the remote's
+    /// hooks, so a remote that cannot be written to stands for any failure
+    /// other than a rejection.
+    func declinePushes() throws { try setPermissions(0o555, 0o444) }
+
+    func allowPushes() throws { try setPermissions(0o755, 0o644) }
+
+    func setPermissions(_ directories: Int, _ files: Int) throws {
+        let fm = FileManager.default
+        var paths = [remote.path]
+        paths += (fm.enumerator(atPath: remote.path)?.allObjects as? [String] ?? []).map {
+            remote.appendingPathComponent($0).path
+        }
+        for path in paths {
+            var isDirectory: ObjCBool = false
+            fm.fileExists(atPath: path, isDirectory: &isDirectory)
+            try fm.setAttributes(
+                [.posixPermissions: isDirectory.boolValue ? directories : files], ofItemAtPath: path)
+        }
+    }
+}

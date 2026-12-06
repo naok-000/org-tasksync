@@ -5,4 +5,5 @@ XCTMain([
     testCase(EventTests.allTests),
     testCase(FieldTests.allTests),
     testCase(PickTests.allTests),
+    testCase(GitStoreTests.allTests),
 ])

@@ -8,7 +8,11 @@ let package = Package(
     name: "TaskSyncCore",
     products: [.library(name: "TaskSyncCore", targets: ["TaskSyncCore"])],
     targets: [
-        .target(name: "TaskSyncCore"),
+        // libgit2 for GitStore: from nixpkgs through the flake on macOS (its
+        // shell sets CPATH and LIBRARY_PATH); the iOS build comes with the
+        // Xcode phase.
+        .systemLibrary(name: "CLibgit2"),
+        .target(name: "TaskSyncCore", dependencies: ["CLibgit2"]),
         .executableTarget(
             name: "TaskSyncCoreTests",
             dependencies: ["TaskSyncCore"],

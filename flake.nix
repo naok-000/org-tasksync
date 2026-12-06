@@ -26,6 +26,13 @@
                 pkgs.git
                 pkgs.prettier
               ];
+              # SwiftPM's system library target (ios/TaskSyncCore/Sources/CLibgit2)
+              # finds the header through CPATH; the linker needs
+              # `swift run -Xlinker -L$LIBGIT2_LIB`.
+              shellHook = ''
+                export CPATH=${pkgs.libgit2.dev}/include''${CPATH:+:$CPATH}
+                export LIBGIT2_LIB=${pkgs.libgit2.lib}/lib
+              '';
             };
           }
         else

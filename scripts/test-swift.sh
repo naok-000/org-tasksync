@@ -14,6 +14,6 @@ rsync -a --delete --exclude .git --exclude .build ./ "$host:$dir/"
 # and the XCTest summary stay. A failing run makes ssh, and so this script,
 # exit non-zero.
 status=0
-out=$(ssh "$host" "cd ~/$dir && nix develop -c bash -c 'cd ios/TaskSyncCore && swift run TaskSyncCoreTests' 2>&1") || status=$?
+out=$(ssh "$host" "cd ~/$dir && nix develop -c bash -c 'cd ios/TaskSyncCore && swift run -Xlinker -L\$LIBGIT2_LIB TaskSyncCoreTests' 2>&1") || status=$?
 printf '%s\n' "$out" | grep -v -E '^\[[0-9]+/[0-9]+\]|nix-wrapped compiler|overriding .-mmacos|evaluation warning|^Test Case .* (started|passed)|^Test Suite .* (started|passed)' | cut -c1-300 || true
 exit "$status"
