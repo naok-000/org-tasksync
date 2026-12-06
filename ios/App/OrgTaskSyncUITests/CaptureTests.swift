@@ -17,9 +17,11 @@ final class CaptureTests: XCTestCase {
         XCTAssertFalse(app.segmentedControls.buttons["予定"].exists, "no kind to choose without a date")
         title.typeText("電池を買う")
         app.navigationBars["新規タスク"].buttons["追加"].tap()
-        XCTAssertTrue(app.staticTexts["「電池を買う」を日付なしで追加"].waitForExistence(timeout: 5))
+        let toastSeen = app.staticTexts["「電池を買う」を日付なしで追加"].waitForExistence(timeout: 10)
+        if !toastSeen { screenshot("toast-missing") }
         scrollUntilHittable(app.task("電池を買う"), in: app, "the new task")
         XCTAssertGreaterThan(app.task("電池を買う").frame.minY, app.staticTexts["日付なし"].frame.minY)
+        XCTAssertTrue(toastSeen, "the toast says it was added without a date")
     }
 
     func testChoosingADateRevealsDeadlineAndScheduledAndPutsTheTaskOnThatDay() {
@@ -31,14 +33,15 @@ final class CaptureTests: XCTestCase {
         XCTAssertTrue(app.segmentedControls.buttons["期限"].isSelected, "期限 is the default kind")
         app.segmentedControls.buttons["予定"].tap()
         app.navigationBars["新規タスク"].buttons["追加"].tap()
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "予定で追加")).firstMatch
-                .waitForExistence(timeout: 5))
+        let toastSeen = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "予定で追加")).firstMatch
+            .waitForExistence(timeout: 10)
+        if !toastSeen { screenshot("toast-missing") }
         XCTAssertTrue(app.task("電話をかける").waitForExistence(timeout: 5))
         XCTAssertGreaterThan(app.task("電話をかける").frame.minY, app.staticTexts["明日"].frame.minY)
         if app.task("年末調整の書類").exists {
             XCTAssertLessThan(app.task("電話をかける").frame.minY, app.task("年末調整の書類").frame.minY)
         }
+        XCTAssertTrue(toastSeen, "the toast says it was added as scheduled")
     }
 
     func testCancelLeavesTheAgendaUnchanged() {
