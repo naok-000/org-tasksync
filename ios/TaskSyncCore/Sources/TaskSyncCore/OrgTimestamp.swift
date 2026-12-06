@@ -22,6 +22,18 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
     /// ignored.
     public let time: Time?
     public let isActive: Bool
+    /// The first repeater cookie, `+1w`, `++1w` or `.+1w`, when there is one.
+    public let repeater: Repeater?
+
+    public struct Repeater: Equatable {
+        /// `+` adds the interval once, `++` until the date is in the future,
+        /// `.+` counts from today.
+        public enum Kind: Equatable { case cumulate, catchUp, restart }
+        public enum Unit: Equatable { case hour, day, week, month, year }
+        public let kind: Kind
+        public let value: Int
+        public let unit: Unit
+    }
 
     public var description: String { text }
 
@@ -64,6 +76,7 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
             rest = rest.dropFirst()
         }
         guard rest.allSatisfy({ OrgTimestamp.isCookie(Array($0)) }) else { return nil }
+        repeater = rest.lazy.compactMap { OrgTimestamp.parseRepeater(Array($0)) }.first
         self.text = text
         year = date.0
         month = date.1
@@ -72,14 +85,53 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
         isActive = open == "<"
     }
 
+    /// The day of the stamp.
+    public var date: CivilDate { CivilDate(year: year, month: month, day: day)! }
+
+    /// The stamp with its date replaced, and its time, repeater and warning
+    /// kept. The day name is written again, in English.
+    public func moved(to new: CivilDate) -> OrgTimestamp {
+        let inner = text.dropFirst().dropLast().split(separator: " ", omittingEmptySubsequences: false)
+        var rest = inner.dropFirst()
+        if let first = rest.first, !first.isEmpty, first.allSatisfy({ $0.isLetter }) {
+            rest = rest.dropFirst()
+        }
+        let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        let body = ([new.description, names[new.weekday]] + rest.map(String.init)).joined(separator: " ")
+        let close = isActive ? ">" : "]"
+        return OrgTimestamp((isActive ? "<" : "[") + body + close)!
+    }
+
+    /// Where Org moves the stamp when its task is marked done, or nil when it
+    /// has no repeater, or one in hours, which this does not do. `+` adds the
+    /// interval once; `++` adds it until the date is after `today`; `.+` adds
+    /// it to `today`.
+    public func nextOccurrence(after today: CivilDate) -> OrgTimestamp? {
+        guard let r = repeater, r.unit != .hour, r.value > 0 else { return nil }
+        func step(_ d: CivilDate) -> CivilDate {
+            switch r.unit {
+            case .hour, .day: return d.adding(days: r.value)
+            case .week: return d.adding(days: 7 * r.value)
+            case .month: return d.adding(months: r.value)
+            case .year: return d.adding(years: r.value)
+            }
+        }
+        switch r.kind {
+        case .cumulate: return moved(to: step(date))
+        case .restart: return moved(to: step(today))
+        case .catchUp:
+            var d = step(date)
+            while d <= today { d = step(d) }
+            return moved(to: d)
+        }
+    }
+
     /// An active timestamp for a date and optional time, with the day name
     /// Org writes (English).
     public init?(year: Int, month: Int, day: Int, time: (hour: Int, minute: Int)? = nil) {
         guard OrgTimestamp.valid(year, month, day) else { return nil }
         let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-        let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
-        let y = month < 3 ? year - 1 : year
-        let weekday = (y + y / 4 - y / 100 + y / 400 + offsets[month - 1] + day) % 7
+        let weekday = CivilDate(year: year, month: month, day: day)!.weekday
         func two(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
         var text = "<\(String(repeating: "0", count: max(0, 4 - String(year).count)))\(year)"
             + "-\(two(month))-\(two(day)) \(names[weekday])"
@@ -119,6 +171,31 @@ public struct OrgTimestamp: Equatable, CustomStringConvertible {
             times.append(Time(hour: h, minute: m))
         }
         return times[0]
+    }
+
+    /// The repeater of one cookie, nil for a warning.
+    private static func parseRepeater(_ c: [Character]) -> Repeater? {
+        var i = 0
+        var kind = Repeater.Kind.cumulate
+        if c.first == "." {
+            kind = .restart
+            i = 1
+        }
+        guard i < c.count, c[i] == "+" else { return nil }
+        while i < c.count, c[i] == "+" { i += 1 }
+        if kind != .restart, i == 2 { kind = .catchUp }
+        let start = i
+        while i < c.count, c[i].isASCII, c[i].isNumber { i += 1 }
+        guard i > start, i < c.count, let value = Int(String(c[start..<i])) else { return nil }
+        let unit: Repeater.Unit
+        switch c[i] {
+        case "h": unit = .hour
+        case "d": unit = .day
+        case "w": unit = .week
+        case "m": unit = .month
+        default: unit = .year
+        }
+        return Repeater(kind: kind, value: value, unit: unit)
     }
 
     /// `+1w`, `++2d`, `.+3m`, `-4y`, `--5h`, with an optional `/2d` after a repeater.
