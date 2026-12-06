@@ -39,6 +39,8 @@ An event records one edit to one field of one task. Events are never changed or 
 
 `replaces` lists the values that were on screen when the user started editing. It does not list the newest events the device has. In the model's `base-latest` variant, which uses the newest event, an edit silently replaces another device's edit that the user never saw, instead of keeping both as a conflict.
 
+A reader ignores keys it does not know, so a later version can add keys without breaking older devices.
+
 `replaces` describes the history of one field, not the outline of tasks. The outline is the `parent` field in section 3.
 
 ---

@@ -2,7 +2,7 @@
 
 This is the implementation sketch for the Emacs side of `docs/DESIGN.md`: its modules, data shapes, and function boundaries. Workers build against it. A change to the shape is recorded here, with who accepted it, before or with the code that makes it.
 
-Target: Emacs 29 or later, with the Org it ships. Package prefix `org-tasksync-`.
+Target: Emacs 29 or later, with the Org it ships. Package prefix `org-tasksync-`. The package lives in `emacs/`, its ERT tests in `emacs/test/`, and the test data shared with the Swift core in `spec/vectors/`. `scripts/test.sh` byte-compiles the package with warnings as errors and runs every test.
 
 ## Shape chosen
 
@@ -29,7 +29,7 @@ The rejected shape walked the org buffer once and made events and wrote values i
 | Candidates  | Hash table, `equal` test: `(TASK . FIELD)` → list of events                                             | `org-tasksync-pick.el`    |
 | Recorded    | Hash table: `(TASK . FIELD)` → `(VALUE . IDS)`, IDS being the events the org file showed for that value | `org-tasksync-local.el`   |
 
-Fields live in one registry, `org-tasksync-fields`, a list of `org-tasksync-field` structs. Each entry gives the field's symbol, how its value is written to JSON when empty (`null`, `false`, or `[]`), and how the org adapter reads and writes it. Code that needs per-field behaviour looks it up in the registry instead of branching on the field name.
+Fields live in one registry, the constant `org-tasksync-fields`, a list of `org-tasksync-field` structs with the slots `symbol`, `empty`, `valid-p`, `reader`, and `writer`. `empty` is how an empty value is written to JSON: `:null`, `:false`, or `[]`. Reading is strict about it, so `tags` must be `[]` and `archived` must be `false` when empty. `valid-p` checks a decoded value's type; `title`, `body`, and `parent` must be strings. `reader` and `writer` are the org adapter's, from unit 2. Code that needs per-field behaviour looks it up in the registry instead of branching on the field name.
 
 Events are parsed and checked once, when read from a line of JSON. Every other function trusts an `org-tasksync-event`.
 
@@ -38,22 +38,22 @@ Events are parsed and checked once, when read from a line of JSON. Every other f
 ### `org-tasksync-field.el`
 
 - `org-tasksync-fields`: the registry.
-- `(org-tasksync-field-get FIELD)` → the registry entry.
+- `(org-tasksync-field-get FIELD)` → the registry entry, or nil for an unknown symbol. Reading an event compares field names as strings, so input is never interned.
 
 ### `org-tasksync-event.el`
 
-- `(org-tasksync-event-read LINE)` → event, or signals `org-tasksync-bad-event` naming what is wrong.
+- `(org-tasksync-event-read LINE)` → event, or signals `org-tasksync-bad-event` naming what is wrong. Keys it does not know are ignored.
 - `(org-tasksync-event-write EVENT)` → one line of JSON, keys in the order of DESIGN section 2.
-- `(org-tasksync-event-new TASK FIELD VALUE REPLACES)` → event with a fresh UUID, `at` now in UTC as `YYYY-MM-DDTHH:MM:SS.sssZ`, and `device` from `org-tasksync-device-name`.
+- `(org-tasksync-event-new TASK FIELD VALUE REPLACES)` → event with a fresh UUID, `at` now in UTC as `YYYY-MM-DDTHH:MM:SS.sssZ`, and `device` from `org-tasksync-device-name`, a defcustom. The UUID comes from a small local version 4 function, so Org is not loaded.
 
 ### `org-tasksync-pick.el`
 
 Pure. Implements DESIGN section 4.
 
-- `(org-tasksync-candidates EVENTS)` → candidates table.
-- `(org-tasksync-shown CANDS)` → the event shown: latest `at`, then greater `id`.
-- `(org-tasksync-conflict-p CANDS)` → non-nil when the candidates do not all have the same value.
-- `(org-tasksync-picked-view EVENTS)` → view of the shown values, plus for each `(TASK . FIELD)` the IDs of all candidates, which are what an edit of that value replaces.
+- `(org-tasksync-candidates EVENTS)` → candidates table. Each list is free of duplicate IDs and sorted with the event to show first.
+- `(org-tasksync-shown CANDS)` → the event shown from one candidate list: latest `at`, then greater `id`.
+- `(org-tasksync-conflict-p CANDS)` → non-nil when one candidate list does not all have the same value.
+- `(org-tasksync-picked-view EVENTS)` → `(VIEW . IDS)`. VIEW is a view of the shown values. IDS maps each `(TASK . FIELD)` to the IDs of all its candidates, which are what an edit of that value replaces.
 
 ### `org-tasksync-local.el`
 
@@ -98,3 +98,7 @@ Commands. The only module that calls the others in sequence.
 4. `org-tasksync-sync`, `org-tasksync-setup`, and a test with two Emacs devices sharing one bare git repository.
 
 Units 2 and 3 touch separate files and can be built in parallel after unit 1.
+
+## Changes accepted
+
+- Unit 1 (commits `8c8712e` to `e36bf91`): the registry slots, strict empty forms, the `(VIEW . IDS)` return shape, sorted candidate lists, ignored unknown keys, and the local UUID function, as written above. Accepted by the lead after review.
