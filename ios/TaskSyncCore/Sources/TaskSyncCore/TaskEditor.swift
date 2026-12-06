@@ -10,6 +10,17 @@ public enum EditError: Error, Equatable {
     case moveIntoDescendant(task: TaskID, parent: TaskID)
     /// The event is not among the picked events of the field.
     case notACandidate(String)
+    /// The task repeats in hours, which marking done does not move.
+    case unsupportedRepeater(TaskID)
+}
+
+/// What marking a task done did.
+public enum Completion: Equatable {
+    /// The task became DONE.
+    case done
+    /// The task repeats: its keyword stays, and the stamps with a repeater
+    /// moved to these dates.
+    case repeated(scheduled: OrgTimestamp?, deadline: OrgTimestamp?)
 }
 
 /// Turns the user's actions (VISION goal 5) into events (IOS.md, Edits) and
@@ -80,6 +91,30 @@ public final class TaskEditor {
             throw EditError.invalidTag(t)
         }
         return Array(Set(tags)).sorted { bytesLess($0, $1) }
+    }
+
+    /// Marks the task done, as Org does. When its SCHEDULED or DEADLINE stamp
+    /// has a repeater, each such stamp moves to its next date (see
+    /// `OrgTimestamp.nextOccurrence`) and the keyword stays; otherwise the
+    /// keyword becomes DONE.
+    @discardableResult
+    public func complete(_ task: TaskID, today: CivilDate) throws -> Completion {
+        let model = try local.model()
+        guard let item = model.tasks[task] else { throw EditError.unknownTask(task) }
+        let stamps = [item.scheduled, item.deadline]
+        let hourly = stamps.contains { $0?.repeater?.unit == .hour }
+        let next = stamps.map { $0?.nextOccurrence(after: today) }
+        if next[0] == nil && next[1] == nil {
+            if hourly { throw EditError.unsupportedRepeater(task) }
+            try setTodo(task, "DONE")
+            return .done
+        }
+        _ = try keep(
+            [
+                next[0].flatMap { make(task, .scheduled($0.text), model) },
+                next[1].flatMap { make(task, .deadline($0.text), model) },
+            ].compactMap { $0 })
+        return .repeated(scheduled: next[0], deadline: next[1])
     }
 
     // MARK: Tasks

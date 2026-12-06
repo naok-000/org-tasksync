@@ -1,71 +1,68 @@
 import SwiftUI
 import TaskSyncCore
 
-/// The keyword in front of a title, coloured by what it means and always
-/// spelled out, so colour is never the only cue.
-struct KeywordBadge: View {
-    let keyword: String
+/// A task in a list, with only what it takes to choose it: the done circle,
+/// the time when the task has one, and the title. The one extra mark is ▲ on
+/// a task with a conflict, because that needs action.
+struct TaskRow: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let task: TaskItem
+    var time: OrgTimestamp.Time?
+
+    private var finished: Bool { app.isFinished(task) }
 
     var body: some View {
-        Text(keyword)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button {
+                app.toggleDone(task)
+            } label: {
+                Image(systemName: finished ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(finished ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(finished ? "未完了に戻す" : "完了にする")
+            .accessibilityIdentifier("done.\(task.title)")
+
+            NavigationLink(value: Route.task(task.id)) {
+                content
+            }
+            .accessibilityIdentifier("row.\(task.title)")
+        }
     }
 
-    private var color: Color {
-        switch keyword {
-        case "TODO": return .red
-        case "DONE": return .green
-        default: return .secondary
+    private var content: some View {
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            layout {
+                if let time {
+                    Text(time.text)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Text(task.title)
+                    .foregroundStyle(finished ? Color.secondary : Color.primary)
+                    .strikethrough(finished)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if task.hasConflict {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel("競合あり")
+            }
         }
     }
 }
 
-/// One task in a list: keyword, title, then tags, priority and a note about
-/// where it stands. `detail` is the agenda's date line.
-struct TaskRow: View {
-    let task: TaskItem
-    var detail: String?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if let todo = task.todo {
-                KeywordBadge(keyword: todo)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(task.title)
-                    .font(.body)
-                    .strikethrough(task.todo == "DONE" || task.todo == "CANCELLED")
-                if let detail {
-                    Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                if !task.tags.isEmpty || task.priority != nil {
-                    HStack(spacing: 8) {
-                        if let p = task.priority {
-                            Text("Priority \(p.rawValue)")
-                        }
-                        if !task.tags.isEmpty {
-                            Label(task.tags.joined(separator: ", "), systemImage: "tag")
-                                .labelStyle(.titleAndIcon)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-            if task.hasConflict {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel("Conflict")
-            }
-            if task.isUnsent {
-                Image(systemName: "arrow.up.circle")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Not sent yet")
-            }
-        }
-    }
+/// Where a navigation push goes.
+enum Route: Hashable {
+    case task(TaskID)
+    case files
+    case archive
+    case settings
 }
