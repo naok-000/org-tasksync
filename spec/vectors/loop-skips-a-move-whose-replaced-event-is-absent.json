@@ -1,0 +1,48 @@
+{
+  "description": "The newest move in the loop replaces an event that is not in the set, so it cannot be set aside. The next newest move is set aside instead.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "value": "file:inbox.org",
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000002",
+      "replaces": ["00000000-0000-4000-8000-000000000099"],
+      "at": "2026-12-06T10:10:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000001",
+      "replaces": ["00000000-0000-4000-8000-000000000002"],
+      "at": "2026-12-06T10:05:00.000Z",
+      "device": "iphone"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000002",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "shown": "file:inbox.org",
+      "conflict": true,
+      "others": ["6c1e0000-0000-4000-8000-000000000001"]
+    }
+  ]
+}

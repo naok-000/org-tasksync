@@ -1,0 +1,64 @@
+{
+  "description": "A loop of three tasks of which two parents come from creations. The move that closes it is set aside even though a creation in the loop has a later at, because a creation replaces nothing.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "value": "file:inbox.org",
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000001",
+      "replaces": [],
+      "at": "2026-12-06T10:01:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "task": "6c1e0000-0000-4000-8000-000000000003",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000002",
+      "replaces": [],
+      "at": "2026-12-06T10:20:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000003",
+      "replaces": ["00000000-0000-4000-8000-000000000001"],
+      "at": "2026-12-06T10:10:00.000Z",
+      "device": "iphone"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "shown": "file:inbox.org",
+      "conflict": true,
+      "others": ["6c1e0000-0000-4000-8000-000000000003"]
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000001",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000003",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000002",
+      "conflict": false,
+      "others": []
+    }
+  ]
+}

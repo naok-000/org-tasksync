@@ -1,0 +1,39 @@
+{
+  "description": "A loop in which no event replaces anything cannot be broken, so the picked parents are shown as they are. A device never makes such events.",
+  "events": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000002",
+      "replaces": [],
+      "at": "2026-12-06T10:00:00.000Z",
+      "device": "mac"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "value": "6c1e0000-0000-4000-8000-000000000001",
+      "replaces": [],
+      "at": "2026-12-06T10:01:00.000Z",
+      "device": "mac"
+    }
+  ],
+  "expected": [
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000001",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000002",
+      "conflict": false,
+      "others": []
+    },
+    {
+      "task": "6c1e0000-0000-4000-8000-000000000002",
+      "field": "parent",
+      "shown": "6c1e0000-0000-4000-8000-000000000001",
+      "conflict": false,
+      "others": []
+    }
+  ]
+}

@@ -31,14 +31,13 @@ Expected values are decoded like event values: null and false are nil."
 (defun org-tasksync-test--results (events)
   "Return a sorted list of ((TASK . FIELD) SHOWN CONFLICT OTHERS) for EVENTS."
   (let (rows)
-    (maphash (lambda (key cands)
-               (let ((shown (org-tasksync-shown cands)))
-                 (push (list key
-                             (org-tasksync-event-value shown)
-                             (and (org-tasksync-conflict-p cands) t)
-                             (mapcar #'org-tasksync-event-value (remq shown cands)))
-                       rows)))
-             (org-tasksync-candidates events))
+    (maphash (lambda (key picked)
+               (push (list key
+                           (org-tasksync-event-value (car picked))
+                           (and (org-tasksync-conflict-p picked) t)
+                           (mapcar #'org-tasksync-event-value (cdr picked)))
+                     rows))
+             (org-tasksync-pick events))
     (sort rows (lambda (a b) (string< (format "%S" (car a)) (format "%S" (car b)))))))
 
 (defun org-tasksync-test--expected-rows (expected)
@@ -111,6 +110,24 @@ Expected values are decoded like event values: null and false are nil."
                 (org-tasksync-conflicts
                  (list (org-tasksync-test--ev "a" 'title "A" "2026-12-06T01:00:00.000Z")
                        (org-tasksync-test--ev "b" 'title "A" "2026-12-06T02:00:00.000Z")))))))
+
+(defconst org-tasksync-test--loop-task-a "6c1e0000-0000-4000-8000-000000000001")
+
+(ert-deftest org-tasksync-loop-sets-aside-the-newest-move-and-keeps-it-as-a-conflict ()
+  (let* ((events (car (org-tasksync-test--read-vector
+                       (expand-file-name "loop-two-tasks.json" org-tasksync-test--vectors-dir))))
+         (aside (org-tasksync-set-aside events))
+         (picked (org-tasksync-picked-view events))
+         (key (cons org-tasksync-test--loop-task-a 'parent)))
+    (should (equal (mapcar #'org-tasksync-event-id aside)
+                   '("00000000-0000-4000-8000-000000000003")))
+    (should (equal (gethash org-tasksync-test--loop-task-a (car picked))
+                   '((parent . "file:inbox.org"))))
+    (should (equal (gethash key (cdr picked)) '("00000000-0000-4000-8000-000000000003")))
+    (should (equal (mapcar #'org-tasksync-event-id
+                           (cdar (gethash org-tasksync-test--loop-task-a
+                                          (org-tasksync-conflicts events))))
+                   '("00000000-0000-4000-8000-000000000003")))))
 
 (provide 'org-tasksync-pick-test)
 ;;; org-tasksync-pick-test.el ends here
