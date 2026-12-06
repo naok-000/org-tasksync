@@ -165,9 +165,15 @@ Only two things are authoritative: the store, and what the user sees and edits o
 3. Pull. `list()` returns every event and the current version.
 4. Export. Write the values picked from those events into the org files, insert tasks that are not in any file yet, and set each file's `#+TASKSYNC:` line to the current version.
 
+A file whose buffer has unsaved changes when the sync starts sits out the whole sync: it is neither imported nor written, and its version does not move.
+
 Export writes nothing if, since import read them, any synced file has changed or any visiting buffer has unsaved changes; the next sync starts again from import. Writing over such a file would lose what the user typed. In the model's `export-unguarded` variant, which skips this check, text the user typed is lost. Moving a file's version forward without writing the file is just as wrong: the next import would then treat values the file never showed as the ones the user saw.
 
 A file without a `#+TASKSYNC:` line, such as one the user just added to the agenda or whose line the user deleted, has no version. Its tasks are imported as new, so a value that differs from the store's becomes a conflict instead of replacing it, and an equal value merges by the same-value rule of section 4. Nothing is lost.
+
+When export is refused, the edit that sync pushed is found again by the next import and pushed a second time, with the same value and the same `replaces`. The same-value rule keeps that from showing as a conflict; it costs one extra event.
+
+`archived` is never read from the org files, only from the store, so a heading that is still in a file after another device archived it is not un-archived.
 
 The pulled events are kept as a cache, so that the next sync only fetches what is new.
 
@@ -183,7 +189,7 @@ Only the first device adopts the org files it already has: its first import turn
 
 A device that joins later starts from the store:
 
-1. It moves any org files it already has into a backup folder. It never deletes them.
+1. It moves any org files it already has into a visible backup folder, `org-tasksync-backup-<time>/` inside `org-directory`. It never deletes them, and the backup is never synced.
 2. It pulls every event and writes fresh org files from them.
 
 So nothing the user had is lost, and no heading turns into a duplicate task. Fresh files may list sibling headings in a different order from the first device's; VISION allows that, and the agenda sorts by date anyway. Reading a joining device's own copies as new edits would make every heading without an `:ID:` a second task, and every heading with one a conflict with itself. The same-value rule in section 4 still keeps an accidental second import of the same text from showing as a conflict.

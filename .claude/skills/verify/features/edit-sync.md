@@ -24,5 +24,6 @@ Preconditions: the baseline of `README.md` (mac and linux set up, `inbox.org` op
 
 ## Gotchas
 
-- An unsaved buffer is neither read for new values by export nor overwritten; save before syncing.
+- An unsaved buffer sits out the whole sync; save before syncing.
+- `C-s` searches forward from point. After setup the cursor is at the end of the buffer, so press `M-<` first, or the search fails and the typed text lands in the last heading's body.
 - `M-x` may print a hint such as `You can run the command ... with M-x o-t-sy`; it is harmless.
