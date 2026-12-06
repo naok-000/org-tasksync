@@ -15,8 +15,7 @@ for d in "$@"; do
     echo "device $d is already running" >&2
     exit 1
   fi
-  mkdir -p "$dir/org" "$dir/state"
-  [ -d "$dir/store" ] || git clone --quiet "$RUN/store.git" "$dir/store" 2>/dev/null
+  mkdir -p "$dir/org" "$dir/cache"
   cat >"$dir/init.el" <<EOF
 ;;; init.el -*- lexical-binding: t -*-
 (setq inhibit-startup-screen t make-backup-files nil auto-save-default nil
@@ -27,8 +26,8 @@ for d in "$@"; do
 (setq org-directory "$dir/org/"
       org-agenda-files (list "$dir/org/")
       org-tasksync-device-name "$d"
-      org-tasksync-state-directory "$dir/state/"
-      org-tasksync-store-directory "$dir/store/")
+      org-tasksync-store '(git "$RUN/store.git")
+      org-tasksync-cache-directory "$dir/cache/")
 (setq server-socket-dir "$SOCKETS" server-name "$d")
 (server-start)
 EOF

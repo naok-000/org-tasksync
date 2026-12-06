@@ -11,16 +11,15 @@ for d in "$@"; do
     "(if (and (featurep 'org-tasksync)
               (equal org-tasksync-device-name \"$d\")
               (equal (file-name-directory (locate-library \"org-tasksync\")) \"$REPO/emacs/\")
-              (equal (file-name-as-directory org-tasksync-store-directory) \"$(devdir "$d")/store/\"))
+              (equal org-tasksync-store '(git \"$RUN/store.git\"))
+              (equal (file-name-as-directory org-tasksync-cache-directory) \"$(devdir "$d")/cache/\"))
          'ok
-       (format \"%s %s %s\" org-tasksync-device-name (locate-library \"org-tasksync\")
-               org-tasksync-store-directory))" 2>/dev/null); then
+       (format \"%s %s %S %s\" org-tasksync-device-name (locate-library \"org-tasksync\")
+               org-tasksync-store org-tasksync-cache-directory))" 2>/dev/null); then
     [ "$out" = ok ] || problems="$problems wrong-package-or-device:$out"
   else
     problems="$problems emacs-not-answering"
   fi
-  origin=$(git -C "$(devdir "$d")/store" remote get-url origin 2>/dev/null || true)
-  [ "$origin" = "$RUN/store.git" ] || problems="$problems store-origin:$origin"
   if [ -z "$problems" ]; then echo "ok   $d"; else echo "BAD  $d:$problems"; status=1; fi
 done
 exit $status

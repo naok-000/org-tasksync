@@ -15,7 +15,7 @@
 ## Driving it with tmux
 
 - **setup-first.** On mac: `C-x C-f`, `-l "$RUN/devices/mac/org/inbox.org"`, `Enter`, type `-l "* TODO Buy milk"`, `Enter`, `-l "** TODO Oat milk"`, `Enter`, `C-x C-s`, then `M-x`, `-l org-tasksync-setup`, `Enter`. The screen shows both headings with a folded `:PROPERTIES:...` drawer, and the echo area says it wrote `mac.jsonl`. `git -C "$RUN/store.git" log --oneline` shows `Add 18 event(s) from mac` (2 tasks × 9 fields).
-- **setup-join.** On linux, first create an unrelated `$RUN/devices/linux/org/notes.org` with one heading and save it. Then `M-x`, `-l org-tasksync-setup`, `Enter`. Open `$RUN/devices/linux/org/inbox.org`: it shows `* TODO Buy milk` and `** TODO Oat milk`. `notes.org` is gone from `org/` and present under `$RUN/devices/linux/state/backup-*/`. The `:ID:` values match mac's file.
+- **setup-join.** On linux, first create an unrelated `$RUN/devices/linux/org/notes.org` with one heading and save it. Then `M-x`, `-l org-tasksync-setup`, `Enter`. Open `$RUN/devices/linux/org/inbox.org`: it shows `* TODO Buy milk` and `** TODO Oat milk`. `notes.org` is gone from `org/` and present under `$RUN/devices/linux/cache/backup-*/`. The `:ID:` values match mac's file.
 - **setup-refuse.** On linux after joining, run `M-x org-tasksync-setup` again after linux has synced at least one edit (so `linux.jsonl` exists in the store). The echo area shows `The store already has events from a device named ‘linux’` and no file changes.
 
 ## Gotchas

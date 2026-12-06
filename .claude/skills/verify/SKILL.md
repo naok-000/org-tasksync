@@ -5,7 +5,7 @@ description: Drive org-tasksync the way a user does, with one real terminal Emac
 
 # Verify org-tasksync in real Emacs
 
-Each device is a real `emacs -nw -Q` in its own tmux session, with its own org directory, state directory and git clone, all under one run directory. The store is a bare repository in the same run directory. Nothing touches the user's own Emacs, org files or git config.
+Each device is a real `emacs -nw -Q` in its own tmux session, with its own org directory and cache directory, all under one run directory. The store is a bare repository in the same run directory. Nothing touches the user's own Emacs, org files or git config.
 
 Pick a run directory in your scratchpad, for example `<scratchpad>/verify-<short-name>`, and pass it as the first argument to every script. Scripts live in `.claude/skills/verify/scripts/` and re-run themselves inside the repository's `nix develop` shell, which pins Emacs, git and tmux.
 
@@ -16,7 +16,7 @@ S=.claude/skills/verify/scripts
 $S/launch.sh "$RUN" mac linux
 ```
 
-It creates `$RUN/store.git`, and for each device `$RUN/devices/<device>/{org,state,store,init.el}`, then starts Emacs in tmux session `ots-<tag>-<device>`. The device's `init.el` loads the package from this checkout's `emacs/` and sets `org-directory`, `org-agenda-files` (the device's `org/` directory), `org-tasksync-device-name`, `org-tasksync-state-directory` and `org-tasksync-store-directory`. Ready means the device's Emacs server answers; `launch.sh` waits for it and prints `device <name> ready`. Devices start with empty org directories; seed them through Emacs, as below. More devices can be launched into the same run later.
+It creates `$RUN/store.git`, and for each device `$RUN/devices/<device>/{org,cache,init.el}`, then starts Emacs in tmux session `ots-<tag>-<device>`. The device's `init.el` loads the package from this checkout's `emacs/` and sets `org-directory`, `org-agenda-files` (the device's `org/` directory), `org-tasksync-device-name`, `org-tasksync-store` (`(git "$RUN/store.git")`) and `org-tasksync-cache-directory` (`$RUN/devices/<device>/cache/`). Ready means the device's Emacs server answers; `launch.sh` waits for it and prints `device <name> ready`. Devices start with empty org directories; seed them through Emacs, as below. More devices can be launched into the same run later.
 
 ## Doctor
 
@@ -24,7 +24,7 @@ It creates `$RUN/store.git`, and for each device `$RUN/devices/<device>/{org,sta
 $S/doctor.sh "$RUN" mac linux
 ```
 
-Read-only. For each device it checks that the tmux session exists, that Emacs answers, that `org-tasksync` was loaded from this checkout with the right device name and store directory, and that the clone's `origin` is `$RUN/store.git`. Prints `ok <device>` or `BAD <device>: <problems>`. Run it first whenever anything looks off.
+Read-only. For each device it checks that the tmux session exists, that Emacs answers, that `org-tasksync` was loaded from this checkout with the right device name, store spec and cache directory. Prints `ok <device>` or `BAD <device>: <problems>`. Run it first whenever anything looks off.
 
 ## Drive
 
@@ -53,7 +53,7 @@ Proof standards:
 
 - Drive the real user path: keystrokes and `M-x` commands. Never call `org-tasksync-*` functions through `look.sh` to make something happen.
 - Capture the action and the resulting state on every device involved: a screen before and after, not only the final one.
-- Check side effects next to the screen: the org file on disk (`$RUN/devices/<d>/org/`), the store's history (`git -C "$RUN/store.git" log --oneline`), the device's events (`$RUN/devices/<d>/state/events.jsonl`). Save their output into `$RUN/evidence/` too.
+- Check side effects next to the screen: the org file on disk (`$RUN/devices/<d>/org/`), the store's history (`git -C "$RUN/store.git" log --oneline`), the events in the store (`git -C "$RUN/store.git" show main:<device>.jsonl`). Save their output into `$RUN/evidence/` too.
 - The store is a real git repository; nothing is mocked. To simulate being offline, point a clone's `origin` at a missing path and restore it afterwards (see `features/offline.md`).
 
 ## Cleanup

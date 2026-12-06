@@ -16,7 +16,7 @@ Deleting a heading in a synced file archives that task. A file a device does not
 
 Preconditions: the baseline of `README.md`, plus on mac a second file `$RUN/devices/mac/org/work.org` with `* TODO Write report`, saved and synced on mac then linux.
 
-- **delete-archives.** On mac in `inbox.org`: move to `** TODO Oat milk`, run `C-c C-x C-w` (cut subtree), `C-x C-s`, sync. mac's file no longer has `Oat milk` after the sync. `grep '"field":"archived","value":true' "$RUN/devices/mac/store/mac.jsonl"` finds one line.
+- **delete-archives.** On mac in `inbox.org`: move to `** TODO Oat milk`, run `C-c C-x C-w` (cut subtree), `C-x C-s`, sync. mac's file no longer has `Oat milk` after the sync. `grep '"field":"archived","value":true' <(git -C "$RUN/store.git" show main:mac.jsonl)` finds one line.
 - **scope-unsynced.** On mac, the agenda list is a user setting: `M-x customize-variable` is heavy in a terminal, so set it with `M-:` and `-l "(setq org-agenda-files (list \"$RUN/devices/mac/org/inbox.org\"))"`, `Enter`. Move `work.org` away with a shell `mv` to `$RUN/work.org.away`. Sync mac, then sync linux. linux still shows `* TODO Write report` in its `work.org`, mac has no new `work.org`, and no `archived` line appears for that task in the store.
 
 ## Gotchas

@@ -17,7 +17,7 @@ When two devices edit the same field before seeing each other's edit, every devi
 Preconditions: the baseline of `README.md`.
 
 - **conflict-later-wins.** On mac: change the title to `Buy oat milk`, `C-x C-s`. Then on linux: change it to `Buy soy milk`, `C-x C-s`. Sync mac, sync linux, sync mac. Both screens and both files on disk show `* TODO Buy soy milk`.
-- **conflict-kept.** On each device: `look.sh "$RUN" <device> '(let ((c (org-tasksync-candidates (org-tasksync-local-events)))) (let (r) (maphash (lambda (k v) (when (and (eq (cdr k) (quote title)) (cdr v)) (push (mapcar (function org-tasksync-event-value) v) r))) c) r))'` prints `(("Buy soy milk" "Buy oat milk"))`.
+- **conflict-kept.** On each device: `look.sh "$RUN" <device> '(let ((c (org-tasksync-candidates (car (org-tasksync-store-list (org-tasksync--store)))))) (let (r) (maphash (lambda (k v) (when (and (eq (cdr k) (quote title)) (cdr v)) (push (mapcar (function org-tasksync-event-value) v) r))) c) r))'` prints `(("Buy soy milk" "Buy oat milk"))`.
 - **conflict-same-value.** Both devices change the title to the same text before syncing; after syncing, the `look.sh` expression above shows two equal values, and `org-tasksync-conflict-p` on them is nil.
 
 ## Gotchas
