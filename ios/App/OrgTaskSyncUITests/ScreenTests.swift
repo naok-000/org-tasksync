@@ -11,17 +11,16 @@ final class ScreenTests: XCTestCase {
     }
 
     func testScreensInLightAppearance() {
-        tour(.light, "light")
+        tour("light")
     }
 
     func testScreensInDarkAppearance() {
-        tour(.dark, "dark")
+        tour("dark")
     }
 
-    private func tour(_ appearance: XCUIDevice.Appearance, _ suffix: String) {
-        XCUIDevice.shared.appearance = appearance
+    private func tour(_ suffix: String) {
         app = XCUIApplication()
-        app.launchArguments = ["-demo"]
+        app.launchArguments = ["-demo", "-appearance", suffix]
         app.launch()
 
         agenda(suffix)
@@ -66,6 +65,7 @@ final class ScreenTests: XCTestCase {
 
     private func conflict(_ suffix: String) {
         // The title shows the newest edit; the other device's stays as a conflict.
+        reveal(app.staticTexts["Plan the offsite"])
         app.staticTexts["Plan the offsite"].tap()
         XCTAssertTrue(app.staticTexts["Conflict in Title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Plan team offsite"].exists, "the older value is listed")
@@ -113,6 +113,14 @@ final class ScreenTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func reveal(_ element: XCUIElement) {
+        var tries = 0
+        while !element.exists && tries < 5 {
+            app.swipeUp()
+            tries += 1
+        }
+    }
 
     private func back() {
         app.navigationBars.buttons.element(boundBy: 0).tap()
