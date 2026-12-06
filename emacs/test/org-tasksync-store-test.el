@@ -5,10 +5,15 @@
 (require 'ert)
 (require 'org-tasksync-store)
 
-(defvar org-tasksync-store-test--env
-  '("GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_NOSYSTEM=1"
-    "GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example.com"
-    "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example.com"))
+(defvar org-tasksync-store-test--global-config "/dev/null"
+  "The git config file the tests use as the global one; empty by default.")
+
+(defun org-tasksync-store-test--env ()
+  "Return the environment that isolates git from the machine's config."
+  (list (concat "GIT_CONFIG_GLOBAL=" org-tasksync-store-test--global-config)
+        "GIT_CONFIG_NOSYSTEM=1"
+        "GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example.com"
+        "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example.com"))
 
 (defun org-tasksync-store-test--git (dir &rest args)
   "Run git with ARGS in DIR and return stdout; fail the test on error."
@@ -41,7 +46,7 @@ environment."
   (declare (indent 1))
   (pcase-let ((`(,remote ,a ,b ,sa ,sb) bindings))
     `(let* ((root (make-temp-file "org-tasksync-test" t))
-            (process-environment (append org-tasksync-store-test--env
+            (process-environment (append (org-tasksync-store-test--env)
                                          process-environment))
             (org-tasksync-cache-directory (expand-file-name "cache/" root))
             (,remote (expand-file-name "remote.git" root)))
@@ -220,6 +225,43 @@ environment."
     (should-not (equal a b))
     (should (equal (file-name-directory (directory-file-name a))
                    (file-name-directory (directory-file-name b))))))
+
+(defmacro org-tasksync-store-test--with-default-branch (branch &rest body)
+  "Run BODY with a global git config that sets `init.defaultBranch' to BRANCH."
+  (declare (indent 1))
+  `(let* ((config (make-temp-file "org-tasksync-gitconfig"))
+          (org-tasksync-store-test--global-config config))
+     (unwind-protect
+         (progn
+           (with-temp-file config
+             (insert (format "[init]\n\tdefaultBranch = %s\n" ,branch)))
+           ,@body)
+       (delete-file config))))
+
+(ert-deftest org-tasksync-store-empty-remote-gets-main-whatever-the-global-config-says ()
+  (org-tasksync-store-test--with-default-branch "master"
+    (org-tasksync-store-test--with (r a b sa sb)
+      (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
+      (should (equal (string-trim (org-tasksync-store-test--git r "rev-list" "--count" "main")) "1"))
+      (should-not (string-match-p "master" (org-tasksync-store-test--git r "branch" "--list")))
+      (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-list sb))) '("id-1")))
+      (org-tasksync-store-add sb (list (org-tasksync-store-test--event 2 "b")))
+      (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-list sa)))
+                     '("id-1" "id-2"))))))
+
+(ert-deftest org-tasksync-store-uses-the-remotes-default-branch ()
+  (org-tasksync-store-test--with-default-branch "master"
+    (org-tasksync-store-test--with (r a b sa sb)
+      (let ((other (expand-file-name "trunk.git" root))
+            (work (expand-file-name "work" root)))
+        (org-tasksync-store-test--git root "init" "--quiet" "--bare" "-b" "trunk" other)
+        (org-tasksync-store-test--git root "clone" "--quiet" other work)
+        (org-tasksync-store-test--git work "commit" "--quiet" "--allow-empty" "-m" "first")
+        (org-tasksync-store-test--git work "push" "--quiet" "origin" "trunk")
+        (let ((store (org-tasksync-store-open (list 'git other) "c")))
+          (org-tasksync-store-add store (list (org-tasksync-store-test--event 1 "c")))
+          (should (equal (string-trim (org-tasksync-store-test--git other "rev-list" "--count" "trunk")) "2"))
+          (should-not (string-match-p "main\\|master" (org-tasksync-store-test--git other "branch" "--list"))))))))
 
 (provide 'org-tasksync-store-test)
 ;;; org-tasksync-store-test.el ends here
