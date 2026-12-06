@@ -82,6 +82,26 @@ A new edit lists in `replaces` every candidate the user was shown. So when the u
 
 The result depends only on which events a device has, not on the order they arrived in. So two devices that have the same events always show the same values. In the model's `prefer-own` variant, where each device shows its own edit first, devices never agree.
 
+### Showing a conflict
+
+A conflict must be visible where the user works, so that "nothing is lost" is something the user can see.
+
+In Emacs, export writes a `:CONFLICT:` drawer under the heading of a task with a conflict, after its property drawer. Each other candidate is one item: the field, the device and time of the edit, and the value. A value of several lines continues on indented lines.
+
+```org
+* TODO Buy soy milk
+:CONFLICT:
+- title (iphone, 2026-12-06 10:00) :: Buy oat milk
+:END:
+```
+
+- The drawer is written by sync and never imported as part of `body`, like `:LOGBOOK:`. Export rewrites it to match the current candidates and removes it when there is no conflict left.
+- To resolve by editing, the user changes the field. Both sides were on screen, so the edit lists every candidate in `replaces`, and the conflict ends on every device.
+- To resolve by keeping the shown value, the user deletes the item, or the whole drawer. Import reads an item missing from a drawer that the file's version showed as the user's choice of the shown value, and makes an event with that value replacing every candidate.
+- An item the user did not touch changes nothing.
+
+The iPhone shows a conflict in its own way, with the same two ways to resolve it.
+
 ### Example
 
 ```text
@@ -248,7 +268,6 @@ Shared test data checks that the Emacs Lisp and Swift cores pick the same values
 
 These are not decided yet, and some are not covered by the model.
 
-- How a conflict is shown to the user. In org files, one option is to put the losing value under the task's heading. If Emacs shows only one side, an edit there replaces only that side, and the conflict stays until the user resolves it where both sides are shown.
 - What happens when two edits to `parent` make a cycle, such as A moved under B while B is moved under A. To be added to the model before deciding.
 - How the iPhone reaches the git repository: libgit2, or the git host's HTTP API.
 - Events are not encrypted. For now the repository is assumed to be private.

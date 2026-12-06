@@ -122,3 +122,12 @@ Rebuilds units 2 to 4 for DESIGN section 6: removes `org-tasksync-local.el` and 
 Builds DESIGN section 8 as written in the module sections above. It removes unit 5's rule that `archived` is never imported for a task with a base entry: export now moves archived headings out, so a present heading with an archived base can only be one the user brought back.
 
 - Unit 6 (commits `4ee0d98` to `8cd167c`): the archive phase archives the shallowest headings first so a subtree stays whole; the `archived` writer runs in its own phase after parent moves, saves the archive file, and keeps the kill ring; the deleted-heading copy is built in a scratch buffer named after the home file, from the picked values, checking only that file's archive file. Review moved the copy to right after the push, so a refused export cannot lose it, and made sync and setup refuse an archive location inside the file itself. Verified in real terminal Emacs with the verify skill. Accepted by the lead after review.
+
+## Unit 7: showing conflicts
+
+Builds DESIGN section 4, "Showing a conflict".
+
+- `org-tasksync-org.el` reads and writes the `:CONFLICT:` drawer. Reading gives, per task, the set of fields that still have an item in its drawer; the `body` reader leaves the drawer out, like `:LOGBOOK:`. Writing renders the drawer from the candidates, after the property drawer, and removes it when a task has no conflict. A field is in conflict when `org-tasksync-conflict-p` holds for its candidates.
+- `org-tasksync-org-read` returns the drawer fields alongside the view and places, so the base can be compared with them.
+- `org-tasksync-import-events`: for a field whose base candidates conflict, an org value equal to the base value but with the field's item missing from the drawer makes an event with that value replacing every base ID. An edited value already replaces every base ID.
+- Export writes the drawer like a field: it changes only when the candidates change, so writing back what was read changes nothing.
