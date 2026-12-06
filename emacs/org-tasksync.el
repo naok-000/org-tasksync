@@ -98,11 +98,12 @@ files for the next sync.  Files with unsaved changes are left out."
                (string-join unlisted ", ")))))
 
 (defun org-tasksync--move-to-backup (files)
-  "Move FILES into a new backup folder in `org-tasksync-cache-directory'.
-Buffers visiting them are saved first and then killed.  Return the folder."
+  "Move FILES into a new folder `org-tasksync-backup-TIMESTAMP' of `org-directory'.
+Each file keeps its path relative to `org-directory'.  Buffers visiting them
+are saved first and then killed.  Return the folder."
   (let ((backup (expand-file-name
-                 (format-time-string "backup-%Y%m%dT%H%M%S/")
-                 org-tasksync-cache-directory)))
+                 (format-time-string "org-tasksync-backup-%Y%m%dT%H%M%S/")
+                 org-directory)))
     (make-directory backup t)
     (dolist (file files)
       (when-let* ((buffer (find-buffer-visiting file)))

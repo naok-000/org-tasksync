@@ -172,7 +172,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
         (should (equal (org-tasksync-test--sorted-headings
                         (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
                        (org-tasksync-test--sorted-headings mac-text)))
-        (let ((backups (directory-files org-tasksync-cache-directory t "\\`backup-")))
+        (let ((backups (directory-files org-directory t "\\`org-tasksync-backup-" t)))
           (should (= (length backups) 1))
           (should (equal (org-tasksync-test--slurp (expand-file-name "mine.org" (car backups)))
                          "* Unrelated\n")))
