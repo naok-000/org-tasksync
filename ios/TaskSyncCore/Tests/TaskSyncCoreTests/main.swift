@@ -1,5 +1,7 @@
 import XCTest
 
+isolateLibgit2Config()
+
 XCTMain([
     testCase(VectorTests.allTests),
     testCase(EventTests.allTests),

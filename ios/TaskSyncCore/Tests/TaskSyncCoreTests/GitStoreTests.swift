@@ -1,7 +1,26 @@
+import CLibgit2
 import Foundation
 import XCTest
 
 @testable import TaskSyncCore
+
+/// The folder libgit2 reads its global, XDG and system git config from during
+/// the tests, so the machine's own settings (`init.defaultBranch`, say) cannot
+/// change what they do. It holds no config unless a test writes one.
+let isolatedGitConfigDirectory: URL = {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("org-tasksync-gitconfig-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}()
+
+func isolateLibgit2Config() {
+    _ = git_libgit2_init()
+    for level in [GIT_CONFIG_LEVEL_SYSTEM, GIT_CONFIG_LEVEL_XDG, GIT_CONFIG_LEVEL_GLOBAL, GIT_CONFIG_LEVEL_PROGRAMDATA] {
+        precondition(
+            tasksync_set_config_search_path(Int32(level.rawValue), isolatedGitConfigDirectory.path) == 0)
+    }
+}
 
 /// The list of emacs/test/org-tasksync-store-test.el, against bare
 /// repositories made with the flake's git and local file URLs. HTTPS and its
@@ -20,6 +39,8 @@ final class GitStoreTests: XCTestCase {
         ("testFailedPushLeavesNoLocalCommit", testFailedPushLeavesNoLocalCommit),
         ("testFailedFirstPushLeavesAnEmptyClone", testFailedFirstPushLeavesAnEmptyClone),
         ("testDeletingTheCloneIsHarmless", testDeletingTheCloneIsHarmless),
+        ("testEmptyRemoteGetsItsFirstCommitOnMainWhateverTheGlobalConfigSays", testEmptyRemoteGetsItsFirstCommitOnMainWhateverTheGlobalConfigSays),
+        ("testRemoteWithAnotherDefaultBranchIsUsedAsIs", testRemoteWithAnotherDefaultBranchIsUsedAsIs),
         ("testWhatTheSwiftStoreWritesIsWhatEmacsReads", testWhatTheSwiftStoreWritesIsWhatEmacsReads),
     ]
 
@@ -235,6 +256,40 @@ final class GitStoreTests: XCTestCase {
         XCTAssertEqual(ids(try again.list().events), ["id-1"])
         _ = try again.add([event(2, "a")])
         XCTAssertEqual(try remoteFile("a.jsonl").split(separator: "\n").count, 2)
+    }
+
+    /// A device set up before anyone pushed gets an unborn local branch named
+    /// by the machine's `init.defaultBranch`; the store must still use `main`.
+    func testEmptyRemoteGetsItsFirstCommitOnMainWhateverTheGlobalConfigSays() throws {
+        let config = isolatedGitConfigDirectory.appendingPathComponent(".gitconfig")
+        try "[init]\n\tdefaultBranch = master\n".write(to: config, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: config) }
+
+        let a = try store("a"), b = try store("b")
+        _ = try a.add([event(1, "a")])
+        XCTAssertEqual(try remoteCommits(), 1)
+        XCTAssertNotEqual(try gitResult(remote, ["rev-parse", "--verify", "--quiet", "refs/heads/master"]).status, 0)
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+        _ = try b.add([event(2, "b")])
+        XCTAssertEqual(ids(try a.list().events), ["id-1", "id-2"])
+    }
+
+    /// The remote's HEAD wins over `main`.
+    func testRemoteWithAnotherDefaultBranchIsUsedAsIs() throws {
+        let other = root.appendingPathComponent("trunk.git")
+        try git(root, "init", "--quiet", "--bare", "-b", "trunk", other.path)
+        let c = root.appendingPathComponent("worktree")
+        try git(root, "clone", "--quiet", other.path, c.path)
+        try git(c, "commit", "--quiet", "--allow-empty", "-m", "first")
+        try git(c, "push", "--quiet", "origin", "trunk")
+
+        let a = try GitStore(
+            directory: clone("a"), url: other.absoluteString, device: "a")
+        _ = try a.add([event(1, "a")])
+        XCTAssertEqual(try git(other, "rev-list", "--count", "trunk").trimmingCharacters(in: .whitespacesAndNewlines), "2")
+        XCTAssertNotEqual(try gitResult(other, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status, 0)
+        let b = try GitStore(directory: clone("b"), url: other.absoluteString, device: "b")
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
     }
 
     /// Emacs reads the repository the way `git show` and the shared event

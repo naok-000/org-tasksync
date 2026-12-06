@@ -177,9 +177,8 @@ public final class GitStore: Store {
     /// Fetches, and accepts the new remote head only if every .jsonl file
     /// only grew; otherwise puts the previous one back and throws.
     private func pull() throws {
-        let branch = try branchName()
-        let ref = remoteRef(branch)
-        let old = try commit(named: ref)
+        let oldBranch = try branchName()
+        let old = try commit(named: remoteRef(oldBranch))
         defer { git_commit_free(old) }
 
         var remote: OpaquePointer?
@@ -194,7 +193,16 @@ public final class GitStore: Store {
             try check(git_remote_fetch(remote, nil, &options, nil), "fetch")
         }
 
-        guard let old, let new = try commit(named: ref) else { return }
+        // The branch is the remote's default, whatever the clone's own HEAD
+        // says: a clone of an empty remote names its unborn branch after the
+        // machine's init.defaultBranch.
+        let branch = try defaultBranch(of: remote)
+        if branch != oldBranch {
+            try check(git_repository_set_head(repo, "refs/heads/\(branch)"), "switch to \(branch)")
+        }
+
+        let ref = remoteRef(branch)
+        guard branch == oldBranch, let old, let new = try commit(named: ref) else { return }
         defer { git_commit_free(new) }
         do {
             try checkGrew(from: old, to: new)
@@ -203,6 +211,17 @@ public final class GitStore: Store {
             try setRef(ref, to: &oid)
             throw error
         }
+    }
+
+    /// The branch the remote's HEAD names, or `main` if it has no commits yet.
+    /// Valid after a fetch, which leaves the remote's refs known.
+    private func defaultBranch(of remote: OpaquePointer?) throws -> String {
+        var buffer = git_buf()
+        defer { git_buf_dispose(&buffer) }
+        let code = git_remote_default_branch(&buffer, remote)
+        if code == GIT_ENOTFOUND.rawValue { return "main" }
+        try check(code, "read the remote's default branch")
+        return String(cString: buffer.ptr).replacingOccurrences(of: "refs/heads/", with: "")
     }
 
     /// Every .jsonl file of `old` starts `new`'s file of the same name.
