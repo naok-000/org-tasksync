@@ -54,6 +54,29 @@ The TODO keywords the app offers are a setting, by default `TODO`, `DONE`, `CANC
 - Archived: archived tasks, for un-archiving.
 - Conflicts: each conflicting field of a task, with every candidate's value, device and time.
 
+## Screens
+
+SwiftUI, following Apple's Human Interface Guidelines with system components only, so the app looks like an iPhone app and new screens slot in without a design system of its own. Screens only display the app logic's views and call `TaskEditor` and `SyncEngine`; they hold no rules of their own.
+
+### Package split
+
+`TaskSyncCore` stays pure (events, picking, loops, local state, sync, editor, views) and builds for iOS without libgit2. `TaskSyncGit` holds `GitStore` and the libgit2 system library. The app depends on `TaskSyncCore` now and on `TaskSyncGit` once libgit2 is built for iOS.
+
+### App
+
+- `ios/App/`: an XcodeGen `project.yml`, so no `.xcodeproj` is committed; app target `OrgTaskSync`, iOS 17 or later, iPhone only.
+- `AppModel` (`@Observable`) owns `LocalState`, `SyncEngine` and `TaskEditor` and exposes the views. A launch argument `-demo` starts it on an in-memory store seeded with sample tasks, which the screenshots and UI tests use.
+- A tab bar: Agenda, Tasks, Settings.
+  - Agenda: sections Overdue, Today, Tomorrow, then by date; each row shows the TODO keyword, title, tags and time, with swipe actions for the next TODO keyword and Archive. Pull to refresh runs a sync.
+  - Tasks: the outline by file, with disclosure for children, and an Archived entry at the end for un-archiving.
+  - Task detail: title, TODO keyword, priority, tags, SCHEDULED and DEADLINE with clear buttons, body, Move, Add child, Archive. A conflicting field shows a banner listing every candidate's value, device and time, with a button to keep each one.
+  - Capture: a sheet from a toolbar button on Agenda and Tasks, with title, place (file or parent), TODO keyword and dates.
+  - Settings: the store address and device name, the number of edits not yet sent, and the last sync time. The access token and the real store come with libgit2.
+
+### Screenshots
+
+A UI test target opens every screen above in demo mode, captures each as an attachment, and CI exports the attachments from the result bundle and uploads them, one PNG per screen, in light and dark appearance.
+
 ## Changes accepted
 
 - Swift git store (commit `43d2535`): the clone is bare and each commit is built on the fetched commit, so moving onto a new remote head is making the commit again; an empty store's version is `""` and `at("")` is empty; `at` throws for an unknown version, where Emacs returns nil, so the app must treat that like a file without a version; the skipped-line count is a `skippedLines` property; the build passes the nix libgit2 through `CPATH` and `LIBGIT2_LIB` because SwiftPM's pkg-config lookup fails in the nix shell. HTTPS and the iOS build are untested until the Xcode phase. Accepted by the lead after review.
