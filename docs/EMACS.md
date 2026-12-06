@@ -76,7 +76,7 @@ DESIGN section 5.
 
 - `(cl-defgeneric org-tasksync-store-list (STORE))` → list of events.
 - `(cl-defgeneric org-tasksync-store-add (STORE EVENTS))`.
-- `org-tasksync-git-store`: struct with the clone's directory and the device name. Implements DESIGN section 5.1, including the check that every file only grew.
+- `org-tasksync-git-store`: struct with the clone's directory and the device name. Implements DESIGN section 5.1, including the check that every file only grew, which signals `org-tasksync-store-rewritten`. `add` runs the same fetch and rebase as `list` first, so it can signal that too. A push rejected because another device pushed first is retried up to 5 times; any other git failure signals an error with git's message. The remote is `origin`, and the branch is the one checked out.
 
 ### `org-tasksync.el`
 
@@ -107,3 +107,4 @@ Units 2 and 3 touch separate files and can be built in parallel after unit 1.
 ## Changes accepted
 
 - Unit 1 (commits `8c8712e` to `e36bf91`): the registry slots, strict empty forms, the `(VIEW . IDS)` return shape, sorted candidate lists, ignored unknown keys, and the local UUID function, as written above. Accepted by the lead after review.
+- Unit 3 (commits `40590d7`, `9465bd6`): the growth check against the previously fetched commit, `add` running `list`'s fetch first, the push retry limit, and pushing unpushed commits even with nothing new. The last fixes a bug found in review. Accepted by the lead after review.

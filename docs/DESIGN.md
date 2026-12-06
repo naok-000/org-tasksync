@@ -137,7 +137,8 @@ Later, `list()` can take a marker that an earlier call returned, so that it retu
 
 - The repository holds one file per device, named `<device>.jsonl`, one event per line. Only that device writes to its file, and it only appends.
 - `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts.
-- `list()` fetches, rebases, and reads every file. Before accepting the new contents, it checks that each file still starts with what the device read last time. If not, it reports the failure instead of reading on, so a rewritten history can never remove events.
+- `list()` fetches, rebases, and reads every file. Before accepting the fetched commit, it checks that each file in it still starts with that file's content in the previously fetched commit, and that no file disappeared. If not, it reports the failure and keeps the previously fetched commit, so a rewritten history can never remove events. The device's own unpushed commits play no part in the check.
+- `add()` pushes whenever the device has commits the repository lacks, even when it has nothing new to add, so events committed before a failed push still reach the other devices.
 
 ### 5.2 Other stores
 
