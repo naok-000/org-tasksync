@@ -12,7 +12,7 @@ public struct AgendaFilter: Equatable {
     public var isEmpty: Bool { file == nil && tag == nil }
 }
 
-public enum AgendaSectionKind: Equatable {
+public enum AgendaSectionKind: Hashable {
     /// Dated tasks before today.
     case overdue
     /// A day from today (`offset` 0) to a week from today (7).

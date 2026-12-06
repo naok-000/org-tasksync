@@ -1,139 +1,68 @@
 import SwiftUI
 import TaskSyncCore
 
-/// The TODO keyword as a small capsule, tinted by what it means and always
-/// spelled out, so colour is never the only cue.
-struct KeywordBadge: View {
-    let keyword: String
-
-    var body: some View {
-        Text(keyword)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(tint.opacity(0.15), in: .capsule)
-    }
-
-    private var tint: Color {
-        switch keyword {
-        case "TODO": return .blue
-        case "DONE": return .green
-        default: return .gray
-        }
-    }
-}
-
-/// The org priority as one to three exclamation marks, as Reminders shows it.
-struct PriorityMark: View {
-    let priority: Priority
-
-    var body: some View {
-        Image(systemName: symbol)
-            .fontWeight(.semibold)
-            .accessibilityLabel("Priority \(priority.rawValue)")
-    }
-
-    private var symbol: String {
-        switch priority {
-        case .a: return "exclamationmark.3"
-        case .b: return "exclamationmark.2"
-        case .c: return "exclamationmark"
-        }
-    }
-}
-
-/// One task in a list: the title, with the agenda's time at its trailing
-/// end, then a quieter line with the keyword, priority, the agenda's note and
-/// the tags. At accessibility text sizes the time moves under the title and
-/// the note and tags under the keyword.
+/// A task in a list, with only what it takes to choose it: the done circle,
+/// the time when the task has one, and the title. The one extra mark is ▲ on
+/// a task with a conflict, because that needs action.
 struct TaskRow: View {
-    let task: TaskItem
-    /// The agenda's time of day.
-    var time: String?
-    /// The agenda's note about the date, such as `Due`.
-    var note: String?
-    /// The note is about a date that has passed.
-    var isOverdue = false
+    @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
+    let task: TaskItem
+    var time: OrgTimestamp.Time?
 
-    private var isFinished: Bool { task.todo == "DONE" || task.todo == "CANCELLED" }
+    private var finished: Bool { app.isFinished(task) }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                titleLine
-                metaLine
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Button {
+                app.toggleDone(task)
+            } label: {
+                Image(systemName: finished ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(finished ? Color.accentColor : Color.secondary)
             }
-            Spacer(minLength: 0)
-            if task.hasConflict {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityLabel("Conflict")
+            .buttonStyle(.borderless)
+            .accessibilityLabel(finished ? "未完了に戻す" : "完了にする")
+            .accessibilityIdentifier("done.\(task.title)")
+
+            NavigationLink(value: Route.task(task.id)) {
+                content
             }
-            if task.isUnsent {
-                Image(systemName: "arrow.up.circle")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Not sent yet")
-            }
+            .accessibilityIdentifier("row.\(task.title)")
         }
     }
 
-    private var titleLine: some View {
+    private var content: some View {
         let layout =
             typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        return layout {
-            Text(task.title)
-                .font(.body)
-                .foregroundStyle(isFinished ? Color.secondary : Color.primary)
-                .strikethrough(isFinished)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let time {
-                Text(time)
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var detail: Text? {
-        var parts: [Text] = []
-        if let note {
-            parts.append(Text(note).foregroundStyle(isOverdue ? Color.red : Color.secondary))
-        }
-        if !task.tags.isEmpty {
-            parts.append(Text(task.tags.map { "#\($0)" }.joined(separator: " ")))
-        }
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { $0 + Text(" · ") + $1 }
-    }
-
-    @ViewBuilder private var metaLine: some View {
-        if task.todo != nil || task.priority != nil || detail != nil {
-            let layout =
-                typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             layout {
-                if task.todo != nil || task.priority != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let todo = task.todo {
-                            KeywordBadge(keyword: todo)
-                        }
-                        if let priority = task.priority {
-                            PriorityMark(priority: priority)
-                        }
-                    }
+                if let time {
+                    Text(time.text)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
-                if let detail {
-                    detail
-                }
+                Text(task.title)
+                    .foregroundStyle(finished ? Color.secondary : Color.primary)
+                    .strikethrough(finished)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            if task.hasConflict {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel("競合あり")
+            }
         }
     }
+}
+
+/// Where a navigation push goes.
+enum Route: Hashable {
+    case task(TaskID)
+    case files
+    case archive
+    case settings
 }

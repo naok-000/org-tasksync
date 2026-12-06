@@ -29,16 +29,16 @@ final class DemoStore: Store {
 
 private struct DemoData {
     let now: Date
-    let calendar = Calendar.current
-    var events: [Event] = []
+        var events: [Event] = []
 
     /// A stamp `days` from today, with an optional time.
-    func stamp(_ days: Int, _ time: (Int, Int)? = nil) -> String {
-        let day = calendar.date(byAdding: .day, value: days, to: now)!
-        let c = calendar.dateComponents([.year, .month, .day], from: day)
-        return OrgTimestamp(
-            year: c.year!, month: c.month!, day: c.day!,
-            time: time.map { (hour: $0.0, minute: $0.1) })!.text
+    func stamp(_ days: Int, _ time: (Int, Int)? = nil, repeating cookie: String? = nil) -> String {
+        let day = CivilDate(now).adding(days: days)
+        let plain = OrgTimestamp(
+            year: day.year, month: day.month, day: day.day,
+            time: time.map { (hour: $0.0, minute: $0.1) })!
+        guard let cookie else { return plain.text }
+        return String(plain.text.dropLast()) + " \(cookie)>"
     }
 
     mutating func task(
@@ -64,49 +64,38 @@ private struct DemoData {
         self.now = now
         let work = Parent.file("work.org"), home = Parent.file("home.org")
         let inbox = Parent.file("inbox.org")
-        let ship = TaskID("ship-2")!
+        let project = TaskID("project-a")!
 
+        task("project-a", "案件Aの対応", in: work, todo: nil, body: "見積もりから納品までをこの下にまとめる。")
         task(
-            "ship-2", "Ship version 2.0", in: work, priority: .a, tags: ["release"],
-            body: "Everything for the 2.0 release goes under this task.")
+            "estimate", "見積書を送る", in: .task(project), priority: .a, tags: ["仕事", "メール"],
+            deadline: stamp(-2), body: "先方の担当者に PDF で送る。")
         task(
-            "release-notes", "Prepare release notes", in: .task(ship), priority: .a,
-            tags: ["release", "writing"], scheduled: stamp(0, (9, 30)),
-            body: "Summarize the changes since 1.9 and credit the contributors.")
+            "weekly", "週報を書く", in: work, priority: .b, tags: ["仕事"],
+            deadline: stamp(0, nil, repeating: "+1w"))
+        task("meeting-room", "第2会議室を予約", in: work, tags: ["仕事"], scheduled: stamp(0, (15, 0)))
+        task("trip", "出張の手配をする", in: work, tags: ["仕事"], deadline: stamp(9))
         task(
-            "review-prs", "Review pull requests", in: .task(ship), tags: ["dev"],
-            scheduled: stamp(0, (14, 0)), deadline: stamp(1))
+            "garbage", "ゴミ出し（資源）", in: home, tags: ["家事"], scheduled: stamp(-1, nil, repeating: "+1w"))
+        task("dentist", "歯医者の予約", in: home, tags: ["健康"], scheduled: stamp(0, (10, 0)))
         task(
-            "changelog", "Update the changelog", in: .task(ship), tags: ["writing"],
-            deadline: stamp(5))
+            "bulb", "電球を買う", in: home, priority: .b, tags: ["買い物", "家事", "急ぎ"],
+            scheduled: stamp(1))
         task(
-            "expenses", "Submit expense report", in: work, priority: .b, tags: ["admin"],
-            deadline: stamp(-1))
-        task(
-            "flaky-test", "Fix the flaky sync test", in: work, tags: ["dev"],
-            scheduled: stamp(-3, (10, 0)))
-        task(
-            "offsite", "Plan team offsite", in: work, scheduled: stamp(9),
-            body: "Venue, dates, and a rough budget.")
-        task(
-            "groceries", "Buy groceries", in: home, tags: ["errands"], scheduled: stamp(1, (18, 0)),
-            body: "Milk, coffee, rice.")
-        task(
-            "passport", "Renew passport", in: home, priority: .b, deadline: stamp(12),
-            body: "Photos are done. Book the appointment first.")
-        task(
-            "electricity", "Pay the electricity bill", in: home, todo: "DONE",
-            scheduled: stamp(-1))
-        task(
-            "redesign", "Redesign the old website", in: home, todo: "CANCELLED", archived: true)
-        task("book", "Read Designing Data-Intensive Applications", in: inbox, todo: nil,
-            tags: ["reading"])
+            "year-end", "年末調整の書類", in: home, priority: .a, tags: ["手続き"], deadline: stamp(3),
+            body: "源泉徴収票と控除証明書をそろえる。")
+        task("library", "本を返す", in: home, scheduled: stamp(5))
+        task("photos", "写真を整理する", in: home)
+        task("electricity", "電気代を払う", in: home, todo: "DONE", scheduled: stamp(-1))
+        task("old-blog", "旧ブログを移行する", in: home, todo: "CANCELLED", archived: true)
+        task("moving", "引っ越し先の候補を探す", in: inbox, tags: ["家"])
+        task("rust", "Rust の本を読む", in: inbox, tags: ["勉強"])
 
         // The same title edited on two devices without seeing each other.
         let later = EventTime.at(now.addingTimeInterval(-3600))
         events.append(
             Event(
-                id: "offsite.title.iphone", task: "offsite",
-                value: .title("Plan the offsite"), replaces: [], at: later, device: "iphone"))
+                id: "meeting-room.title.iphone", task: "meeting-room",
+                value: .title("会議室を予約"), replaces: [], at: later, device: "iphone"))
     }
 }

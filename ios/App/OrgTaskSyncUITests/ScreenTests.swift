@@ -3,7 +3,10 @@ import XCTest
 /// Opens every screen on the demo data, checks what it shows and keeps a
 /// screenshot of it as an attachment. CI exports the attachments, one PNG per
 /// screen and appearance (`<screen>-light`, `<screen>-dark`), and the agenda
-/// and a task at a large accessibility text size (`<screen>-accessibility-light`).
+/// at a large accessibility text size (`agenda-accessibility-light`).
+///
+/// The demo tasks are dated from the day the test runs: 見積書を送る is due
+/// two days ago, 歯医者の予約 is today at 10:00, and so on (DemoStore.swift).
 final class ScreenTests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -12,155 +15,267 @@ final class ScreenTests: XCTestCase {
     }
 
     func testScreensInLightAppearance() {
+        launch("light")
         tour("light")
     }
 
     func testScreensInDarkAppearance() {
+        launch("dark")
         tour("dark")
     }
 
-    func testScreensAtAccessibilityTextSize() {
-        app = XCUIApplication()
-        app.launchArguments = [
-            "-demo", "-appearance", "light",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
-        ]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Overdue"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Fix the flaky sync test"].exists)
+    func testAgendaAtAccessibilityTextSize() {
+        launch(
+            "light",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL")
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 10))
         shoot("agenda-accessibility", "light")
-        app.staticTexts["Fix the flaky sync test"].tap()
-        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
-        shoot("task-detail-accessibility", "light")
     }
 
-    private func tour(_ suffix: String) {
-        app = XCUIApplication()
-        app.launchArguments = ["-demo", "-appearance", suffix]
-        app.launch()
+    func testTheFilterNarrowsTheList() {
+        launch("light")
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 10))
+        XCTAssertTrue(row("見積書を送る").exists)
+        chooseFilter("work.org")
+        XCTAssertTrue(row("見積書を送る").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("歯医者の予約").exists, "a home.org task is filtered out")
+        XCTAssertTrue(app.buttons["filter-chip.file"].exists)
+        chooseFilter("#仕事")
+        XCTAssertTrue(app.buttons["filter-chip.tag"].exists)
+        XCTAssertTrue(row("週報を書く").exists)
+        app.buttons["filter-chip.file"].tap()
+        XCTAssertFalse(app.buttons["filter-chip.file"].exists)
+        XCTAssertTrue(row("会議室を予約").exists)
+        XCTAssertFalse(row("歯医者の予約").exists, "the tag filter alone still hides it")
+        app.buttons["filter-chip.tag"].tap()
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 5))
+    }
 
-        agenda(suffix)
-        taskDetail(suffix)
-        conflict(suffix)
-        tasks(suffix)
-        archived(suffix)
-        capture(suffix)
-        settings(suffix)
-        search(suffix)
+    func testCaptureStartsWithNoDateAndAddsAnUndatedTask() {
+        launch("light")
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 10))
+        app.buttons["capture"].tap()
+        let title = app.textFields["capture-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["なし"].isSelected, "no date unless one is chosen")
+        XCTAssertFalse(app.segmentedControls.buttons["予定"].exists, "no kind to choose without a date")
+        title.typeText("電池を買う")
+        app.buttons["capture-add"].tap()
+        XCTAssertTrue(app.staticTexts["「電池を買う」を日付なしで追加"].waitForExistence(timeout: 5))
+        let added = row("電池を買う")
+        scrollTo(added)
+        XCTAssertTrue(added.exists)
+        XCTAssertGreaterThan(added.frame.minY, app.staticTexts["日付なし"].frame.minY)
+    }
+
+    func testQuickAddMakesAnUndatedTask() {
+        launch("light")
+        let field = app.textFields["quick-title"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("切手を買う")
+        app.buttons["quick-send"].tap()
+        XCTAssertTrue(app.staticTexts["「切手を買う」を追加"].waitForExistence(timeout: 5))
+        scrollTo(row("切手を買う"))
+        XCTAssertTrue(row("切手を買う").exists)
+    }
+
+    func testCompletingARepeatingTaskKeepsItWithItsNewDate() {
+        launch("light")
+        let weekly = row("週報を書く")
+        XCTAssertTrue(weekly.waitForExistence(timeout: 10))
+        let todayY = app.staticTexts["今日"].frame.minY
+        XCTAssertGreaterThan(weekly.frame.minY, todayY)
+        app.buttons["done.週報を書く"].tap()
+        let toast = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "「週報を書く」を次回")).firstMatch
+        XCTAssertTrue(toast.waitForExistence(timeout: 5), "the toast names the next date")
+        XCTAssertFalse(app.buttons["元に戻す"].exists, "a repeating task did not leave the list")
+        // A week later: the last dated section, above 日付なし.
+        let next = Calendar.current.date(byAdding: .day, value: 7, to: Date())!
+        XCTAssertTrue(app.staticTexts[dateText(next)].waitForExistence(timeout: 5))
+        scrollTo(app.staticTexts["日付なし"])
+        XCTAssertTrue(weekly.exists)
+        XCTAssertLessThan(weekly.frame.minY, app.staticTexts["日付なし"].frame.minY)
+        if row("本を返す").exists { XCTAssertLessThan(row("本を返す").frame.minY, weekly.frame.minY) }
+    }
+
+    func testCompletingATaskTakesItOffTheAgendaAndCanBeUndone() {
+        launch("light")
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 10))
+        app.buttons["done.歯医者の予約"].tap()
+        XCTAssertTrue(app.buttons["元に戻す"].waitForExistence(timeout: 5))
+        XCTAssertFalse(row("歯医者の予約").exists)
+        app.buttons["元に戻す"].tap()
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 5))
     }
 
     // MARK: Screens
 
+    private func tour(_ suffix: String) {
+        agenda(suffix)
+        filtered(suffix)
+        taskDetail(suffix)
+        conflict(suffix)
+        capture(suffix)
+        files(suffix)
+        archive(suffix)
+        syncSheet(suffix)
+    }
+
     private func agenda(_ suffix: String) {
-        for header in ["Overdue", "Today", "Tomorrow"] {
-            XCTAssertTrue(app.staticTexts[header].waitForExistence(timeout: 10), header)
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 10))
+        for header in ["期限切れ", "今日", "明日"] {
+            XCTAssertTrue(app.staticTexts[header].exists, header)
         }
-        // Date order: overdue first, then today by time, tomorrow, later.
-        let expected = [
-            "Fix the flaky sync test", "Submit expense report", "Prepare release notes",
-            "Review pull requests", "Buy groceries", "Update the changelog",
-            "Plan the offsite", "Renew passport",
-        ]
-        let found = expected.filter { app.staticTexts[$0].exists }
-        XCTAssertGreaterThanOrEqual(found.count, 5)
-        let ys = found.map { app.staticTexts[$0].frame.minY }
-        XCTAssertEqual(ys, ys.sorted(), "agenda rows are out of order: \(found)")
-        XCTAssertEqual(found.first, expected.first)
-        XCTAssertFalse(app.staticTexts["Pay the electricity bill"].exists, "DONE is not on the agenda")
-        XCTAssertFalse(app.staticTexts["Redesign the old website"].exists, "archived is not on the agenda")
+        XCTAssertTrue(app.staticTexts[dateText(Date())].exists, "today shows its date")
+        // Sections and rows in order: overdue by day, today by time then
+        // priority, tomorrow, later days.
+        assertOrder([
+            app.staticTexts["期限切れ"], row("見積書を送る"), row("ゴミ出し（資源）"),
+            app.staticTexts["今日"], row("歯医者の予約"), row("会議室を予約"), row("週報を書く"),
+            app.staticTexts["明日"], row("電球を買う"),
+        ])
+        XCTAssertFalse(row("電気代を払う").exists, "DONE is not on the agenda")
+        XCTAssertFalse(row("旧ブログを移行する").exists, "archived is not on the agenda")
+        XCTAssertFalse(row("出張の手配をする").exists, "nine days away is beyond the week")
+        // A row is the circle, the time when there is one, and the title.
+        XCTAssertEqual(row("週報を書く").label, "週報を書く")
+        XCTAssertTrue(row("歯医者の予約").label.contains("10:00"))
+        XCTAssertTrue(row("会議室を予約").label.contains("15:00"))
+        for text in ["#", "+1w", "締切"] {
+            XCTAssertFalse(
+                app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists,
+                "no \(text) on a row")
+        }
+        XCTAssertTrue(row("会議室を予約").label.contains("競合"), "a conflict is marked")
         shoot("agenda", suffix)
+
+        scrollTo(app.staticTexts["日付なし"])
+        assertOrder([
+            app.staticTexts["日付なし"], row("Rust の本を読む"), row("写真を整理する"),
+            row("引っ越し先の候補を探す"), row("牛乳を買う"),
+        ])
+        app.swipeDown()
+        app.swipeDown()
+    }
+
+    private func filtered(_ suffix: String) {
+        chooseFilter("work.org")
+        chooseFilter("#仕事")
+        XCTAssertTrue(app.buttons["filter-chip.file"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["filter-chip.tag"].exists)
+        XCTAssertFalse(row("歯医者の予約").exists)
+        shoot("agenda-filter", suffix)
+        app.buttons["filter-chip.file"].tap()
+        app.buttons["filter-chip.tag"].tap()
+        XCTAssertTrue(row("歯医者の予約").waitForExistence(timeout: 5))
     }
 
     private func taskDetail(_ suffix: String) {
-        app.staticTexts["Prepare release notes"].tap()
-        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Scheduled"].exists)
-        XCTAssertTrue(app.staticTexts["Conflict in Title"].exists == false)
+        row("見積書を送る").tap()
+        XCTAssertTrue(app.navigationBars["タスク"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["期限"].exists)
+        XCTAssertFalse(app.staticTexts["タイトルが端末ごとに違います"].exists)
         shoot("task-detail", suffix)
         back()
     }
 
     private func conflict(_ suffix: String) {
-        // The title shows the newest edit; the other device's stays as a conflict.
-        reveal(app.staticTexts["Plan the offsite"])
-        app.staticTexts["Plan the offsite"].tap()
-        XCTAssertTrue(app.staticTexts["Conflict in Title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Plan team offsite"].exists, "the older value is listed")
-        XCTAssertTrue(app.staticTexts["Plan the offsite"].exists, "the shown value is listed")
-        XCTAssertEqual(app.buttons.matching(identifier: "Keep this").count, 2)
+        row("会議室を予約").tap()
+        XCTAssertTrue(app.staticTexts["タイトルが端末ごとに違います"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["第2会議室を予約"].exists, "the older value is listed")
+        XCTAssertEqual(app.buttons.matching(identifier: "これにする").count, 2)
         shoot("task-detail-conflict", suffix)
         back()
     }
 
-    private func tasks(_ suffix: String) {
-        tab("Tasks")
-        XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Ship version 2.0"].exists)
-        XCTAssertTrue(app.staticTexts["Prepare release notes"].exists, "children are disclosed")
-        shoot("tasks", suffix)
-        app.swipeUp()
-        XCTAssertTrue(app.staticTexts["Archived"].exists)
-        shoot("tasks-end", suffix)
+    private func capture(_ suffix: String) {
+        app.buttons["capture"].tap()
+        let title = app.textFields["capture-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["なし"].isSelected)
+        title.typeText("電話をかける")
+        app.segmentedControls.buttons["明日"].tap()
+        XCTAssertTrue(app.segmentedControls.buttons["期限"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["期限"].isSelected, "期限 is the default kind")
+        shoot("capture", suffix)
+        app.buttons["キャンセル"].tap()
     }
 
-    private func archived(_ suffix: String) {
-        app.staticTexts["Archived"].tap()
-        XCTAssertTrue(app.staticTexts["Redesign the old website"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Buy groceries"].exists)
-        shoot("archived", suffix)
+    private func files(_ suffix: String) {
+        app.buttons["more"].tap()
+        app.buttons["ファイル別"].tap()
+        XCTAssertTrue(app.navigationBars["ファイル別"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row("案件Aの対応").exists)
+        XCTAssertTrue(row("見積書を送る").exists, "children are disclosed")
+        shoot("files", suffix)
         back()
     }
 
-    private func capture(_ suffix: String) {
-        app.buttons["Capture"].tap()
-        XCTAssertTrue(app.navigationBars["New Task"].waitForExistence(timeout: 5))
-        let title = app.textFields["Title"]
-        title.tap()
-        title.typeText("Call the plumber")
-        shoot("capture", suffix)
-        app.buttons["Cancel"].tap()
+    private func archive(_ suffix: String) {
+        app.buttons["more"].tap()
+        app.buttons["アーカイブ"].tap()
+        XCTAssertTrue(app.navigationBars["アーカイブ"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row("旧ブログを移行する").exists)
+        XCTAssertFalse(row("歯医者の予約").exists)
+        shoot("archive", suffix)
+        back()
     }
 
-    private func settings(_ suffix: String) {
-        tab("Settings")
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Edits not sent"].exists)
-        XCTAssertTrue(app.staticTexts["Last sync"].exists)
-        shoot("settings", suffix)
-    }
-
-    private func search(_ suffix: String) {
-        tab("Search")
-        let field = app.searchFields.firstMatch
-        if !field.waitForExistence(timeout: 5) { tab("Search") }
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
-        field.tap()
-        field.typeText("release")
-        XCTAssertTrue(app.staticTexts["Prepare release notes"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Ship version 2.0"].exists, "tags and notes are searched")
-        XCTAssertFalse(app.staticTexts["Buy groceries"].exists)
-        shoot("search", suffix)
+    private func syncSheet(_ suffix: String) {
+        app.buttons["sync"].tap()
+        XCTAssertTrue(app.staticTexts["1件が未送信"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["最終同期"].exists)
+        shoot("sync", suffix)
+        app.buttons["今すぐ同期"].tap()
+        XCTAssertTrue(app.staticTexts["同期済み"].waitForExistence(timeout: 5))
     }
 
     // MARK: Helpers
 
-    private func reveal(_ element: XCUIElement) {
+    private func launch(_ appearance: String, _ extra: String...) {
+        app = XCUIApplication()
+        app.launchArguments =
+            ["-demo", "-appearance", appearance, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+            + extra
+        app.launch()
+    }
+
+    /// The row of a task: its link, found by identifier whatever its type.
+    private func row(_ title: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "row.\(title)").firstMatch
+    }
+
+    /// `12月6日（日）`, as the agenda writes a day.
+    private func dateText(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.month, .day, .weekday], from: date)
+        let names = ["日", "月", "火", "水", "木", "金", "土"]
+        return "\(c.month!)月\(c.day!)日（\(names[c.weekday! - 1])）"
+    }
+
+    /// The elements that exist must run top to bottom in this order, and at
+    /// least four of them must be on the screen.
+    private func assertOrder(_ elements: [XCUIElement], line: UInt = #line) {
+        let found = elements.filter { $0.exists }
+        XCTAssertGreaterThanOrEqual(found.count, 4, line: line)
+        let ys = found.map { $0.frame.minY }
+        XCTAssertEqual(ys, ys.sorted(), "out of order: \(found.map(\.label))", line: line)
+    }
+
+    private func scrollTo(_ element: XCUIElement) {
         var tries = 0
-        while !element.exists && tries < 5 {
+        while !(element.exists && element.isHittable) && tries < 6 {
             app.swipeUp()
             tries += 1
         }
     }
 
-    /// Taps a tab, first scrolling back up if scrolling minimized the tab bar.
-    private func tab(_ name: String) {
-        let button = app.tabBars.buttons[name]
-        var tries = 0
-        while !(button.exists && button.isHittable) && tries < 3 {
-            app.swipeDown()
-            tries += 1
-        }
-        button.tap()
+    /// Opens the filter menu and chooses the entry that starts with `name`.
+    private func chooseFilter(_ name: String) {
+        app.buttons["filter"].tap()
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), name)
+        item.tap()
     }
 
     private func back() {

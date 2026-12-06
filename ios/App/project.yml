@@ -1,5 +1,6 @@
 name: OrgTaskSync
 options:
+  developmentLanguage: ja
   bundleIdPrefix: dev.orgtasksync
   deploymentTarget:
     iOS: "26.0"

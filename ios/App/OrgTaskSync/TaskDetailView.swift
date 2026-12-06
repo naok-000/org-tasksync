@@ -1,26 +1,18 @@
 import SwiftUI
 import TaskSyncCore
 
+/// A task as a form; each change is saved as it is made.
 struct TaskDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     let id: TaskID
-    @State private var addingChild = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let task = app.model.tasks[id] {
             content(task)
         } else {
-            ContentUnavailableView("Task not found", systemImage: "questionmark.folder")
-        }
-    }
-
-    /// Where the task sits, one level up: its file or its parent's title.
-    private func place(_ task: TaskItem) -> String? {
-        switch task.parent {
-        case .file(let f): return "In \(f)"
-        case .task(let p): return app.model.tasks[p].map { "Under \($0.title)" }
+            ContentUnavailableView("タスクが見つかりません", systemImage: "questionmark.folder")
         }
     }
 
@@ -29,88 +21,109 @@ struct TaskDetailView: View {
         return Form {
             ForEach(conflicts, id: \.field) { ConflictSection(taskID: id, conflict: $0) }
 
-            Section {
-                CommitTextField("Title", value: task.title) { text in
+            Section("タイトル") {
+                CommitTextField("タイトル", value: task.title) { text in
                     if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                         app.edit { try app.editor.setTitle(id, text) }
                     }
                 }
-                .font(.title3.weight(.semibold))
-            } footer: {
-                if let text = place(task) { Text(text) }
+                .accessibilityIdentifier("detail-title")
             }
 
             Section {
                 Picker(
+                    "状態",
                     selection: Binding(
                         get: { task.todo },
                         set: { k in app.edit { try app.editor.setTodo(id, k) } })
                 ) {
-                    Text("None").tag(String?.none)
+                    Text("なし").tag(String?.none)
                     ForEach(app.todoKeywords, id: \.self) { Text($0).tag(String?.some($0)) }
-                } label: {
-                    Label("Keyword", systemImage: "checklist")
                 }
+            }
+
+            Section("日付") {
+                DateRow(title: "期限", stamp: task.deadline) { stamp in
+                    app.edit { try app.editor.setDeadline(id, stamp) }
+                }
+                DateRow(title: "予定", stamp: task.scheduled) { stamp in
+                    app.edit { try app.editor.setScheduled(id, stamp) }
+                }
+            }
+
+            Section {
                 Picker(
+                    "優先度",
                     selection: Binding(
                         get: { task.priority },
                         set: { p in app.edit { try app.editor.setPriority(id, p) } })
                 ) {
-                    Text("None").tag(Priority?.none)
+                    Text("なし").tag(Priority?.none)
                     ForEach(Priority.allCases, id: \.self) { Text($0.rawValue).tag(Priority?.some($0)) }
-                } label: {
-                    Label("Priority", systemImage: "exclamationmark.circle")
                 }
-                LabeledContent {
-                    CommitTextField("None", value: task.tags.joined(separator: " ")) { text in
+                LabeledContent("タグ") {
+                    CommitTextField("なし", value: task.tags.joined(separator: " ")) { text in
                         let tags = text.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
                         app.edit { try app.editor.setTags(id, tags) }
                     }
                     .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                     .textInputAutocapitalization(.never)
+                }
+                NavigationLink {
+                    MoveView(id: id)
                 } label: {
-                    Label("Tags", systemImage: "tag")
+                    LabeledContent("場所", value: placeText(task))
                 }
             }
 
-            Section {
-                DateRow(title: "Scheduled", symbol: "calendar", stamp: task.scheduled) { stamp in
-                    app.edit { try app.editor.setScheduled(id, stamp) }
-                }
-                DateRow(title: "Deadline", symbol: "flag", stamp: task.deadline) { stamp in
-                    app.edit { try app.editor.setDeadline(id, stamp) }
-                }
-            }
-
-            Section("Notes") {
-                CommitTextField("Notes", value: task.body, multiline: true) { text in
+            Section("メモ") {
+                CommitTextField("メモ", value: task.body, multiline: true) { text in
                     app.edit { try app.editor.setBody(id, text) }
                 }
             }
 
             Section {
-                NavigationLink { MoveView(id: id) } label: { Label("Move", systemImage: "folder") }
-                Button("Add Child", systemImage: "plus") { addingChild = true }
                 if task.archived {
-                    Button("Unarchive", systemImage: "tray.and.arrow.up") {
+                    Button("アーカイブから戻す", systemImage: "tray.and.arrow.up") {
                         app.edit { try app.editor.unarchive(id) }
                     }
                 } else {
-                    Button("Archive", systemImage: "archivebox", role: .destructive) {
-                        app.edit { try app.editor.archive(id) }
+                    Button("アーカイブ", systemImage: "archivebox", role: .destructive) {
+                        app.archive(task)
                         dismiss()
                     }
                 }
             }
         }
-        .navigationTitle("Task")
+        .navigationTitle("タスク")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $addingChild) { CaptureView(parent: .task(id)) }
+    }
+
+    /// Its file, or the title of the task above it.
+    private func placeText(_ task: TaskItem) -> String {
+        switch task.parent {
+        case .file(let f): return f
+        case .task(let p): return app.model.tasks[p]?.title ?? ""
+        }
+    }
+}
+
+private func fieldName(_ field: Field) -> LocalizedStringKey {
+    switch field {
+    case .title: "タイトル"
+    case .body: "メモ"
+    case .todo: "状態"
+    case .priority: "優先度"
+    case .tags: "タグ"
+    case .scheduled: "予定"
+    case .deadline: "期限"
+    case .parent: "場所"
+    case .archived: "アーカイブ"
     }
 }
 
 /// A field whose candidates disagree: every value with the device and time
-/// that made it, and a button to keep each.
+/// that made it, the shown one marked, and a button to keep each.
 private struct ConflictSection: View {
     @Environment(AppModel.self) private var app
     let taskID: TaskID
@@ -127,7 +140,7 @@ private struct ConflictSection: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    Button("Keep this") {
+                    Button("これにする") {
                         app.edit {
                             try app.editor.resolve(taskID, conflict.field, choosing: candidate.eventID)
                         }
@@ -137,29 +150,29 @@ private struct ConflictSection: View {
             }
         } header: {
             Label {
-                Text("Conflict in \(conflict.field.rawValue.capitalized)")
+                Text("\(Text(fieldName(conflict.field)))が端末ごとに違います")
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
             }
+            .textCase(nil)
         } footer: {
-            Text("This field was changed on more than one device. Keep the value you want.")
+            Text("残したい値を選んでください。")
         }
-        .headerProminence(.increased)
     }
 
     private func origin(_ candidate: ConflictCandidate) -> String {
-        let parts = (candidate.isShown ? ["Shown"] : []) + [candidate.device, candidate.at.display]
+        let parts = (candidate.isShown ? ["表示中"] : []) + [candidate.device, candidate.at.display]
         return parts.joined(separator: " · ")
     }
 
     private func describe(_ value: FieldValue) -> String {
         switch value {
         case .title(let s), .body(let s), .parent(let s): return s
-        case .todo(let s), .scheduled(let s), .deadline(let s): return s ?? "None"
-        case .priority(let p): return p?.rawValue ?? "None"
-        case .tags(let t): return t.isEmpty ? "None" : t.joined(separator: " ")
-        case .archived(let a): return a ? "Archived" : "Not archived"
+        case .todo(let s), .scheduled(let s), .deadline(let s): return s ?? "なし"
+        case .priority(let p): return p?.rawValue ?? "なし"
+        case .tags(let t): return t.isEmpty ? "なし" : t.joined(separator: " ")
+        case .archived(let a): return a ? "アーカイブ済み" : "アーカイブしていない"
         }
     }
 }
@@ -205,10 +218,10 @@ struct CommitTextField: View {
     }
 }
 
-/// SCHEDULED or DEADLINE: a date picker with a clear button, or a button to set one.
+/// 期限 or 予定: the date, an optional time and a repeat; or a button to add one.
 private struct DateRow: View {
-    let title: String
-    let symbol: String
+    @Environment(AppModel.self) private var app
+    let title: LocalizedStringKey
     let stamp: OrgTimestamp?
     let set: (OrgTimestamp?) -> Void
 
@@ -216,32 +229,48 @@ private struct DateRow: View {
         if let stamp {
             HStack {
                 DatePicker(
+                    title,
                     selection: Binding(
-                        get: { stamp.dayStart },
-                        set: { set(OrgTimestamp(date: $0, keepingTimeOf: stamp)) }),
-                    displayedComponents: .date
-                ) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(title)
-                            if let t = stamp.timeText {
-                                Text(t)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    } icon: {
-                        Image(systemName: symbol)
-                    }
-                }
-                Button("Clear \(title)", systemImage: "xmark.circle.fill") { set(nil) }
+                        get: { stamp.date.start },
+                        set: { set(stamp.moved(to: CivilDate($0))) }),
+                    displayedComponents: .date)
+                Button("\(Text(title))を消す", systemImage: "xmark.circle.fill") { set(nil) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
             }
+            Toggle(
+                "時刻",
+                isOn: Binding(
+                    get: { stamp.time != nil },
+                    set: { on in
+                        set(stamp.with(time: on ? OrgTimestamp.Time(hour: 9, minute: 0) : nil))
+                    }))
+            if let time = stamp.time {
+                DatePicker(
+                    "開始",
+                    selection: Binding(
+                        get: { time.on(stamp.date.start) },
+                        set: { d in
+                            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                            set(stamp.with(time: OrgTimestamp.Time(hour: c.hour!, minute: c.minute!)))
+                        }),
+                    displayedComponents: .hourAndMinute)
+            }
+            Picker(
+                "繰り返し",
+                selection: Binding(
+                    get: { RepeatChoice(stamp.repeater) },
+                    set: { set(stamp.with(repeater: $0.repeater)) })
+            ) {
+                ForEach(RepeatChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            if let other = stamp.repeater, RepeatChoice(other) == .none {
+                LabeledContent("繰り返し（Org）", value: other.cookie)
+            }
         } else {
-            Button("Set \(title)", systemImage: symbol) {
-                set(OrgTimestamp(date: Date(), keepingTimeOf: nil))
+            Button("\(Text(title))を追加", systemImage: "plus.circle") {
+                set(app.today.stamp)
             }
         }
     }
@@ -257,18 +286,18 @@ private struct MoveView: View {
     var body: some View {
         let below = Set(app.model.descendants(of: id))
         List {
-            Section("Top level of") {
+            Section("ファイルの先頭") {
                 ForEach(app.files, id: \.self) { file in
                     Button(file) { move(.file(file)) }
                 }
             }
-            Section("Under") {
+            Section("タスクの下") {
                 ForEach(app.activeTasks.filter { $0.id != id && !below.contains($0.id) }, id: \.id) { t in
                     Button(t.title) { move(.task(t.id)) }
                 }
             }
         }
-        .navigationTitle("Move")
+        .navigationTitle("場所")
         .navigationBarTitleDisplayMode(.inline)
     }
 
