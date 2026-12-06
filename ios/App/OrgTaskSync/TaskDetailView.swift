@@ -6,6 +6,7 @@ struct TaskDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let id: TaskID
     @State private var addingChild = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let task = app.model.tasks[id] {
@@ -36,7 +37,7 @@ struct TaskDetailView: View {
                 }
                 .font(.title3.weight(.semibold))
             } footer: {
-                if let place = place(task) { Text(place) }
+                if let text = place(task) { Text(text) }
             }
 
             Section {
@@ -65,7 +66,7 @@ struct TaskDetailView: View {
                         let tags = text.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
                         app.edit { try app.editor.setTags(id, tags) }
                     }
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                     .textInputAutocapitalization(.never)
                 } label: {
                     Label("Tags", systemImage: "tag")
@@ -137,20 +138,18 @@ private struct ConflictSection: View {
         } header: {
             Label {
                 Text("Conflict in \(conflict.field.rawValue.capitalized)")
-                    .foregroundStyle(.primary)
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
             }
-            .font(.headline)
-            .textCase(nil)
         } footer: {
             Text("This field was changed on more than one device. Keep the value you want.")
         }
+        .headerProminence(.increased)
     }
 
     private func origin(_ candidate: ConflictCandidate) -> String {
-        let parts = [candidate.device, candidate.at.display] + (candidate.isShown ? ["Shown"] : [])
+        let parts = (candidate.isShown ? ["Shown"] : []) + [candidate.device, candidate.at.display]
         return parts.joined(separator: " · ")
     }
 
@@ -222,10 +221,18 @@ private struct DateRow: View {
                         set: { set(OrgTimestamp(date: $0, keepingTimeOf: stamp)) }),
                     displayedComponents: .date
                 ) {
-                    Label(title, systemImage: symbol)
-                }
-                if let t = stamp.timeText {
-                    Text(t).foregroundStyle(.secondary)
+                    Label {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(title)
+                            if let t = stamp.timeText {
+                                Text(t)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: symbol)
+                    }
                 }
                 Button("Clear \(title)", systemImage: "xmark.circle.fill") { set(nil) }
                     .labelStyle(.iconOnly)

@@ -29,6 +29,6 @@ extension EventTime {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard let date = f.date(from: text) else { return text }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        return date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 }
