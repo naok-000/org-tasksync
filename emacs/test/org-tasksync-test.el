@@ -708,3 +708,216 @@ The task has its first `parent' event and the move, and nothing after."
 
 (provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
+
+;;; Archiving
+
+(defun org-tasksync-test--archive (heading)
+  "Archive the subtree of HEADING in todo.org with `org-archive-subtree'."
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+    (goto-char (point-min))
+    (re-search-forward (concat "^\\*+ \\(?:TODO \\)?" heading))
+    (beginning-of-line)
+    (let ((inhibit-message t))
+      (org-archive-subtree)
+      (save-buffer))))
+
+(defun org-tasksync-test--delete-heading (heading)
+  "Delete the heading HEADING of todo.org, with its subtree, and save."
+  (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+    (goto-char (point-min))
+    (re-search-forward (concat "^\\*+ \\(?:TODO \\)?" heading))
+    (beginning-of-line)
+    (delete-region (point) (progn (org-end-of-subtree t t) (point)))
+    (let ((inhibit-message t)) (save-buffer))))
+
+(defun org-tasksync-test--todo ()
+  "Return the text of todo.org of the current device."
+  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
+
+(defun org-tasksync-test--archive-text (&optional name)
+  "Return the text of the archive file NAME, default todo.org_archive, or \"\"."
+  (let ((file (org-tasksync-test--file (or name "todo.org_archive"))))
+    (if (file-exists-p file) (org-tasksync-test--slurp file) "")))
+
+(defun org-tasksync-test--picked (task field)
+  "Return the picked value of FIELD of TASK in the store."
+  (cdr (assq field (gethash task (car (org-tasksync-picked-view
+                                       (org-tasksync-test--all-events)))))))
+
+(defun org-tasksync-test--archived-id (heading &optional archive)
+  "Return the ID of the heading HEADING in todo.org or the file ARCHIVE."
+  (let ((text (concat (org-tasksync-test--todo) (org-tasksync-test--archive-text archive))))
+    (when (string-match (concat "^\\*+ \\(?:TODO \\)?" heading "\n\\(?:.*\n\\)*?:ID: +\\([^ \n]+\\)") text)
+      (match-string 1 text))))
+
+(ert-deftest org-tasksync-archive-on-one-device-moves-the-heading-on-the-other ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--archive "Sub")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--sync)
+      (should-not (string-match-p "Sub" (org-tasksync-test--todo)))
+      (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text)))
+      (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))
+    (org-tasksync-test--as mac
+      (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text)))))
+      (org-tasksync-test--sync)
+      (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))))
+
+(ert-deftest org-tasksync-deleting-a-heading-copies-it-to-the-archive-file ()
+  (let ((org-tasksync-test--tasks "* Projects\n** TODO [#B] Write report :work:\nBody text\n* Inbox\n"))
+    (org-tasksync-test--with-two
+      (org-tasksync-test--as mac
+        (org-tasksync-test--delete-heading "\\[#B\\] Write report")
+        (org-tasksync-test--sync)
+        (let ((archive (org-tasksync-test--archive-text)))
+          (should-not (string-match-p "Write report" (org-tasksync-test--todo)))
+          (should (string-match-p "^\\* TODO \\[#B\\] Write report +:work:$" archive))
+          (should (string-match-p "^Body text$" archive))
+          (should (= 1 (length (org-tasksync-test--ids archive)))))
+        (org-tasksync-test--sync)
+        (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "Write report" (org-tasksync-test--todo)))
+        (should (string-match-p "^\\* TODO \\[#B\\] Write report" (org-tasksync-test--archive-text)))))))
+
+(ert-deftest org-tasksync-archiving-a-parent-archives-its-child-everywhere ()
+  (org-tasksync-test--with-two
+    (let (parent child)
+      (org-tasksync-test--as mac
+        (org-tasksync-test--archive "Write")
+        (org-tasksync-test--sync)
+        (org-tasksync-test--sync)
+        (setq parent (org-tasksync-test--archived-id "Write")
+              child (org-tasksync-test--archived-id "Sub")))
+      (should (eq t (org-tasksync-test--picked parent 'archived)))
+      (should (eq t (org-tasksync-test--picked child 'archived)))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "Write\\|Sub" (org-tasksync-test--todo)))
+        (let ((archive (org-tasksync-test--archive-text)))
+          (should (string-match-p "^\\* TODO Write$" archive))
+          (should (string-match-p "^\\*\\* Sub$" archive))
+          (should (= 2 (length (org-tasksync-test--ids archive)))))))))
+
+(ert-deftest org-tasksync-moving-a-heading-back-from-the-archive-un-archives-it ()
+  (org-tasksync-test--with-two
+    (let (task)
+      (org-tasksync-test--as mac
+        (org-tasksync-test--archive "Sub")
+        (org-tasksync-test--sync)
+        (setq task (org-tasksync-test--archived-id "Sub")))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "Sub" (org-tasksync-test--todo))))
+      (org-tasksync-test--as mac
+        (let ((archive (org-tasksync-test--archive-text)))
+          (org-tasksync-test--edit
+           "todo.org" "Body text\n"
+           (concat "Body text\n" (org-tasksync-org--shift-levels
+                                  (substring archive (string-match "^\\* Sub" archive)) 2))
+           t)
+          (write-region "" nil (org-tasksync-test--file "todo.org_archive") nil 'silent))
+        (org-tasksync-test--later)
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\*\\*\\* Sub" (org-tasksync-test--todo)))
+        (should-not (org-tasksync-test--picked task 'archived))
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\*\\*\\* Sub" (org-tasksync-test--todo))))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+          (goto-char (point-min))
+          (re-search-forward "^\\*\\*\\* Sub")
+          (org-up-heading-safe)
+          (should (equal (org-get-heading t t t t) "Write")))
+        (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text)))))))
+
+(ert-deftest org-tasksync-un-archive-from-the-store-puts-the-heading-back ()
+  (org-tasksync-test--with-two
+    (let (task)
+      (org-tasksync-test--as mac
+        (org-tasksync-test--archive "Sub")
+        (org-tasksync-test--sync)
+        (setq task (org-tasksync-test--archived-id "Sub")))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (should-not (string-match-p "Sub" (org-tasksync-test--todo))))
+      (let* ((org-tasksync-device-name "phone")
+             (store (org-tasksync--store))
+             (archived (cl-find-if (lambda (e) (equal (org-tasksync-event-task e) task))
+                                   (org-tasksync-test--events 'archived))))
+        (org-tasksync-test--later)
+        (org-tasksync-store-add
+         store (list (org-tasksync-event-new task 'archived nil
+                                             (list (org-tasksync-event-id archived))))))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
+          (goto-char (point-min))
+          (re-search-forward "^\\*\\*\\* Sub")
+          (org-up-heading-safe)
+          (should (equal (org-get-heading t t t t) "Write")))
+        (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text))))
+      (org-tasksync-test--as mac
+        (org-tasksync-test--sync)
+        (should (string-match-p "^\\*\\*\\* Sub" (org-tasksync-test--todo)))))))
+
+(ert-deftest org-tasksync-archive-file-in-the-synced-folder-is-not-synced ()
+  (let ((org-archive-location "archive.org::"))
+    (org-tasksync-test--with-two
+      (let (task)
+        (org-tasksync-test--as mac
+          (org-tasksync-test--archive "Sub")
+          (setq task (org-tasksync-test--archived-id "Sub" "archive.org"))
+          (should (member (org-tasksync-test--file "archive.org") (org-agenda-files)))
+          (org-tasksync-test--sync)
+          (should-not (member (org-tasksync-test--file "archive.org") (org-tasksync-org-files)))
+          (should-not (string-match-p "#\\+TASKSYNC" (org-tasksync-test--archive-text "archive.org")))
+          (let ((before (length (org-tasksync-test--all-events))))
+            (org-tasksync-test--sync)
+            (should (= before (length (org-tasksync-test--all-events)))))
+          (should (eq t (org-tasksync-test--picked task 'archived)))
+          (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text "archive.org")))
+          (should-not (string-match-p "Sub" (org-tasksync-test--todo))))
+        (org-tasksync-test--as linux
+          (org-tasksync-test--sync)
+          (should-not (string-match-p "Sub" (org-tasksync-test--todo)))
+          (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text "archive.org")))))
+          (should-not (string-match-p "#\\+TASKSYNC" (org-tasksync-test--archive-text "archive.org"))))))))
+
+(ert-deftest org-tasksync-a-device-that-joins-later-gets-no-archive-copy ()
+  (org-tasksync-test--world ((mac "mac") (late "late"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" org-tasksync-test--tasks)
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      (org-tasksync-test--archive "Sub")
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as late
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      (should-not (string-match-p "Sub" (org-tasksync-test--todo)))
+      (should (string-match-p "Write" (org-tasksync-test--todo)))
+      (org-tasksync-test--sync)
+      (should-not (file-exists-p (org-tasksync-test--file "todo.org_archive"))))))
+
+(ert-deftest org-tasksync-archive-while-the-other-device-edits-the-title-loses-nothing ()
+  (org-tasksync-test--with-two
+    (let (task)
+      (org-tasksync-test--as mac
+        (setq task (progn (org-tasksync-test--sync) nil))
+        (org-tasksync-test--archive "Sub")
+        (setq task (org-tasksync-test--archived-id "Sub")))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--edit "todo.org" "*** Sub" "*** Sub renamed" t))
+      (dotimes (_ 2)
+        (org-tasksync-test--as mac (org-tasksync-test--sync))
+        (org-tasksync-test--as linux (org-tasksync-test--sync)))
+      (should (eq t (org-tasksync-test--picked task 'archived)))
+      (should (equal (org-tasksync-test--picked task 'title) "Sub renamed"))
+      (should-not (org-tasksync-test--conflicts 'title))
+      (dolist (device (list mac linux))
+        (org-tasksync-test--as device
+          (should-not (string-match-p "Sub" (org-tasksync-test--todo)))
+          (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))))))
