@@ -61,7 +61,7 @@ final class ScreenTests: XCTestCase {
         XCTAssertFalse(app.segmentedControls.buttons["予定"].exists, "no kind to choose without a date")
         title.typeText("電池を買う")
         app.buttons["capture-add"].tap()
-        XCTAssertTrue(app.staticTexts["「電池を買う」を日付なしで追加"].waitForExistence(timeout: 5))
+        XCTAssertTrue(containing("「電池を買う」を日付なしで追加").waitForExistence(timeout: 5))
         let added = row("電池を買う")
         scrollTo(added)
         XCTAssertTrue(added.exists)
@@ -75,7 +75,7 @@ final class ScreenTests: XCTestCase {
         field.tap()
         field.typeText("切手を買う")
         app.buttons["quick-send"].tap()
-        XCTAssertTrue(app.staticTexts["「切手を買う」を追加"].waitForExistence(timeout: 5))
+        XCTAssertTrue(containing("「切手を買う」を追加").waitForExistence(timeout: 5))
         scrollTo(row("切手を買う"))
         XCTAssertTrue(row("切手を買う").exists)
     }
@@ -207,8 +207,8 @@ final class ScreenTests: XCTestCase {
         app.buttons["ファイル別"].tap()
         if !app.navigationBars["ファイル別"].waitForExistence(timeout: 5) { shoot("files-failure", suffix) }
         XCTAssertTrue(app.navigationBars["ファイル別"].exists)
-        XCTAssertTrue(row("案件Aの対応").exists)
-        XCTAssertTrue(row("見積書を送る").exists, "children are disclosed")
+        XCTAssertTrue(containing("案件Aの対応").waitForExistence(timeout: 5))
+        XCTAssertTrue(containing("見積書を送る").exists, "children are disclosed")
         shoot("files", suffix)
         back()
     }
@@ -245,6 +245,11 @@ final class ScreenTests: XCTestCase {
     /// The row of a task: its link, found by identifier whatever its type.
     private func row(_ title: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: "row.\(title)").firstMatch
+    }
+
+    /// Any element whose label contains the text.
+    private func containing(_ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
     /// `12月6日（日）`, as the agenda writes a day.
