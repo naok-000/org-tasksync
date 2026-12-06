@@ -1,0 +1,50 @@
+name: OrgTaskSync
+options:
+  bundleIdPrefix: dev.orgtasksync
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGN_STYLE: Automatic
+packages:
+  TaskSyncCore:
+    path: ../TaskSyncCore
+targets:
+  OrgTaskSync:
+    type: application
+    platform: iOS
+    sources: [OrgTaskSync]
+    dependencies:
+      - package: TaskSyncCore
+        product: TaskSyncCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.orgtasksync.app
+        INFOPLIST_KEY_CFBundleDisplayName: Org TaskSync
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  OrgTaskSyncUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [OrgTaskSyncUITests]
+    dependencies:
+      - target: OrgTaskSync
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.orgtasksync.app.uitests
+        TEST_TARGET_NAME: OrgTaskSync
+schemes:
+  OrgTaskSync:
+    build:
+      targets:
+        OrgTaskSync: all
+    run:
+      commandLineArguments:
+        "-demo": false
+    test:
+      targets: [OrgTaskSyncUITests]
