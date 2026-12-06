@@ -35,9 +35,12 @@ struct TasksView: View {
                     NavigationLink {
                         ArchivedView()
                     } label: {
-                        Label("Archived", systemImage: "archivebox")
+                        LabeledContent {
+                            Text("\(app.model.archived().count)")
+                        } label: {
+                            Label("Archived", systemImage: "archivebox")
+                        }
                     }
-                    .badge(app.model.archived().count)
                 }
             }
             .refreshable { await app.sync() }

@@ -25,13 +25,19 @@ struct SettingsView: View {
                     Text("Sync")
                 }
                 Section {
-                    TextField("Store address", text: $storeURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("Device name", text: $deviceName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    LabeledContent("Address") {
+                        TextField("https://…", text: $storeURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("Device") {
+                        TextField("iphone", text: $deviceName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .multilineTextAlignment(.trailing)
+                    }
                 } header: {
                     Text("Store")
                 } footer: {
