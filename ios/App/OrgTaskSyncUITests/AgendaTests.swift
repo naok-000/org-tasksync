@@ -16,9 +16,10 @@ final class AgendaTests: XCTestCase {
             app.staticTexts["今日"], app.task("歯医者の予約"), app.task("会議室を予約"), app.task("週報を書く"),
             app.staticTexts["明日"], app.task("電球を買う"),
         ])
-        XCTAssertFalse(app.task("電気代を払う").exists, "a finished task is not on the agenda")
-        XCTAssertFalse(app.task("旧ブログを移行する").exists, "an archived task is not on the agenda")
-        XCTAssertFalse(app.task("出張の手配をする").exists, "a task nine days away is beyond the week")
+        // Which tasks the agenda leaves out is a rule of the core
+        // (AgendaTests.testFinishedArchivedAndFarTasksAreLeftOut). It is not
+        // checked here: rows off screen do not exist in the accessibility
+        // tree, so an absence check here would pass even when the rule broke.
 
         scrollUntilHittable(app.staticTexts["日付なし"], in: app, "the 日付なし section")
         app.assertOrder(
