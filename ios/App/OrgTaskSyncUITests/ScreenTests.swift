@@ -2,7 +2,8 @@ import XCTest
 
 /// Opens every screen on the demo data, checks what it shows and keeps a
 /// screenshot of it as an attachment. CI exports the attachments, one PNG per
-/// screen and appearance (`<screen>-light`, `<screen>-dark`).
+/// screen and appearance (`<screen>-light`, `<screen>-dark`), and the agenda
+/// and a task at a large accessibility text size (`<screen>-accessibility-light`).
 final class ScreenTests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -16,6 +17,21 @@ final class ScreenTests: XCTestCase {
 
     func testScreensInDarkAppearance() {
         tour("dark")
+    }
+
+    func testScreensAtAccessibilityTextSize() {
+        app = XCUIApplication()
+        app.launchArguments = [
+            "-demo", "-appearance", "light",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL",
+        ]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Overdue"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Fix the flaky sync test"].exists)
+        shoot("agenda-accessibility", "light")
+        app.staticTexts["Fix the flaky sync test"].tap()
+        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
+        shoot("task-detail-accessibility", "light")
     }
 
     private func tour(_ suffix: String) {
