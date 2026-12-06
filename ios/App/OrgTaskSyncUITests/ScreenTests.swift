@@ -30,6 +30,7 @@ final class ScreenTests: XCTestCase {
         archived(suffix)
         capture(suffix)
         settings(suffix)
+        search(suffix)
     }
 
     // MARK: Screens
@@ -76,7 +77,7 @@ final class ScreenTests: XCTestCase {
     }
 
     private func tasks(_ suffix: String) {
-        app.tabBars.buttons["Tasks"].tap()
+        tab("Tasks")
         XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Ship version 2.0"].exists)
         XCTAssertTrue(app.staticTexts["Prepare release notes"].exists, "children are disclosed")
@@ -105,11 +106,23 @@ final class ScreenTests: XCTestCase {
     }
 
     private func settings(_ suffix: String) {
-        app.tabBars.buttons["Settings"].tap()
+        tab("Settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Edits not sent"].exists)
         XCTAssertTrue(app.staticTexts["Last sync"].exists)
         shoot("settings", suffix)
+    }
+
+    private func search(_ suffix: String) {
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("release")
+        XCTAssertTrue(app.staticTexts["Prepare release notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Ship version 2.0"].exists, "tags and notes are searched")
+        XCTAssertFalse(app.staticTexts["Buy groceries"].exists)
+        shoot("search", suffix)
     }
 
     // MARK: Helpers
@@ -120,6 +133,17 @@ final class ScreenTests: XCTestCase {
             app.swipeUp()
             tries += 1
         }
+    }
+
+    /// Taps a tab, first scrolling back up if scrolling minimized the tab bar.
+    private func tab(_ name: String) {
+        let button = app.tabBars.buttons[name]
+        var tries = 0
+        while !(button.exists && button.isHittable) && tries < 3 {
+            app.swipeDown()
+            tries += 1
+        }
+        button.tap()
     }
 
     private func back() {

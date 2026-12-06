@@ -5,13 +5,12 @@ struct RootView: View {
 
     var body: some View {
         TabView {
-            AgendaView()
-                .tabItem { Label("Agenda", systemImage: "calendar") }
-            TasksView()
-                .tabItem { Label("Tasks", systemImage: "list.bullet.indent") }
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gear") }
+            Tab("Agenda", systemImage: "calendar") { AgendaView() }
+            Tab("Tasks", systemImage: "list.bullet.indent") { TasksView() }
+            Tab("Settings", systemImage: "gearshape") { SettingsView() }
+            Tab(role: .search) { SearchView() }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
         .alert(
             "Something went wrong",
             isPresented: Binding(
