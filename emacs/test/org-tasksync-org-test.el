@@ -499,6 +499,21 @@ Body text
          `(title ,(org-tasksync-test--cev 'title "Buy oat milk")))))
      (should (equal (org-tasksync-test--slurp a) org-tasksync-test--conflict-sample)))))
 
+(ert-deftest org-tasksync-org-write-conflict-drawer-names-the-parent-by-title ()
+  (org-tasksync-test--utc
+   (org-tasksync-test--with-files ((a "* Buy soy milk\n:PROPERTIES:\n:ID: m1\n:END:\n* Shop\n:PROPERTIES:\n:ID: s1\n:END:\n"))
+     (let ((view (car (org-tasksync-org-read (list a)))))
+       (org-tasksync-org-write
+        (list a) view nil
+        (org-tasksync-test--ctable
+         `(parent ,(org-tasksync-test--cev 'parent "s1")
+                  ,(org-tasksync-test--cev 'parent "file:todo.org")
+                  ,(org-tasksync-test--cev 'parent "gone")))))
+     (let ((text (org-tasksync-test--slurp a)))
+       (should (string-match-p ":: under: Shop$" text))
+       (should (string-match-p ":: top level of todo.org$" text))
+       (should (string-match-p ":: gone$" text))))))
+
 (ert-deftest org-tasksync-org-write-conflict-drawer-reads-back-and-rewrites-identically ()
   (org-tasksync-test--utc
    (org-tasksync-test--with-files ((a org-tasksync-test--conflict-sample))

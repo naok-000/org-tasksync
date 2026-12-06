@@ -1038,7 +1038,8 @@ The edit of `linux' is the later one, so both files show `Write linux'."
       (org-tasksync-test--as device
         (should (equal (sort (org-tasksync-test--headings) #'string<)
                        '("* Y" "* Z" "** X")))
-        (should (equal (mapcar #'car (org-tasksync-test--parent-drawers)) '("Y")))))
+        (should (equal (mapcar #'car (org-tasksync-test--parent-drawers)) '("Y")))
+        (should (string-match-p ":: under: X\\'" (cdar (org-tasksync-test--parent-drawers))))))
     (org-tasksync-test--as mac
       (org-tasksync-test--move-heading "todo.org" "Y" "todo.org" "Z"))
     (org-tasksync-test--sync-twice-each mac linux)

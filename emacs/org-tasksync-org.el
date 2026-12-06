@@ -367,8 +367,17 @@ Nil means the CONFLICT drawers are left as they are.")
       (nreverse fields))))
 
 (defun org-tasksync-org--show-value (field value)
-  "Return VALUE of FIELD as text for a CONFLICT item."
-  (cond ((eq field 'archived) (if value "true" "false"))
+  "Return VALUE of FIELD as text for a CONFLICT item.
+A `parent' is shown by the title the parent task has in the view being
+written, or by its ID when that task is unknown."
+  (cond ((and (eq field 'parent) (stringp value))
+         (if (string-prefix-p "file:" value)
+             (format "top level of %s" (substring value 5))
+           (let ((title (cdr (assq 'title (gethash value org-tasksync-org--write-view)))))
+             (if (stringp title)
+                 (concat "under: " (car (split-string title "\n")))
+               value))))
+        ((eq field 'archived) (if value "true" "false"))
         ((eq field 'tags) (if value (mapconcat #'identity value ":") "(none)"))
         ((null value) "(none)")
         (t (let ((text (string-remove-suffix "\n" value)))
@@ -625,6 +634,7 @@ drawers are left alone.
 The caller has checked that no file has unsaved changes; this writes
 unconditionally."
   (let ((org-tasksync-org--conflicts conflicts)
+        (org-tasksync-org--write-view view)
         (buffers (mapcar #'org-tasksync-org--buffer files))
         (ticks (make-hash-table :test #'eq))
         (tops (make-hash-table :test #'equal))
@@ -670,7 +680,6 @@ unconditionally."
               (setq pending (remove id pending) progress t))))))
     (let ((org-tasksync-org--write-tops tops)
           (org-tasksync-org--write-buffers buffers)
-          (org-tasksync-org--write-view view)
           (writer (org-tasksync-field-writer (org-tasksync-field-get 'parent)))
           (archiver (org-tasksync-field-writer (org-tasksync-field-get 'archived))))
       (let ((pending (sort moves #'string<))
