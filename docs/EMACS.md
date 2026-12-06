@@ -83,7 +83,7 @@ DESIGN section 5.
 
 Commands. The only module that calls the others in sequence.
 
-- The synced files are the `.org` files directly in `org-tasksync-org-directory`, so `file:NAME` always names a synced file.
+- The synced files are the files `(org-agenda-files)` returns that lie under `org-directory`; others are skipped and reported once. `file:NAME` is a file's path relative to `org-directory`. The clone is the defcustom `org-tasksync-store-directory`.
 - `org-tasksync-sync`: import; `store-list`; `store-add` the local events the store lacks; add the store's events to the local copy; import again; export. When the store fails, for example offline, it reports the error and still imports and exports locally.
 - `org-tasksync-setup`: if the store is empty, adopt the org files (DESIGN section 7, first device). Otherwise move the org files to a backup folder, pull, and export. Refuses when the store already has a file for this device name.
 
@@ -112,3 +112,4 @@ Units 2 and 3 touch separate files and can be built in parallel after unit 1.
 - Unit 1 (commits `8c8712e` to `e36bf91`): the registry slots, strict empty forms, the `(VIEW . IDS)` return shape, sorted candidate lists, ignored unknown keys, and the local UUID function, as written above. Accepted by the lead after review.
 - Unit 3 (commits `40590d7`, `9465bd6`): the growth check against the previously fetched commit, `add` running `list`'s fetch first, the push retry limit, and pushing unpushed commits even with nothing new. The last fixes a bug found in review. Accepted by the lead after review.
 - Unit 2 (commits `dfef01d`, `c966b0a`): the reader and writer conventions, `org-tasksync-org-write` returning skipped files, and saving after adding IDs. Accepted by the lead after review. The lead then changed `org-tasksync-recorded-after-export` to compare with a fresh read, made a deleted heading an `archived` event, and made the synced files the `.org` files of one directory; unit 4 builds these.
+- Unit 4 (commits `074b27b` to `581bce8`): the synced files are the agenda files under `org-directory`, replacing the one-directory rule; missing directories are created before a file is opened; setup's backup keeps each file's path relative to `org-directory`; sync adds pulled events to the local copy before pushing, so a failed push keeps the pull. Review found that a file leaving the synced set archived all its tasks on every device; now a missing task is archived only when its last file was read, and export inserts only into synced files, except setup on a joining device. Accepted by the lead after review.

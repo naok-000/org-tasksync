@@ -54,17 +54,17 @@ Every heading in the synced org files is a task, whether or not it has a TODO ke
 *** TODO child todo 1         <- a task whose parent is "parent item 1"
 ```
 
-| `field`     | Form of `value`                                                           | Example                    |
-| ----------- | ------------------------------------------------------------------------- | -------------------------- |
-| `title`     | String                                                                    | `"Buy milk"`               |
-| `body`      | String: the org text after the heading's metadata, up to the next heading | `"Two bottles\n"`          |
-| `todo`      | TODO keyword, or `null` for a heading without one                         | `"TODO"`, `"DONE"`, `null` |
-| `priority`  | `"A"`, `"B"`, `"C"`, or `null`                                            | `"A"`                      |
-| `tags`      | Array of strings, sorted                                                  | `["errand","home"]`        |
-| `scheduled` | Org timestamp string, or `null`                                           | `"<2026-12-07 Mon 09:00>"` |
-| `deadline`  | Org timestamp string, or `null`                                           | `null`                     |
-| `parent`    | The parent's task ID, or `"file:<org file name>"` for a top-level heading | `"file:inbox.org"`         |
-| `archived`  | Boolean                                                                   | `true`                     |
+| `field`     | Form of `value`                                                                                        | Example                    |
+| ----------- | ------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `title`     | String                                                                                                 | `"Buy milk"`               |
+| `body`      | String: the org text after the heading's metadata, up to the next heading                              | `"Two bottles\n"`          |
+| `todo`      | TODO keyword, or `null` for a heading without one                                                      | `"TODO"`, `"DONE"`, `null` |
+| `priority`  | `"A"`, `"B"`, `"C"`, or `null`                                                                         | `"A"`                      |
+| `tags`      | Array of strings, sorted                                                                               | `["errand","home"]`        |
+| `scheduled` | Org timestamp string, or `null`                                                                        | `"<2026-12-07 Mon 09:00>"` |
+| `deadline`  | Org timestamp string, or `null`                                                                        | `null`                     |
+| `parent`    | The parent's task ID, or `"file:<path>"` for a top-level heading, the path relative to `org-directory` | `"file:inbox.org"`         |
+| `archived`  | Boolean                                                                                                | `true`                     |
 
 Creating a task means making one event for each of its fields under a new `task` ID. There is no separate "create" event. Tasks are never deleted; archiving takes the place of deletion.
 
@@ -173,7 +173,13 @@ A device that joins later starts from the store:
 1. It moves any org files it already has into a backup folder. It never deletes them.
 2. It pulls every event and writes fresh org files from them.
 
-So nothing the user had is lost, and no heading turns into a duplicate task. Reading a joining device's own copies as new edits would make every heading without an `:ID:` a second task, and every heading with one a conflict with itself. The same-value rule in section 4 still keeps an accidental second import of the same text from showing as a conflict.
+So nothing the user had is lost, and no heading turns into a duplicate task. Fresh files may list sibling headings in a different order from the first device's; VISION allows that, and the agenda sorts by date anyway. Reading a joining device's own copies as new edits would make every heading without an `:ID:` a second task, and every heading with one a conflict with itself. The same-value rule in section 4 still keeps an accidental second import of the same text from showing as a conflict.
+
+---
+
+### Which files sync
+
+A device syncs its agenda files, `org-agenda-files`, that lie under `org-directory`. A heading deleted from a synced file is archived, since archiving takes the place of deletion. A file that a device does not sync is left alone there: its tasks are neither archived nor written, so removing a file from the agenda on one device never hides its tasks on the others.
 
 ---
 
