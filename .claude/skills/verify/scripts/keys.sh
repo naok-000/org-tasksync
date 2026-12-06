@@ -6,6 +6,11 @@
 shift
 d=$1
 shift
-tmux send-keys -t "$(session "$d")" "$@"
+if [ "${1:-}" = -l ]; then
+  shift
+  tmux send-keys -t "$(session "$d")" -l -- "$*"
+else
+  tmux send-keys -t "$(session "$d")" "$@"
+fi
 sleep 0.3
 wait_idle "$d" 120
