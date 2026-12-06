@@ -56,26 +56,43 @@ The TODO keywords the app offers are a setting, by default `TODO`, `DONE`, `CANC
 
 ## Screens
 
-SwiftUI, following Apple's Human Interface Guidelines with system components only, so the app looks like an iPhone app and new screens slot in without a design system of its own. Screens only display the app logic's views and call `TaskEditor` and `SyncEngine`; they hold no rules of their own.
+Decided with the operator on a throwaway prototype (scratch `proto/agenda.html`, artifact https://claude.ai/artifact/7LSsyEiVaEzEZievnQnGie). The principle: a list shows only what it takes to choose a task; everything else lives where it does its job. SwiftUI with system components, iOS 26 or later so standard bars carry Liquid Glass; Japanese UI text. Screens display the app logic's views and call `TaskEditor` and `SyncEngine`; any rule, such as filtering or a repeat, lives in the package.
 
 ### Package split
 
 `TaskSyncCore` stays pure (events, picking, loops, local state, sync, editor, views) and builds for iOS without libgit2. `TaskSyncGit` holds `GitStore` and the libgit2 system library. The app depends on `TaskSyncCore` now and on `TaskSyncGit` once libgit2 is built for iOS.
 
-### App
+### Agenda, the home screen
 
-- `ios/App/`: an XcodeGen `project.yml`, so no `.xcodeproj` is committed; app target `OrgTaskSync`, iOS 17 or later, iPhone only.
-- `AppModel` (`@Observable`) owns `LocalState`, `SyncEngine` and `TaskEditor` and exposes the views. A launch argument `-demo` starts it on an in-memory store seeded with sample tasks, which the screenshots and UI tests use.
-- A tab bar: Agenda, Tasks, Settings.
-  - Agenda: sections Overdue, Today, Tomorrow, then by date; each row shows the TODO keyword, title, tags and time, with swipe actions for the next TODO keyword and Archive. Pull to refresh runs a sync.
-  - Tasks: the outline by file, with disclosure for children, and an Archived entry at the end for un-archiving.
-  - Task detail: title, TODO keyword, priority, tags, SCHEDULED and DEADLINE with clear buttons, body, Move, Add child, Archive. A conflicting field shows a banner listing every candidate's value, device and time, with a button to keep each one.
-  - Capture: a sheet from a toolbar button on Agenda and Tasks, with title, place (file or parent), TODO keyword and dates.
-  - Settings: the store address and device name, the number of edits not yet sent, and the last sync time. The access token and the real store come with libgit2.
+No tab bar. The agenda is the root of a `NavigationStack`.
+
+- Sections: 期限切れ (red header) for dated tasks before today; 今日 with the date; 明日 with the date; then each day of the next seven days with its date and weekday; then 日付なし, always expanded, holding the undated active TODO tasks.
+- A row is the done circle, the time only when the task has a clock time, and the title. Nothing else: no date (the section says it), no tags (they are a filter), no repeat (it belongs to capture and detail), no priority (it is the order). The one extra mark is ▲ on a task with a conflict, because it needs action.
+- Order within a section: timed tasks by time, then priority A, B, C, none, then title.
+- Tapping the circle marks the task done; a repeating task moves to its next date instead and stays TODO, as Org does. A short toast says what happened, with 元に戻す for a task that left the list.
+- Tapping a row opens the task. A trailing swipe offers アーカイブ.
+- Toolbar: leading, the sync status as a button with a badge for edits not yet sent, opening the sync sheet; trailing, the filter menu and a menu with ファイル別 (the outline), アーカイブ (archived tasks) and 設定.
+- Filter, as org-agenda filters by category and tag: the menu has a ファイル section listing the files with their task counts and a タグ section listing the tags in use, most used first, with counts; choosing one filters, choosing it again clears, and すべて表示 clears all. One file and one tag can combine. The active filter shows under the large title as capsules, `work.org ✕`, `#仕事 ✕`.
+- At the bottom, a glass quick-add bar: a text field `タスクを追加` whose send button adds an undated task to `inbox.org`, and a ⋯ button that opens the capture sheet.
+- An empty agenda says so calmly with `ContentUnavailableView`.
+
+### Capture
+
+A sheet with the title field focused, then 期限 with quick choices なし (selected by default), 今日, 明日 and 日付を選ぶ (a date picker). Once a date is chosen, a segmented control chooses 期限 (DEADLINE, the default) or 予定 (SCHEDULED). One その他 row leads to place (file or parent task), tags, priority and repeat. A new task never gets a date the user did not choose.
+
+### Task detail
+
+A `Form` that saves each change as it is made: a conflict section first when a field has a conflict, listing each candidate's value, device and time, marking the one shown, with これにする for each; the title; the state (TODO, DONE, CANCELLED); 期限 and 予定 with optional time and 繰り返し; priority, tags and place (moving the task); notes; アーカイブ.
+
+### Other screens
+
+- ファイル別: the outline of active tasks by file, with disclosure for children, same minimal rows.
+- アーカイブ: archived tasks, a swipe to un-archive.
+- Sync sheet: the status (同期済み, N件が未送信, ストア未設定), the last sync time, 今すぐ同期, and the store address and device name.
 
 ### Screenshots
 
-A UI test target opens every screen above in demo mode, captures each as an attachment, and CI exports the attachments from the result bundle and uploads them, one PNG per screen, in light and dark appearance.
+The UI tests open each screen in demo mode and CI uploads one PNG per screen: the agenda in light, dark and a large accessibility size, the agenda with a filter active, capture with a date chosen, the task detail with a conflict, ファイル別, アーカイブ, and the sync sheet.
 
 ## Changes accepted
 
