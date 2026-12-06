@@ -21,5 +21,5 @@ Preconditions: the baseline of `README.md`, plus on mac a second file `$RUN/devi
 
 ## Gotchas
 
-- Archiving is recorded but not yet written on other devices: linux keeps `Oat milk` until archive writing lands. Prove `delete-archives` on the deleting device and in the store.
+- After `delete-archives`, mac's `inbox.org_archive` holds a rebuilt copy of `Oat milk` with `:ARCHIVE_TIME:`, and after linux syncs, linux's `inbox.org_archive` holds the moved heading. `C-c C-x C-a` on mac gives the same result on linux, with exactly one copy in mac's archive file.
 - `M-:` sets the variable the way a user's init file would; it is a user action, unlike calling sync functions through `look.sh`.

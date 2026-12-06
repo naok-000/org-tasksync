@@ -30,4 +30,4 @@ This directory is the maintained source for verifying what a user of org-tasksyn
 
 ## Proven
 
-- `setup-first`, `setup-join` (without the `notes.org` backup step), `edit-title`, `edit-new-heading` and a body edit were driven end to end at commit `0084655`, with launch, doctor, snapshots and cleanup. The other recipes were written from the code and have not been driven yet; fix a recipe the first time it does not match what Emacs shows.
+- `setup-first`, `setup-join` (without the `notes.org` backup step), `edit-title`, `edit-new-heading` and a body edit were driven end to end at commit `0084655`, and `delete-archives` plus an archive by `C-c C-x C-a` at commit `8cd167c`, with launch, doctor, snapshots and cleanup. The other recipes were written from the code and have not been driven yet; fix a recipe the first time it does not match what Emacs shows.
