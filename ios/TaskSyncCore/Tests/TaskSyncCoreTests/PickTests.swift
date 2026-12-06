@@ -7,6 +7,9 @@ final class PickTests: XCTestCase {
         ("testConflictsListOtherValuesOfConflictingFields", testConflictsListOtherValuesOfConflictingFields),
         ("testGreaterIDIsComparedInUTF8Bytes", testGreaterIDIsComparedInUTF8Bytes),
         ("testReplacedEventsAreNeverCandidates", testReplacedEventsAreNeverCandidates),
+        ("testNewestMoveOfALoopIsSetAside", testNewestMoveOfALoopIsSetAside),
+        ("testLoopRuleRepeatsOnTheSameTask", testLoopRuleRepeatsOnTheSameTask),
+        ("testMoveReplacingNothingPresentIsNotSetAside", testMoveReplacingNothingPresentIsNotSetAside),
     ]
 
     func ev(_ id: String, _ value: FieldValue, _ at: String, _ replaces: [String] = [],
@@ -58,5 +61,50 @@ final class PickTests: XCTestCase {
         ]
         XCTAssertEqual(candidates(events).values.flatMap { $0 }.map(\.id), ["2"])
         XCTAssertTrue(conflicts(events).isEmpty)
+    }
+
+    func created(_ id: String, _ task: String) -> Event {
+        ev(id, .parent("file:inbox.org"), "09:00:00", task: task)
+    }
+
+    func testNewestMoveOfALoopIsSetAside() {
+        let events = [
+            created("c1", "A"), created("c2", "B"),
+            ev("m1", .parent("B"), "10:00:00", ["c1"], task: "A"),
+            ev("m2", .parent("A"), "10:01:00", ["c2"], task: "B"),
+        ]
+        let picked = pick(events)
+        XCTAssertEqual(picked[FieldKey(task: "A", field: .parent)]!.map(\.id), ["m1"])
+        // B shows what m2 replaced; m2 stays as the conflict.
+        XCTAssertEqual(picked[FieldKey(task: "B", field: .parent)]!.map(\.id), ["c2", "m2"])
+        XCTAssertEqual(
+            pickedView(events).candidateIDs[FieldKey(task: "B", field: .parent)], ["m2"])
+        XCTAssertEqual(pickedView(events).values["B"], [.parent: .parent("file:inbox.org")])
+        XCTAssertEqual(conflicts(events)["B"]!.map(\.field), [.parent])
+        XCTAssertNil(conflicts(events)["A"])
+    }
+
+    func testLoopRuleRepeatsOnTheSameTask() {
+        let events = [
+            created("c1", "A"), created("c2", "B"), created("c3", "C"),
+            ev("m1", .parent("B"), "10:03:00", ["c1"], task: "A"),
+            ev("m2", .parent("C"), "10:04:00", ["c2"], task: "B"),
+            ev("m3", .parent("A"), "10:05:00", ["c3"], task: "C"),
+            ev("m4", .parent("B"), "10:06:00", ["m3"], task: "C"),
+        ]
+        let picked = pick(events)
+        // m4 closes C-B-C and is set aside, then m3 closes C-A-B-C and is too.
+        XCTAssertEqual(picked[FieldKey(task: "C", field: .parent)]!.map(\.id), ["c3", "m4"])
+        XCTAssertEqual(picked[FieldKey(task: "A", field: .parent)]!.map(\.id), ["m1"])
+        XCTAssertEqual(picked[FieldKey(task: "B", field: .parent)]!.map(\.id), ["m2"])
+    }
+
+    func testMoveReplacingNothingPresentIsNotSetAside() {
+        let events = [
+            ev("m1", .parent("B"), "10:00:00", ["gone"], task: "A"),
+            ev("m2", .parent("A"), "10:01:00", [], task: "B"),
+        ]
+        XCTAssertEqual(pick(events)[FieldKey(task: "A", field: .parent)]!.map(\.id), ["m1"])
+        XCTAssertEqual(pick(events)[FieldKey(task: "B", field: .parent)]!.map(\.id), ["m2"])
     }
 }

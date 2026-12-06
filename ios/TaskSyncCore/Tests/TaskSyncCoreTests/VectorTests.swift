@@ -23,8 +23,8 @@ final class VectorTests: XCTestCase {
 
     /// What the core says for each field, in the vector's own form.
     func results(_ events: [Event]) -> [Vector.Expected] {
-        candidates(events).map { key, cands in
-            let top = shown(cands)
+        pick(events).map { key, cands in
+            let top = cands[0]
             return Vector.Expected(
                 task: key.task, field: key.field.rawValue, shown: top.value.json,
                 conflict: isConflict(cands),
@@ -34,7 +34,7 @@ final class VectorTests: XCTestCase {
 
     func testEveryVectorMatchesInEveryArrivalOrder() throws {
         let vectors = try Vector.all()
-        XCTAssertGreaterThanOrEqual(vectors.count, 9)
+        XCTAssertGreaterThanOrEqual(vectors.count, 15)
         for vector in vectors {
             let want = vector.expected.sorted { ($0.task, $0.field) < ($1.task, $1.field) }
             let orders =
