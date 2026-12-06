@@ -207,6 +207,7 @@ final class ScreenTests: XCTestCase {
         app.buttons["ファイル別"].tap()
         if !app.navigationBars["ファイル別"].waitForExistence(timeout: 5) { shoot("files-failure", suffix) }
         XCTAssertTrue(app.navigationBars["ファイル別"].exists)
+        shoot("files-debug", suffix)
         XCTAssertTrue(containing("案件Aの対応").waitForExistence(timeout: 5))
         XCTAssertTrue(containing("見積書を送る").exists, "children are disclosed")
         shoot("files", suffix)
