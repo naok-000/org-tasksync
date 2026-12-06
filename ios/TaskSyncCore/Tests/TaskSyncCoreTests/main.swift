@@ -10,4 +10,5 @@ XCTMain([
     testCase(ViewTests.allTests),
     testCase(LocalStateTests.allTests),
     testCase(EditorTests.allTests),
+    testCase(SyncTests.allTests),
 ])

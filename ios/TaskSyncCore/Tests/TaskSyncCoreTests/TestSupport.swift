@@ -61,6 +61,25 @@ class AppTestCase: XCTestCase {
     func makeLocal(_ name: String = "local") throws -> LocalState {
         try LocalState(directory: root.appendingPathComponent(name))
     }
+
+    /// An editor with IDs `e1`, `e2`, ... and a clock that moves one second a
+    /// call from 2026-12-06 00:00:00 UTC.
+    func makeEditor(
+        _ local: LocalState, device: String = "iphone", keywords: [String] = ["TODO", "DONE", "CANCELLED"]
+    ) -> TaskEditor {
+        var ids = 0
+        var seconds = 0.0
+        return TaskEditor(
+            local: local, device: device, todoKeywords: keywords,
+            now: {
+                seconds += 1
+                return Date(timeIntervalSince1970: 1_796_515_200 + seconds)
+            },
+            makeID: {
+                ids += 1
+                return "e\(ids)"
+            })
+    }
 }
 
 /// An event written by hand, with `at` as a time of day on 2026-12-06.
