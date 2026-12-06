@@ -87,6 +87,11 @@ Commands. The only module that calls the others in sequence.
 
 ## Import and export
 
+`org-tasksync-diff.el` holds both as pure functions:
+
+- `(org-tasksync-import-events ORG-VIEW RECORDED)` → `(EVENTS . RECORDED)`: the new events and the recorded table after them.
+- `(org-tasksync-recorded-after-export VIEW IDS)` → the recorded table after export writes VIEW, with IDS from `org-tasksync-picked-view`.
+
 - Import: for each `(TASK . FIELD)` where the org view's value differs from the recorded value, make an event replacing the recorded IDs. A task in the org view with no recorded fields is new: one event per field, replacing nothing. Then record the org view's values with the new event IDs.
 - Export: write the picked view, then record each written value with its candidate IDs.
 

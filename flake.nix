@@ -18,6 +18,7 @@
         default = pkgs.mkShell {
           packages = [
             pkgs.emacs-nox
+            pkgs.git
             pkgs.prettier
             pkgs.tlaplus
           ];
