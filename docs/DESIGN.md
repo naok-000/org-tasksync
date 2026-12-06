@@ -89,9 +89,9 @@ Two devices can move tasks so that their picked parents form a loop: A moved und
 1. Pick each task's parent as above.
 2. While the parents form a loop, set aside the newest `parent` event in the loop (latest `at`, then greater `id`) that replaces something, and give its task the value that event replaced instead, picked the same way among the replaced events.
 
-A creation replaces nothing, so it is never set aside. Every loop contains at least one move, because a task can only be created under a task that already exists. No event is ever made to break a loop, so devices cannot race to fix it.
+A `parent` event counts as a move only when at least one event it replaces is present; a device never makes a move without them, since a move's replaced events reach the store with it. If a loop has no such move, which only a malformed log can cause, it is left as picked, the same way on every device, instead of inventing a place for the task. A creation replaces nothing, so it is never set aside. Every loop contains at least one move, because a task can only be created under a task that already exists. No event is ever made to break a loop, so devices cannot race to fix it.
 
-The set-aside event stays a candidate of its task's `parent`, so it shows as a conflict: the user sees that the move did not take effect. Moving the task again resolves it like any edit. The rule runs over all events at every sync, so a later move that removes the loop lets every edit apply again.
+The set-aside event stays a candidate of its task's `parent`, so it shows as a conflict: the user sees that the move did not take effect. In Emacs the drawer names the parent by its title, as `under: <title>`, or as `top level of <file>`. When the rule repeats on one task, only the real candidates show, not the values in between. Moving the task again resolves it like any edit. The rule runs over all events at every sync, so a later move that removes the loop lets every edit apply again.
 
 `model/tree/` checks this rule: no device's outline ever has a loop, breaking a loop never undoes a creation, and devices with the same events show the same outline.
 
