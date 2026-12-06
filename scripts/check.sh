@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Run every check of the Linux CI job (.github/workflows/check.yml,
-# emacs-and-models) before a push, so that job never fails on something
-# a local run would have caught.
+# Run every check that needs no Mac before a push: the Linux CI job
+# (.github/workflows/check.yml, emacs-and-models) and the Swift core's tests,
+# so CI never fails on something a local run would have caught.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 scripts/test.sh
+scripts/test-swift.sh
 model/sync/check.sh
 model/tree/check.sh
 nix develop -c prettier --check '**/*.md'

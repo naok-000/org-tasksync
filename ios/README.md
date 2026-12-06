@@ -41,13 +41,21 @@ On macOS libgit2 comes from nixpkgs through the flake. Its shell sets `CPATH` fo
 
 ## Run the tests
 
-The tests run on the Mac mini with no Xcode, from the flake's `aarch64-darwin` shell. From any machine that can `ssh naotaro-lab-macmini`:
+Run the tests on Linux, in about ten seconds once built:
 
 ```sh
 scripts/test-swift.sh
 ```
 
-It copies the repository to `~/org-tasksync-build/` on the Mac mini, runs the tests there with `nix develop`, and exits non-zero if the build or a test fails.
+It uses the flake's `swift` shell, which has Swift's corelibs Foundation, and exits non-zero if the build or a test fails. `scripts/check.sh` runs it with the other checks that need no Mac.
+
+The app runs on Apple's Foundation, which differs from corelibs in places. To run the same tests against it on the Mac mini, with no Xcode, from any machine that can `ssh naotaro-lab-macmini`:
+
+```sh
+scripts/test-swift.sh --mac
+```
+
+It copies the repository to `~/org-tasksync-build/` on the Mac mini and runs the tests there from the flake's `aarch64-darwin` shell. The `swift-core` CI job runs them on macOS on every push.
 
 On a Mac where the flake's shell is available, run them directly:
 
