@@ -34,10 +34,11 @@ please
 
 (defmacro org-tasksync-test--with-files (bindings &rest body)
   "Run BODY with each (VAR CONTENT) in BINDINGS as a file in a temp directory.
-`dir' is bound to the directory, which `org-tasksync-org-directory' also names."
+`dir' is bound to the directory, which `org-directory' and `org-agenda-files' also name."
   (declare (indent 1))
   `(let* ((dir (file-name-as-directory (make-temp-file "tasksync" t)))
-          (org-tasksync-org-directory dir)
+          (org-directory dir)
+          (org-agenda-files (list dir))
           (org-tags-column 0)
           ,@(mapcar (lambda (b) `(,(car b) (expand-file-name ,(format "%s.org" (car b)) dir)))
                     bindings))
@@ -195,6 +196,33 @@ please
       (puthash "n" '((title . "Gone") (parent . "file:a.org") (archived . t)) view)
       (org-tasksync-org-write (list a) view)
       (should (equal (org-tasksync-test--slurp a) "* One\n:PROPERTIES:\n:ID: o\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-files-skips-agenda-files-outside-org-directory ()
+  (org-tasksync-test--with-files ((a "* A\n"))
+    (let* ((other (make-temp-file "tasksync-other" t))
+           (c (expand-file-name "c.org" other))
+           (org-agenda-files (list a c))
+           messages)
+      (unwind-protect
+          (progn
+            (write-region "* C\n" nil c nil 'silent)
+            (cl-letf (((symbol-function 'message)
+                       (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+              (should (equal (org-tasksync-org-files) (list a))))
+            (should (= (length messages) 1))
+            (should (string-match-p "c\\.org" (car messages))))
+        (delete-directory other t)))))
+
+(ert-deftest org-tasksync-org-write-nested-top-level-parent ()
+  (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (puthash "n" '((title . "Deep") (parent . "file:work/projects.org")) view)
+      (org-tasksync-org-write (list a) view)
+      (should (equal (org-tasksync-test--slurp (expand-file-name "work/projects.org" dir))
+                     "* Deep\n:PROPERTIES:\n:ID:       n\n:END:\n"))
+      (should (equal (cdr (assq 'parent (gethash "n" (org-tasksync-org-read
+                                                      (list (expand-file-name "work/projects.org" dir))))))
+                     "file:work/projects.org")))))
 
 (ert-deftest org-tasksync-org-files-lists-org-files-of-the-directory ()
   (org-tasksync-test--with-files ((a "* A\n") (b "* B\n"))

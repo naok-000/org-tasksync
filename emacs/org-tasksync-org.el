@@ -17,16 +17,18 @@
 (require 'org-tasksync-field)
 (require 'org-tasksync-event)
 
-(defcustom org-tasksync-org-directory (expand-file-name "~/org/")
-  "Directory holding the org files that top-level parents `file:NAME' name."
-  :type 'directory
-  :group 'org-tasksync)
-
 (defun org-tasksync-org-files ()
-  "Return the synced files.
-They are the `.org' files directly in `org-tasksync-org-directory'."
-  (when (file-directory-p org-tasksync-org-directory)
-    (directory-files org-tasksync-org-directory t "\\`[^.#].*\\.org\\'" t)))
+  "Return the synced files: `org-agenda-files' that are under `org-directory'.
+Agenda files outside it are left out and reported once with `message'."
+  (let (inside outside)
+    (dolist (file (org-agenda-files))
+      (if (file-in-directory-p file org-directory)
+          (push file inside)
+        (push file outside)))
+    (when outside
+      (message "org-tasksync: agenda files outside `org-directory' are not synced: %s"
+               (string-join (nreverse outside) ", ")))
+    (nreverse inside)))
 
 (defconst org-tasksync-org--heading-re "^\\*+\\(?:[ \t]\\|$\\)"
   "Regexp matching the start of a heading.")
@@ -100,7 +102,7 @@ The keys are :stars, :todo, :priority, :title and :tags."
   (save-excursion
     (if (org-up-heading-safe)
         (org-entry-get nil "ID")
-      (concat "file:" (file-name-nondirectory buffer-file-name)))))
+      (concat "file:" (file-relative-name buffer-file-name org-directory)))))
 
 ;;; Planning line
 
@@ -209,8 +211,10 @@ next heading."
 ;;; Buffers
 
 (defun org-tasksync-org--buffer (file)
-  "Return the org buffer visiting FILE, opening it if needed."
-  (let ((buffer (find-file-noselect file)))
+  "Return the org buffer visiting FILE, opening it if needed.
+A missing directory of FILE is created: a buffer in one is read-only."
+  (let ((buffer (progn (make-directory (file-name-directory file) t)
+                       (find-file-noselect file))))
     (with-current-buffer buffer
       (unless (derived-mode-p 'org-mode) (org-mode)))
     buffer))
@@ -315,8 +319,8 @@ PARENT is the parent's task ID, or nil for a top-level heading."
   "Write VIEW into FILES, a list of file names.
 Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
-parent means NAME in `org-tasksync-org-directory'.  Tasks whose `archived'
-is t are not inserted.  Nothing is written to a
+parent means the path NAME under `org-directory', created if missing.
+Tasks whose `archived' is t are not inserted.  Nothing is written to a
 file whose buffer has unsaved changes.  Return the list of such files, which
 is also reported with `message'."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
@@ -353,7 +357,7 @@ is also reported with `message'."
                    (top (and parent (string-prefix-p "file:" parent)))
                    (buffer (cond (top (open-buffer (org-tasksync-org--buffer
                                              (expand-file-name (substring parent 5)
-                                                               org-tasksync-org-directory))))
+                                                               org-directory))))
                                  (parent (gethash parent owner)))))
               (when (and buffer (not (memq buffer skipped)))
                 (org-tasksync-org--insert buffer (unless top parent) id fields)
