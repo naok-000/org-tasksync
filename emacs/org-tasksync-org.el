@@ -22,6 +22,12 @@
   :type 'directory
   :group 'org-tasksync)
 
+(defun org-tasksync-org-files ()
+  "Return the synced files.
+They are the `.org' files directly in `org-tasksync-org-directory'."
+  (when (file-directory-p org-tasksync-org-directory)
+    (directory-files org-tasksync-org-directory t "\\`[^.#].*\\.org\\'" t)))
+
 (defconst org-tasksync-org--heading-re "^\\*+\\(?:[ \t]\\|$\\)"
   "Regexp matching the start of a heading.")
 
@@ -309,7 +315,8 @@ PARENT is the parent's task ID, or nil for a top-level heading."
   "Write VIEW into FILES, a list of file names.
 Fields of headings whose `:ID:' is in VIEW are updated.  Tasks in VIEW that no
 file has yet are inserted as the last child of their parent; a `file:NAME'
-parent means NAME in `org-tasksync-org-directory'.  Nothing is written to a
+parent means NAME in `org-tasksync-org-directory'.  Tasks whose `archived'
+is t are not inserted.  Nothing is written to a
 file whose buffer has unsaved changes.  Return the list of such files, which
 is also reported with `message'."
   (let ((buffers (mapcar #'org-tasksync-org--buffer files))
@@ -331,8 +338,11 @@ is also reported with `message'."
                (when-let* ((fields (and (not (memq buffer skipped)) (gethash id view))))
                  (org-tasksync-org--apply fields)
                  (cl-pushnew buffer written)))))))
-      (let ((pending (sort (cl-remove-if (lambda (id) (gethash id owner))
-                                         (hash-table-keys view))
+      (let ((pending (sort (cl-remove-if
+                            (lambda (id)
+                              (or (gethash id owner)
+                                  (eq (cdr (assq 'archived (gethash id view))) t)))
+                            (hash-table-keys view))
                            #'string<))
             (progress t))
         (while (and pending progress)

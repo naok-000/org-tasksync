@@ -189,6 +189,20 @@ please
                                  (string-match "\\* Plain" org-tasksync-test--sample))
                       "* Last\nSCHEDULED: <2026-12-11 Fri>\n:PROPERTIES:\n:ID:       top\n:END:\n"))))))
 
+(ert-deftest org-tasksync-org-write-does-not-insert-archived-tasks ()
+  (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
+    (let ((view (org-tasksync-org-read (list a))))
+      (puthash "n" '((title . "Gone") (parent . "file:a.org") (archived . t)) view)
+      (org-tasksync-org-write (list a) view)
+      (should (equal (org-tasksync-test--slurp a) "* One\n:PROPERTIES:\n:ID: o\n:END:\n")))))
+
+(ert-deftest org-tasksync-org-files-lists-org-files-of-the-directory ()
+  (org-tasksync-test--with-files ((a "* A\n") (b "* B\n"))
+    (make-directory (expand-file-name "sub" dir))
+    (write-region "* C\n" nil (expand-file-name "sub/c.org" dir) nil 'silent)
+    (write-region "x" nil (expand-file-name "notes.txt" dir) nil 'silent)
+    (should (equal (sort (org-tasksync-org-files) #'string<) (list a b)))))
+
 (ert-deftest org-tasksync-org-write-creates-missing-file-for-top-level-parent ()
   (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
     (let ((view (org-tasksync-org-read (list a))))

@@ -14,10 +14,13 @@
 (defun org-tasksync-import-events (org-view recorded)
   "Return (EVENTS . RECORDED) for the edits ORG-VIEW shows against RECORDED.
 A field whose value differs from the recorded one, or has none recorded,
-makes an event replacing the recorded IDs.  The returned table, a copy of
+makes an event replacing the recorded IDs.  A recorded task that ORG-VIEW
+lacks was deleted: it gets an `archived' event with value t, unless its
+recorded `archived' value is already t.  The returned table, a copy of
 RECORDED, holds the org values with the new event IDs."
   (let ((new (copy-hash-table recorded))
         (events nil)
+        (gone (make-hash-table :test #'equal))
         (tasks (sort (hash-table-keys org-view) #'string<)))
     (dolist (task tasks)
       (let ((fields (gethash task org-view)))
@@ -32,17 +35,33 @@ RECORDED, holds the org values with the new event IDs."
                     (push e events)
                     (puthash key (cons (cdr cell) (list (org-tasksync-event-id e)))
                              new)))))))))
+    (maphash (lambda (key _)
+               (unless (gethash (car key) org-view) (puthash (car key) t gone)))
+             recorded)
+    (dolist (task (sort (hash-table-keys gone) #'string<))
+      (let* ((key (cons task 'archived))
+             (old (gethash key recorded)))
+        (unless (eq (car old) t)
+          (let ((e (org-tasksync-event-new task 'archived t (cdr old))))
+            (push e events)
+            (puthash key (list t (org-tasksync-event-id e)) new)))))
     (cons (nreverse events) new)))
 
-(defun org-tasksync-recorded-after-export (view ids)
-  "Return the recorded table after export writes VIEW.
-IDS is the second element of `org-tasksync-picked-view': it maps each
-\(TASK . FIELD) to the IDs of the candidates behind its value."
-  (let ((table (make-hash-table :test #'equal)))
+(defun org-tasksync-recorded-after-export (org-view view ids recorded)
+  "Return the recorded table after export wrote VIEW.
+ORG-VIEW is read from the org files again after writing.  IDS is the second
+element of `org-tasksync-picked-view': it maps each (TASK . FIELD) to the IDs
+of the candidates behind its value.  Where ORG-VIEW holds VIEW's value, that
+value is recorded with its candidate IDs; everywhere else the entry of
+RECORDED stays.  RECORDED is not changed."
+  (let ((table (copy-hash-table recorded)))
     (maphash (lambda (task fields)
-               (dolist (cell fields)
-                 (let ((key (cons task (car cell))))
-                   (puthash key (cons (cdr cell) (gethash key ids)) table))))
+               (let ((shown (gethash task org-view)))
+                 (dolist (cell fields)
+                   (let ((have (assq (car cell) shown)))
+                     (when (and have (equal (cdr have) (cdr cell)))
+                       (let ((key (cons task (car cell))))
+                         (puthash key (cons (cdr cell) (gethash key ids)) table)))))))
              view)
     table))
 
