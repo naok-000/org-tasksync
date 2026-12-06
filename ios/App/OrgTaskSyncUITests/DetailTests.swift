@@ -45,7 +45,9 @@ final class DetailTests: XCTestCase {
         app.goBack()
         // Either candidate keeps 会議室を予約 in its title. The row is in
         // today's section, on the first screen.
-        let row = app.task("会議室を予約")
+        let row = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'row.' AND identifier CONTAINS %@", "会議室を予約")
+        ).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertFalse(row.label.contains("競合"), "the row no longer marks a conflict")
     }
