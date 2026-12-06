@@ -19,6 +19,7 @@ expect() { # config, text TLC must print
 status=0
 expect design "Model checking completed. No error has been found."
 expect export-unguarded "Invariant NoLostTyping is violated."
+expect advance-unwritten "Invariant NoSilentOverwrite is violated."
 expect replace-not-add "Invariant NoLostTyping is violated."
 expect replaces-latest "Invariant NoSilentOverwrite is violated."
 expect prefer-own "Temporal properties were violated."

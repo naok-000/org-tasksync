@@ -8,7 +8,7 @@ This model checks, before any code exists, that the sync design in `docs/DESIGN.
 - The shared store is a set of events that only grows. Push adds the device's events to it; pull adds the store's events to the device.
 - Candidates are events that no event replaces. One candidate is shown as is. Several candidates are a conflict: the latest edit is shown first, and the others are kept.
 - On iPhone, the app shows every candidate. An edit replaces them all and becomes an event at once.
-- In Emacs, the user edits the org file. Import turns a changed file into an event that replaces the value sync last wrote to the file. Export writes the picked value into the file, but not while the file holds an edit that has not been imported.
+- In Emacs, the store and the org file are the only sources of truth. The user edits the org file, which names the store version it was last written from. Import turns a changed file into an event that replaces the value that version shows, and counts only if the store accepts it, in one step. Export writes the value the store's events show into the file and moves the file's version with it, but not while the file holds an edit that has not been imported.
 
 ## Rules
 
@@ -31,13 +31,14 @@ It needs nix. TLC comes from the repository flake's dev shell. A full run takes 
 Each broken variant shows that a rule can fail:
 
 - `export-unguarded`: export writes into the file even when it holds an edit not yet imported. Right after the iPhone's edit arrives, the text typed in Emacs is lost, and `NoLostTyping` fails.
+- `advance-unwritten`: when export may not write the file, it still moves the file's version forward. The next import then replaces a value the user never saw, and `NoSilentOverwrite` fails.
 - `replace-not-add`: push replaces the store's events with the device's, and pull replaces the device's events with the store's, as when every device overwrites one shared file. An iPhone edit that was not pushed yet is lost, and `NoLostTyping` fails.
 - `replaces-latest`: an Emacs edit replaces the value the device shows now, not the one the user saw. It replaces an iPhone edit the user never saw, and `NoSilentOverwrite` fails.
 - `prefer-own`: in a conflict, each device shows its own edit first. The Mac and the Linux machine show different values forever, and `EventuallyAgree` fails.
 
 ## Scope
 
-`design.cfg` covers 2 Emacs devices, 1 iPhone, and up to 3 edits: 11,653 states. Edits are numbered in the order they were typed, and the number stands for the edit's time.
+`design.cfg` covers 2 Emacs devices, 1 iPhone, and up to 3 edits: 2,418 states. Edits are numbered in the order they were typed, and the number stands for the edit's time.
 
 The model leaves out:
 
@@ -45,7 +46,7 @@ The model leaves out:
 - Failures inside push and pull. Each is one atomic step; a git failure or a stop half way is not modelled.
 - Unsaved Emacs buffers. The buffer is assumed to be saved.
 - How a kept conflict is shown on each device.
-- Emacs losing what it last wrote to the org files. The design's fallback, an edit that replaces nothing, is not modelled.
+- An org file without its `#+TASKSYNC:` line. The design imports its tasks as edits that replace nothing; that fallback is not modelled.
 - Wrong device clocks, which can change which side of a conflict is shown first.
 
 ## Chart

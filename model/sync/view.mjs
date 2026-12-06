@@ -10,10 +10,8 @@ const candidates = (k) => k.filter((e) => !k.some((o) => o.replaces.includes(e.i
 const winner = (k) => candidates(k).reduce((w, e) => (e.id > w.id ? e : w));
 
 const mac = (v) => {
-  if (v.file[MAC] !== v.snap[MAC]) return "edit typed, not yet recorded";
-  if (unsent(v, MAC)) return "edit recorded, not sent";
-  if (behind(v, MAC)) return "iPhone's edit not received";
-  if (winner(v.known[MAC]).id !== v.file[MAC]) return "received, not yet in org file";
+  if (v.file[MAC] !== v.snap[MAC]) return "edit typed, not yet sent";
+  if (winner(v.store).id !== v.file[MAC]) return "store has news not in org file";
   return "up to date";
 };
 
@@ -28,21 +26,19 @@ export const title = "One task title, synced between Emacs on the Mac and the iP
 export const state = (v) => ({ Mac: mac(v), iPhone: phone(v) });
 
 export const step = (action, from, to) => {
-  const changed = (key, d) => JSON.stringify(from[key][d]) !== JSON.stringify(to[key][d]);
-  const sentBy = (d) => to.store.length === new Set([...from.store, ...from.known[d]].map((e) => e.id)).size;
   switch (action) {
     case "EmacsUserEdits":
       return "you edit the title in Emacs and save";
-    case "EmacsImports":
-      return "Mac sync records the edit";
+    case "EmacsImportsAndPushes":
+      return "Mac sync sends the edit";
     case "EmacsExports":
-      return "Mac sync writes the shown title into the org file";
+      return "Mac sync pulls and writes the shown title into the org file";
     case "PhoneUserEdits":
       return "you edit the title on the iPhone";
     case "Pushes":
-      return sentBy(MAC) ? "Mac sends its edits" : "iPhone sends its edits";
+      return "iPhone sends its edits";
     case "Pulls":
-      return changed("known", MAC) ? "Mac receives" : "iPhone receives";
+      return "iPhone receives";
     default:
       return null;
   }

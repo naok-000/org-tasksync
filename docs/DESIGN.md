@@ -8,11 +8,11 @@ Part of this design is checked by the TLA+ model in `model/sync/`. Section 10 li
 
 ## 1. Parts
 
-| Part      | What it does                                                                           | Implementations                                   |
-| --------- | -------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Front end | Shows tasks and takes the user's edits                                                 | The org files in Emacs; the app screens on iPhone |
-| Core      | Turns edits into events, keeps a local copy of all events, and picks the value to show | One in Emacs Lisp, one in Swift                   |
-| Store     | Holds every event and shares it between devices                                        | A git repository, for now                         |
+| Part      | What it does                                                                 | Implementations                                   |
+| --------- | ---------------------------------------------------------------------------- | ------------------------------------------------- |
+| Front end | Shows tasks and takes the user's edits                                       | The org files in Emacs; the app screens on iPhone |
+| Core      | Turns edits into events, and picks the value to show from the store's events | One in Emacs Lisp, one in Swift                   |
+| Store     | Holds every event and shares it between devices                              | A git repository, for now                         |
 
 The core talks to the store only through the interface in section 5.
 
@@ -112,55 +112,68 @@ When devices have the wrong time, the conflict may show the wrong side first. No
 
 ## 5. The store interface
 
-The store holds a set of events. It has two operations:
+The store holds a set of events that only grows. Each state of the store has a version: an opaque name for the set of events the store held at that moment.
 
-| Operation     | What it does                                                                          |
-| ------------- | ------------------------------------------------------------------------------------- |
-| `add(events)` | Keeps the given events. Adding an event the store already has, by `id`, does nothing. |
-| `list()`      | Returns every event the store has.                                                    |
+| Operation     | What it does                                                                                                                                                      |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list()`      | Returns every event the store has, and the current version.                                                                                                       |
+| `add(events)` | Keeps the given events and returns a version that includes them, or fails having kept none of them. Adding an event the store already has, by `id`, does nothing. |
+| `at(version)` | Returns the events the store had at that version.                                                                                                                 |
 
-Every store keeps two rules:
+Every store keeps three rules:
 
 - It never changes or removes an event.
 - An event it has accepted is eventually returned by `list()` to every device.
+- A later version holds every event of an earlier one.
 
-A sync is two steps:
+The model's `replace-not-add` variant, where the store and the devices replace each other's events instead of adding to them, loses the user's edits. That is what happens when every device overwrites one shared file, as with the current iCloud setup.
 
-1. Push: `add()` the local events the store does not have.
-2. Pull: `list()`, and add the events this device does not have to its local copy.
-
-Both steps only add events, so a sync that stops part way is finished by the next one. The model's `replace-not-add` variant, where the store and the devices replace each other's events instead of adding to them, loses the user's edits. That is what happens when every device overwrites one shared file, as with the current iCloud setup.
-
-Later, `list()` can take a marker that an earlier call returned, so that it returns only newer events. A device that loses the marker calls `list()` without it and gets everything again.
+The user gives only the store's address, such as the URL of an empty git repository, and makes sure each device can reach it. Everything the device needs locally to talk to the store is managed by the package, out of the user's sight.
 
 ### 5.1 Git
 
 - The repository holds one file per device, named `<device>.jsonl`, one event per line. Only that device writes to its file, and it only appends.
-- `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts.
-- `list()` fetches, rebases, and reads every file. Before accepting the fetched commit, it checks that each file in it still starts with that file's content in the previously fetched commit, and that no file disappeared. If not, it reports the failure and keeps the previously fetched commit, so a rewritten history can never remove events. The device's own unpushed commits play no part in the check.
-- `add()` pushes whenever the device has commits the repository lacks, even when it has nothing new to add, so events committed before a failed push still reach the other devices.
+- A version is the commit the remote branch points at.
+- Each device works in its own clone, which the package creates on setup in a cache folder named after the device and the repository URL. Deleting the clone is harmless; the next sync clones again.
+- `list()` fetches and reads every file at the fetched commit. Before accepting that commit, it checks that each file in it still starts with that file's content in the previously fetched commit, and that no file disappeared. If not, it reports the failure and keeps the previously fetched commit, so a rewritten history can never remove events.
+- `add()` appends the events to this device's file, commits, and pushes. If the push is rejected because another device pushed first, it fetches, rebases, and pushes again. Each device changes only its own file, so the rebase never conflicts. If the push fails for any other reason, it drops the local commit and fails, so the clone never holds events the remote lacks.
+- `at(version)` reads every file at that commit.
 
 ### 5.2 Other stores
 
-Any store that keeps the two rules works. For example, a relational database with one table, whose primary key is the event `id`, where inserting an existing `id` is ignored. A web service or CloudKit works the same way.
+Any store that keeps the three rules works. For example, a relational database with one table, whose primary key is the event `id`, where inserting an existing `id` is ignored and a version is the highest row number. A web service or CloudKit works the same way.
 
 ---
 
-## 6. What a device keeps
+## 6. Sources of truth
 
-A device keeps only things it can lose safely:
+Only two things are authoritative: the store, and what the user sees and edits on a device, which in Emacs is the org files. The user knows both exist. Everything else a device keeps is a cache that can be deleted at any time without losing anything, so two devices that share a cache, or a device that loses one, cannot damage the data.
 
-- A local copy of the events. Without it the device cannot work offline. If it is lost, a pull rebuilds it from the store.
-- In Emacs only, for each field of each task, the `id` of the event whose value sync last wrote to or read from the org files. This is how Emacs tells the user's edit apart from a change that came from another device; it is what the user's next edit replaces. If it is lost, Emacs records each difference between an org file and the picked value as an edit with an empty `replaces`. That edit replaces nothing, so both values stay as a conflict and nothing is lost.
+- Events the store has not accepted are not kept anywhere. An edit waits in the org file until a sync gets it into the store.
+- What an org file showed after the last sync is not kept either. Each synced org file names the store version it was last written from, in one line at its top:
 
-### 6.1 Emacs: import and export
+  ```org
+  #+TASKSYNC: 9ad97af
+  ```
 
-In Emacs the user edits org files directly, so sync finds edits by comparing the org files with the values it last recorded.
+  The values the file showed are the values picked from `at(version)`.
 
-- Import makes an event for each field whose value in the org file differs from the recorded one. Its `replaces` holds the recorded event `id`. Import then records the org file's value.
-- Export writes the picked values into the org files and records them.
-- Export never writes while an org file holds an edit that has not been imported. In practice, export imports once more just before writing, and does not write while a buffer has unsaved changes. In the model's `export-unguarded` variant, which skips this check, text the user typed is lost.
-- One sync runs: import, push, pull, import, export. The user can edit while push and pull run, so the second import must not be skipped.
+### 6.1 Emacs: one sync
+
+1. Import. For each task in the synced files, find the values it showed after the last sync: the picked values at the version named by the file it sits in, or, if that version does not have the task, at the version of another synced file that has it. Each field whose value in the org file differs makes an event. Its `replaces` lists the candidates behind the value shown. A task no version has is new: each field makes an event replacing nothing. A task some file's version placed in that file, but that no synced file has now, was deleted by the user and gets an `archived` event.
+2. Push. `add()` the new events. If it fails, for example offline, the sync stops here and changes nothing. The edits are still in the org files, and the next sync finds them again.
+3. Pull. `list()` returns every event and the current version.
+4. Export. Write the values picked from those events into the org files, insert tasks that are not in any file yet, and set each file's `#+TASKSYNC:` line to the current version.
+
+Export writes nothing if, since import read them, any synced file has changed or any visiting buffer has unsaved changes; the next sync starts again from import. Writing over such a file would lose what the user typed. In the model's `export-unguarded` variant, which skips this check, text the user typed is lost. Moving a file's version forward without writing the file is just as wrong: the next import would then treat values the file never showed as the ones the user saw.
+
+A file without a `#+TASKSYNC:` line, such as one the user just added to the agenda or whose line the user deleted, has no version. Its tasks are imported as new, so a value that differs from the store's becomes a conflict instead of replacing it, and an equal value merges by the same-value rule of section 4. Nothing is lost.
+
+The pulled events are kept as a cache, so that the next sync only fetches what is new.
+
+### 6.2 iPhone
+
+The app is what the user sees, so its own storage is a source of truth in the same way as the org files: an edit made offline waits there, shown in the app as not yet sent, until a sync gets it into the store.
 
 ---
 

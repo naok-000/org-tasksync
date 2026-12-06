@@ -17,18 +17,23 @@
 (*    as is; several are a conflict, and the latest edit is shown first.   *)
 (*  - iPhone: the app shows every candidate; an edit replaces them all and *)
 (*    becomes an event at once.                                            *)
-(*  - Emacs: the org file shows one value. Import turns a changed file     *)
-(*    into an event that replaces the value last written into the file     *)
-(*    (`snap`). Export writes the shown value into the file, and only      *)
-(*    when the file holds no unimported edit.                              *)
+(*  - Emacs keeps no events of its own (DESIGN section 6): the store and   *)
+(*    the org file are the only sources of truth. The org file shows one   *)
+(*    value and names the store version it was written from; `snap` is    *)
+(*    the value that version shows. Import turns a changed file into an    *)
+(*    event replacing `snap` and counts only if the store accepts it, in   *)
+(*    one step. Export writes the value shown by the store's events and    *)
+(*    moves `snap` with it, only when the file holds no unimported edit.   *)
 (*                                                                         *)
 (* No online/offline flag: a device that is offline simply takes no push   *)
 (* or pull steps, and TLC explores every such order.                       *)
 (*                                                                         *)
 (* Variant picks the design or a broken variant, to show each rule fails:  *)
 (*  "design"                the design above                               *)
-(*  "export-unguarded" export writes into the file even when it holds *)
+(*  "export-unguarded"      export writes into the file even when it holds *)
 (*                          an unimported edit                             *)
+(*  "advance-unwritten"     when export may not write the file, it still   *)
+(*                          moves the file's version forward               *)
 (*  "replaces-latest"       an Emacs edit replaces the value the device    *)
 (*                          shows now, not the one the user saw            *)
 (*  "replace-not-add"       the store and the device replace each other's  *)
@@ -67,7 +72,7 @@ First(a, b, d) ==
 \* The candidate device d shows first when it holds the events K.
 Shown1(K, d) == CHOOSE e \in Candidates(K) : \A o \in Candidates(K) : o = e \/ First(e, o, d)
 Shown(d) == IF d \in Emacs THEN file[d] ELSE Shown1(known[d], d).id
-AllEvents == UNION {known[d] : d \in Devices}
+AllEvents == store \cup UNION {known[d] : d \in Phones}
 
 Init ==
   /\ known = [d \in Devices |-> {Origin}]
@@ -89,23 +94,27 @@ EmacsUserEdits(d) ==
   /\ next' = next + 1
   /\ UNCHANGED <<known, store, snap>>
 
-\* Sync reads the changed org file and records the edit as an event.
-EmacsImports(d) ==
+\* Sync reads the changed org file and adds the edit to the store, in one
+\* step: if the store does not accept it, nothing changes (a stutter).
+EmacsImportsAndPushes(d) ==
   /\ file[d] # snap[d]
-  /\ LET r == IF Variant = "replaces-latest" THEN {Shown1(known[d], d).id} ELSE {snap[d]}
+  /\ LET r == IF Variant = "replaces-latest" THEN {Shown1(store, d).id} ELSE {snap[d]}
          e == [id |-> file[d], replaces |-> r, saw |-> {sawFirst[d]}, dev |-> d]
-     IN known' = [known EXCEPT ![d] = @ \cup {e}]
+     IN store' = store \cup {e}
   /\ snap' = [snap EXCEPT ![d] = file[d]]
   /\ sawFirst' = [sawFirst EXCEPT ![d] = -1]
-  /\ UNCHANGED <<store, file, next, written, typedOver>>
+  /\ UNCHANGED <<known, file, next, written, typedOver>>
 
-\* Sync writes the value shown first into the org file.
+\* Sync pulls the store and writes the value shown first into the org file,
+\* moving the file's version with it.
 EmacsExports(d) ==
-  /\ Variant = "export-unguarded" \/ file[d] = snap[d]
-  /\ Shown1(known[d], d).id # snap[d]
-  /\ file' = [file EXCEPT ![d] = Shown1(known[d], d).id]
-  /\ snap' = [snap EXCEPT ![d] = Shown1(known[d], d).id]
-  /\ sawFirst' = [sawFirst EXCEPT ![d] = -1]
+  /\ Shown1(store, d).id # snap[d]
+  /\ IF Variant = "export-unguarded" \/ file[d] = snap[d]
+     THEN /\ file' = [file EXCEPT ![d] = Shown1(store, d).id]
+          /\ sawFirst' = [sawFirst EXCEPT ![d] = -1]
+     ELSE /\ Variant = "advance-unwritten"
+          /\ UNCHANGED <<file, sawFirst>>
+  /\ snap' = [snap EXCEPT ![d] = Shown1(store, d).id]
   /\ UNCHANGED <<known, store, next, written, typedOver>>
 
 \* The user edits the task in the iPhone app, which shows every candidate.
@@ -133,24 +142,23 @@ Pulls(d) ==
 \* Every edit made, sent, received and shown everywhere.
 Settled ==
   /\ next > MaxEdits
-  /\ \A d \in Devices : known[d] = AllEvents
+  /\ \A d \in Phones : known[d] = AllEvents
   /\ store = AllEvents
   /\ \A d \in Emacs : file[d] = snap[d] /\ snap[d] = Shown1(AllEvents, d).id
 SyncDone == Settled /\ UNCHANGED vars
 
 Next ==
   \/ \E d \in Emacs : EmacsUserEdits(d)
-  \/ \E d \in Emacs : EmacsImports(d)
+  \/ \E d \in Emacs : EmacsImportsAndPushes(d)
   \/ \E d \in Emacs : EmacsExports(d)
   \/ \E d \in Phones : PhoneUserEdits(d)
-  \/ \E d \in Devices : Pushes(d)
-  \/ \E d \in Devices : Pulls(d)
+  \/ \E d \in Phones : Pushes(d)
+  \/ \E d \in Phones : Pulls(d)
   \/ SyncDone
 
 Fairness ==
-  \A d \in Devices :
-    /\ WF_vars(Pushes(d)) /\ WF_vars(Pulls(d))
-    /\ (d \in Emacs => WF_vars(EmacsImports(d)) /\ WF_vars(EmacsExports(d)))
+  /\ \A d \in Phones : WF_vars(Pushes(d)) /\ WF_vars(Pulls(d))
+  /\ \A d \in Emacs : WF_vars(EmacsImportsAndPushes(d)) /\ WF_vars(EmacsExports(d))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
