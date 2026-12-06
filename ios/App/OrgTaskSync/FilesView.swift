@@ -78,6 +78,7 @@ struct ArchivedView: View {
                             }
                         }
                     }
+                    .accessibilityIdentifier("row.\(task.title)")
                     .swipeActions(edge: .trailing) {
                         Button("戻す", systemImage: "tray.and.arrow.up") {
                             app.edit { try app.editor.unarchive(task.id) }
