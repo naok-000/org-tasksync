@@ -95,7 +95,6 @@ final class ScreenTests: XCTestCase {
     }
 
     private func capture(_ suffix: String) {
-        app.swipeDown()
         app.buttons["Capture"].tap()
         XCTAssertTrue(app.navigationBars["New Task"].waitForExistence(timeout: 5))
         let title = app.textFields["Title"]

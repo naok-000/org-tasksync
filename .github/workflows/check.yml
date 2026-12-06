@@ -2,7 +2,7 @@ name: check
 
 on:
   push:
-    branches: [rewrite]
+    branches: [rewrite, ios/screens]
   pull_request:
   workflow_dispatch:
 
@@ -31,3 +31,31 @@ jobs:
       - name: Swift core
         working-directory: ios/TaskSyncCore
         run: nix develop ../.. -c sh -c 'swift run -Xlinker -L"$LIBGIT2_LIB" TaskSyncCoreTests'
+
+  ios-app:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        working-directory: ios/App
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: UI tests on an iPhone simulator
+        working-directory: ios/App
+        run: |
+          set -o pipefail
+          udid=$(xcrun simctl list devices available iPhone | grep -m1 -E 'iPhone 1[0-9]( Pro)? \(' | grep -oE '[0-9A-F-]{36}')
+          echo "Simulator $udid"
+          xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
+            -destination "id=$udid" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Export the screenshots
+        if: always()
+        run: ios/App/export-screenshots.sh "$RUNNER_TEMP/ui.xcresult" "$RUNNER_TEMP/screenshots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots/*.png
