@@ -135,6 +135,16 @@ Lines that do not parse are skipped and counted in a message."
           ((string-match-p "\\[rejected\\]\\|\\[remote rejected\\]" err) nil)
           (t (error "git push failed: %s" err)))))
 
+(defun org-tasksync-store--ahead-p (store branch)
+  "Return non-nil if BRANCH of STORE has commits origin lacks."
+  (let ((remote-ref (concat "refs/remotes/origin/" branch)))
+    (and (org-tasksync-store--rev store "HEAD")
+         (or (null (org-tasksync-store--rev store remote-ref))
+             (> (string-to-number
+                 (org-tasksync-store--git-ok
+                  store "rev-list" "--count" (concat remote-ref "..HEAD")))
+                0)))))
+
 (cl-defmethod org-tasksync-store-add ((store org-tasksync-git-store) events)
   (let* ((have (make-hash-table :test #'equal))
          (branch (org-tasksync-store--branch store))
@@ -162,7 +172,9 @@ Lines that do not parse are skipped and counted in a message."
       (org-tasksync-store--git-ok
        store "commit" "--quiet" "-m"
        (format "Add %d event(s) from %s" (length new)
-               (org-tasksync-git-store-device store)))
+               (org-tasksync-git-store-device store))))
+    ;; Commits left by an earlier failed push are pushed too.
+    (when (org-tasksync-store--ahead-p store branch)
       (let ((attempts 0))
         (while (not (org-tasksync-store--push store branch))
           (when (>= (cl-incf attempts) org-tasksync-store--push-attempts)
