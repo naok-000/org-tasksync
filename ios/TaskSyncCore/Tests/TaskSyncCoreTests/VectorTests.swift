@@ -47,7 +47,10 @@ final class VectorTests: XCTestCase {
     }
 
     func testDuplicateEventsCountOnce() throws {
-        let v = try Vector.named("one-edit.json")
+        // A vector with a conflict, so a counted-twice event would show twice
+        // among the other values.
+        let v = try Vector.named("conflict-later-at-shown.json")
+        XCTAssertTrue(v.expected.contains { $0.conflict && !$0.others.isEmpty })
         XCTAssertEqual(results(v.events + v.events), v.expected)
     }
 }

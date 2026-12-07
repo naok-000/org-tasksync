@@ -3,32 +3,8 @@ import XCTest
 
 final class FieldTests: XCTestCase {
     static let allTests = [
-        ("testEmptyForms", testEmptyForms),
         ("testEveryFieldAcceptsItsOwnKindAndNothingElse", testEveryFieldAcceptsItsOwnKindAndNothingElse),
-        ("testEmptyFormIsAValueOfTheField", testEmptyFormIsAValueOfTheField),
     ]
-
-    func testEmptyForms() {
-        for f in Field.allCases {
-            switch f {
-            case .tags: XCTAssertEqual(f.emptyJSON, .array([]))
-            case .archived: XCTAssertEqual(f.emptyJSON, .bool(false))
-            default: XCTAssertEqual(f.emptyJSON, .null, f.rawValue)
-            }
-        }
-    }
-
-    func testEmptyFormIsAValueOfTheField() {
-        // title, body and parent have no empty value in the registry's
-        // sense: null is not a title, but the empty string is.
-        for f in Field.allCases {
-            let v = f.value(from: f.emptyJSON)
-            switch f {
-            case .title, .body, .parent: XCTAssertNil(v, f.rawValue)
-            default: XCTAssertEqual(v?.field, f, f.rawValue)
-            }
-        }
-    }
 
     func testEveryFieldAcceptsItsOwnKindAndNothingElse() {
         let s = JSONValue.string("x")

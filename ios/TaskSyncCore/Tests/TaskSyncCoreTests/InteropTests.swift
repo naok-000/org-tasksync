@@ -10,6 +10,7 @@ final class InteropTests: AppTestCase {
     static let allTests = [
         ("testOneDeviceEditsAndAnotherReceives", testOneDeviceEditsAndAnotherReceives),
         ("testOfflineEditsOnTwoDevicesMeetAsAConflictThatResolves", testOfflineEditsOnTwoDevicesMeetAsAConflictThatResolves),
+        ("testACrashBetweenAddAndRemovalKeepsNothingTwice", testACrashBetweenAddAndRemovalKeepsNothingTwice),
         ("testAppEventsAreInTheCanonicalFormEmacsReads", testAppEventsAreInTheCanonicalFormEmacsReads),
     ]
 
@@ -108,6 +109,42 @@ final class InteropTests: AppTestCase {
         XCTAssertEqual(phone.model.tasks, tablet.model.tasks)
     }
 
+    /// A store that keeps what it is given and then fails, as when the answer
+    /// is lost on the way back.
+    final class LostAnswerStore: Store {
+        let inner: Store
+        var loseAnswers = true
+        init(_ inner: Store) { self.inner = inner }
+        func list() throws -> (events: [Event], version: String) { try inner.list() }
+        func add(_ events: [Event]) throws -> String {
+            let version = try inner.add(events)
+            if loseAnswers { throw TestError() }
+            return version
+        }
+        func at(_ version: String) throws -> [Event] { try inner.at(version) }
+    }
+
+    func testACrashBetweenAddAndRemovalKeepsNothingTwice() throws {
+        let local = try makeLocal()
+        let gitStore = try GitStore(
+            directory: root.appendingPathComponent("clone"), url: remote.absoluteString,
+            device: "iphone")
+        let store = LostAnswerStore(gitStore)
+        let id = try makeEditor(local).capture(title: "Once", in: .file("a.org"))
+        XCTAssertThrowsError(try SyncEngine(store: store, local: local).sync())
+        XCTAssertEqual(try gitStore.list().events.count, 9)
+        XCTAssertEqual(try local.pending().count, 9, "the app never heard, so it still holds them")
+
+        store.loseAnswers = false
+        try SyncEngine(store: store, local: local).sync()
+        let file = try git("--git-dir", remote.path, "show", "main:iphone.jsonl")
+        XCTAssertEqual(file.split(separator: "\n").count, 9, "the same IDs were added again, so nothing doubled")
+        XCTAssertEqual(try git("--git-dir", remote.path, "rev-list", "--count", "main"), "1\n")
+        XCTAssertEqual(try local.pending(), [])
+        XCTAssertEqual(try local.events().count, 9)
+        XCTAssertEqual(try local.model().tasks[id]?.title, "Once")
+    }
+
     func testAppEventsAreInTheCanonicalFormEmacsReads() throws {
         let phone = try device("iphone")
         let id = try phone.editor.capture(
@@ -138,7 +175,8 @@ final class InteropTests: AppTestCase {
         XCTAssertTrue(file.contains(#""field":"archived","value":false"#))
         // The edit lists the event it replaced, as Emacs does.
         let title = try XCTUnwrap(made.first { $0.value == .title("tab\u{1F}\u{7F}end") })
-        XCTAssertEqual(title.replaces, [made[0].id])
-        XCTAssertTrue(file.contains("\"replaces\":[\"\(made[0].id)\"]"))
+        let original = try XCTUnwrap(made.first { $0.field == .title && $0.replaces.isEmpty })
+        XCTAssertEqual(title.replaces, [original.id])
+        XCTAssertTrue(file.contains("\"replaces\":[\"\(original.id)\"]"))
     }
 }

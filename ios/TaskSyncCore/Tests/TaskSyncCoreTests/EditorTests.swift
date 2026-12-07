@@ -9,6 +9,7 @@ final class EditorTests: AppTestCase {
         ("testSetTodoOnlyOffersTheKeywords", testSetTodoOnlyOffersTheKeywords),
         ("testSettingTheShownValueAgainMakesNoEvent", testSettingTheShownValueAgainMakesNoEvent),
         ("testEditingAConflictedFieldReplacesEveryCandidate", testEditingAConflictedFieldReplacesEveryCandidate),
+        ("testSettingAConflictedFieldToItsShownValueSettlesTheConflict", testSettingAConflictedFieldToItsShownValueSettlesTheConflict),
         ("testScheduledAndDeadlineCanBeSetAndCleared", testScheduledAndDeadlineCanBeSetAndCleared),
         ("testTitleBodyPriorityAndTags", testTitleBodyPriorityAndTags),
         ("testAFieldWithNoEventReplacesNothing", testAFieldWithNoEventReplacesNothing),
@@ -79,6 +80,22 @@ final class EditorTests: AppTestCase {
         XCTAssertEqual(model.conflictList(), [])
     }
 
+    func testSettingAConflictedFieldToItsShownValueSettlesTheConflict() throws {
+        let events = seed("a", "A")
+            + [
+                ev("t1", "a", .title("oat"), "10:00:00", replaces: ["a-title"]),
+                ev("t2", "a", .title("soy"), "10:05:00", replaces: ["a-title"]),
+            ]
+        let (local, editor) = try setup(events)
+        XCTAssertEqual(try local.model().tasks[tid("a")]?.title, "soy")
+        let made = try editor.setTitle(tid("a"), "soy")
+        XCTAssertEqual(made.count, 1, "the other candidate is still there to replace")
+        XCTAssertEqual(Set(made[0].replaces), ["t1", "t2"])
+        let model = try local.model()
+        XCTAssertEqual(model.tasks[tid("a")]?.title, "soy")
+        XCTAssertEqual(model.conflictList(), [])
+    }
+
     func testScheduledAndDeadlineCanBeSetAndCleared() throws {
         let (local, editor) = try setup(seed("a", "A", scheduled: "<2026-12-07 Mon>"))
         let set = try editor.setScheduled(tid("a"), stamp("<2026-12-08 Tue 09:00 +1w>"))
@@ -130,15 +147,18 @@ final class EditorTests: AppTestCase {
             priority: .c, tags: ["b", "a"], scheduled: stamp("<2026-12-07 Mon>"),
             deadline: stamp("<2026-12-09 Wed>"))
         let events = try local.pending()
-        XCTAssertEqual(events.map(\.field), Field.allCases)
+        XCTAssertEqual(Set(events.map(\.field)), Set(Field.allCases))
+        XCTAssertEqual(events.count, 9)
         XCTAssertEqual(Set(events.map(\.task)), [id.rawValue])
-        XCTAssertEqual(events.map(\.replaces), Array(repeating: [], count: 9))
+        XCTAssertTrue(events.allSatisfy { $0.replaces.isEmpty })
+        let byField = Dictionary(uniqueKeysWithValues: events.map { ($0.field, $0.value) })
         XCTAssertEqual(
-            events.map(\.value),
+            byField,
             [
-                .title("Buy milk"), .body("2 bottles\n"), .todo("TODO"), .priority(.c),
-                .tags(["a", "b"]), .scheduled("<2026-12-07 Mon>"), .deadline("<2026-12-09 Wed>"),
-                .parent("file:inbox.org"), .archived(false),
+                .title: .title("Buy milk"), .body: .body("2 bottles\n"), .todo: .todo("TODO"),
+                .priority: .priority(.c), .tags: .tags(["a", "b"]),
+                .scheduled: .scheduled("<2026-12-07 Mon>"), .deadline: .deadline("<2026-12-09 Wed>"),
+                .parent: .parent("file:inbox.org"), .archived: .archived(false),
             ])
         XCTAssertEqual(Set(events.map(\.id)).count, 9)
         XCTAssertNotEqual(try editor.capture(title: "Other", in: .file("inbox.org")), id)

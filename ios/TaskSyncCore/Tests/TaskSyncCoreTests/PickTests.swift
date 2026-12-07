@@ -10,6 +10,7 @@ final class PickTests: XCTestCase {
         ("testNewestMoveOfALoopIsSetAside", testNewestMoveOfALoopIsSetAside),
         ("testLoopRuleRepeatsOnTheSameTask", testLoopRuleRepeatsOnTheSameTask),
         ("testMoveReplacingNothingPresentIsNotSetAside", testMoveReplacingNothingPresentIsNotSetAside),
+        ("testANewestMoveThatReplacesNothingPresentLeavesTheOlderMoveToBeSetAside", testANewestMoveThatReplacesNothingPresentLeavesTheOlderMoveToBeSetAside),
     ]
 
     func ev(_ id: String, _ value: FieldValue, _ at: String, _ replaces: [String] = [],
@@ -36,9 +37,14 @@ final class PickTests: XCTestCase {
             ev("5", .tags(["x"]), "10:00:00"), ev("6", .tags([]), "10:01:00"),
             ev("7", .todo("DONE"), "10:00:00"), ev("8", .todo("DONE"), "10:01:00"),
             ev("9", .priority(.a), "10:00:00", task: "t2"),
+            // An older candidate equal to the shown value is not an "other".
+            ev("10", .title("p"), "10:00:00", task: "t3"), ev("11", .title("q"), "10:01:00", task: "t3"),
+            ev("12", .title("p"), "10:02:00", task: "t3"),
         ]
         let found = conflicts(events)
-        XCTAssertEqual(Set(found.keys), ["t1"])
+        XCTAssertEqual(Set(found.keys), ["t1", "t3"])
+        XCTAssertEqual(found["t3"]!.map(\.field), [.title])
+        XCTAssertEqual(found["t3"]![0].others.map(\.id), ["11"])
         let items = found["t1"]!
         // Registry order, and values equal to the shown one are left out.
         XCTAssertEqual(items.map(\.field), [.title, .tags])
@@ -106,5 +112,17 @@ final class PickTests: XCTestCase {
         ]
         XCTAssertEqual(pick(events)[FieldKey(task: "A", field: .parent)]!.map(\.id), ["m1"])
         XCTAssertEqual(pick(events)[FieldKey(task: "B", field: .parent)]!.map(\.id), ["m2"])
+    }
+
+    func testANewestMoveThatReplacesNothingPresentLeavesTheOlderMoveToBeSetAside() {
+        let events = [
+            created("c1", "A"), created("c2", "B"),
+            ev("m1", .parent("B"), "10:00:00", ["c1"], task: "A"),
+            ev("m2", .parent("A"), "10:01:00", ["gone"], task: "B"),
+        ]
+        let picked = pick(events)
+        XCTAssertEqual(picked[FieldKey(task: "B", field: .parent)]!.map(\.id), ["m2", "c2"])
+        XCTAssertEqual(picked[FieldKey(task: "A", field: .parent)]!.map(\.id), ["c1", "m1"])
+        XCTAssertEqual(pickedView(events).values["A"], [.parent: .parent("file:inbox.org")])
     }
 }

@@ -8,7 +8,6 @@ final class SyncTests: AppTestCase {
         ("testOfflineEditsStayPendingAndVisible", testOfflineEditsStayPendingAndVisible),
         ("testALaterSyncSendsThemOnce", testALaterSyncSendsThemOnce),
         ("testNothingPendingSendsNothing", testNothingPendingSendsNothing),
-        ("testACrashBetweenAddAndRemovalKeepsNothingTwice", testACrashBetweenAddAndRemovalKeepsNothingTwice),
         ("testAFailedAddKeepsPending", testAFailedAddKeepsPending),
         ("testAFailedListAfterAnAcceptedAddKeepsTheEditShown", testAFailedListAfterAnAcceptedAddKeepsTheEditShown),
         ("testEditsMadeDuringASyncStayPending", testEditsMadeDuringASyncStayPending),
@@ -59,25 +58,6 @@ final class SyncTests: AppTestCase {
         let store = InMemoryStore()
         try engine(store, try makeLocal()).sync()
         XCTAssertEqual(store.addCalls.count, 0)
-    }
-
-    func testACrashBetweenAddAndRemovalKeepsNothingTwice() throws {
-        let local = try makeLocal()
-        let store = InMemoryStore()
-        try makeEditor(local).capture(title: "Once", in: .file("a.org"))
-        // The store keeps the events, but the app never hears: the pending
-        // file still holds them, as after a crash before the removal.
-        store.failAfterAdd = TestError()
-        XCTAssertThrowsError(try engine(store, local).sync())
-        XCTAssertEqual(store.events.count, 9)
-        XCTAssertEqual(try local.pending().count, 9)
-        store.failAfterAdd = nil
-        try engine(store, local).sync()
-        XCTAssertEqual(store.events.count, 9, "the same IDs were added again, so nothing doubled")
-        XCTAssertEqual(Set(store.events.map(\.id)).count, 9)
-        XCTAssertEqual(try local.pending(), [])
-        XCTAssertEqual(try local.events().count, 9 + 0, "cache holds the nine once")
-        XCTAssertEqual(try local.model().tasks.count, 1)
     }
 
     func testAFailedAddKeepsPending() throws {

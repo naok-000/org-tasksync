@@ -12,8 +12,6 @@ final class InMemoryStore: Store {
     /// Every `add` that reached the store, in order.
     private(set) var addCalls: [[Event]] = []
     var failAdd: Error?
-    /// Keep the events, then fail, as when the answer is lost on the way back.
-    var failAfterAdd: Error?
     var failList: Error?
 
     var version: String { "v\(history.count - 1)" }
@@ -32,7 +30,6 @@ final class InMemoryStore: Store {
             events += fresh
             history.append(events)
         }
-        if let e = failAfterAdd { throw e }
         return version
     }
 
