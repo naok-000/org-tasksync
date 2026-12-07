@@ -83,7 +83,7 @@ final class ScreenshotGenerators: XCTestCase {
         let app = start(appearance)
         app.openMenuEntry("ファイル別")
         XCTAssertTrue(app.navigationBars["ファイル別"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.task("ゴミ出し").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.task("ゴミ出し（資源）").waitForExistence(timeout: 5))
         screenshot("files-\(appearance)")
     }
 
