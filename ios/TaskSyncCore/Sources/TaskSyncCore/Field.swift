@@ -51,15 +51,6 @@ public enum Field: String, CaseIterable {
     // The order is the order conflicts list their fields in.
     case title, body, todo, priority, tags, scheduled, deadline, parent, archived
 
-    /// How an empty value of the field is written in JSON.
-    public var emptyJSON: JSONValue {
-        switch self {
-        case .tags: return .array([])
-        case .archived: return .bool(false)
-        default: return .null
-        }
-    }
-
     /// The typed value for `json`, or nil when `json` is not a value of
     /// this field's kind.
     public func value(from json: JSONValue) -> FieldValue? {
