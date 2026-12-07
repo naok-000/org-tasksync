@@ -84,6 +84,7 @@ struct ArchivedView: View {
                             app.edit { try app.editor.unarchive(task.id) }
                         }
                         .tint(.indigo)
+                        .accessibilityIdentifier("unarchive")
                     }
                 }
             } footer: {

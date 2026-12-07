@@ -43,10 +43,10 @@ struct TaskDetailView: View {
             }
 
             Section("日付") {
-                DateRow(title: "期限", stamp: task.deadline) { stamp in
+                DateRow(title: "期限", id: "deadline", stamp: task.deadline) { stamp in
                     app.edit { try app.editor.setDeadline(id, stamp) }
                 }
-                DateRow(title: "予定", stamp: task.scheduled) { stamp in
+                DateRow(title: "予定", id: "scheduled", stamp: task.scheduled) { stamp in
                     app.edit { try app.editor.setScheduled(id, stamp) }
                 }
             }
@@ -146,6 +146,7 @@ private struct ConflictSection: View {
                         }
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityIdentifier("choose.\(describe(candidate.value))")
                 }
             }
         } header: {
@@ -222,6 +223,7 @@ struct CommitTextField: View {
 private struct DateRow: View {
     @Environment(AppModel.self) private var app
     let title: LocalizedStringKey
+    let id: String
     let stamp: OrgTimestamp?
     let set: (OrgTimestamp?) -> Void
 
@@ -272,6 +274,7 @@ private struct DateRow: View {
             Button("\(Text(title))を追加", systemImage: "plus.circle") {
                 set(app.today.stamp)
             }
+            .accessibilityIdentifier("add-date.\(id)")
         }
     }
 }

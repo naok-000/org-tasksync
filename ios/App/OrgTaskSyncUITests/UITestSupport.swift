@@ -55,32 +55,56 @@ extension XCUIApplication {
     /// The screen's list.
     var list: XCUIElement { collectionViews.firstMatch }
 
-    /// A task's row, found by the title the user reads. It is looked for in
+    /// A task's row, found by its identifier `row.<title>`: the whole title,
+    /// so `会議室を予約` is not taken for `第2会議室を予約`. It is looked for in
     /// the list only, so a toast naming the task is not taken for it.
-    func task(_ title: String) -> XCUIElement {
-        list.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
-    }
+    func task(_ title: String) -> XCUIElement { list.descendants(matching: .any).matching(identifier: "row.\(title)").firstMatch }
 
     /// Whether a row shows the title together with the other text.
     func hasRow(_ title: String, showing text: String) -> Bool {
         list.descendants(matching: .any).matching(
-            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", title, text)
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "row.\(title)", text)
         ).firstMatch.exists
+    }
+
+    /// The element with this accessibility identifier, wherever it is.
+    func element(_ id: String) -> XCUIElement { descendants(matching: .any).matching(identifier: id).firstMatch }
+
+    /// The toast under the agenda. Its text is not checked: the tests look at
+    /// what the action did.
+    var toast: XCUIElement { element("toast") }
+
+    /// How many conflict candidates the task detail offers to keep.
+    var candidateButtons: Int {
+        buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "choose.")).count
     }
 
     /// The circle of a task: it has no text, so the row's title names it.
     func doneCircle(_ title: String) -> XCUIElement { buttons["done.\(title)"] }
 
-    /// Opens the filter menu and chooses the entry that starts with `name`.
-    func chooseFilter(_ name: String) {
+    /// Opens the filter menu and chooses a file.
+    func chooseFile(_ name: String) { chooseFilter("filter.file.\(name)") }
+
+    /// Opens the filter menu and chooses a tag, given without the `#`.
+    func chooseTag(_ name: String) { chooseFilter("filter.tag.\(name)") }
+
+    private func chooseFilter(_ id: String) {
         buttons["filter"].tap()
-        let item = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "filter menu entry \(name)")
+        let item = buttons[id]
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "filter menu entry \(id)")
         item.tap()
     }
 
-    /// The capsule under the title that clears a filter, as VoiceOver names it.
-    func filterCapsule(_ name: String) -> XCUIElement { buttons["\(name)の絞り込みを解除"] }
+    /// The capsule under the title that clears the file filter.
+    var fileChip: XCUIElement { buttons["filter-chip.file"] }
+
+    /// The capsule under the title that clears the tag filter.
+    var tagChip: XCUIElement { buttons["filter-chip.tag"] }
+
+    /// Swipes the list up to its end, where 日付なし and its rows are all on screen.
+    func scrollToBottom() {
+        for _ in 0..<4 { list.swipeUp() }
+    }
 
     /// Opens an entry of the ⋯ menu.
     func openMenuEntry(_ name: String) {
@@ -90,19 +114,13 @@ extension XCUIApplication {
 
     func goBack() { navigationBars.buttons.element(boundBy: 0).tap() }
 
-    /// `12月6日（日）`, as the agenda writes a day.
-    func dayText(_ date: Date) -> String {
-        let c = Calendar.current.dateComponents([.month, .day, .weekday], from: date)
-        let names = ["日", "月", "火", "水", "木", "金", "土"]
-        return "\(c.month!)月\(c.day!)日（\(names[c.weekday! - 1])）"
-    }
-
-    /// The elements that exist must run top to bottom in this order, and at
-    /// least `atLeast` of them must be on the screen.
-    func assertOrder(_ elements: [XCUIElement], atLeast: Int = 4, line: UInt = #line) {
-        let found = elements.filter { $0.exists }
-        XCTAssertGreaterThanOrEqual(found.count, atLeast, "too few of the elements are on screen", line: line)
-        let ys = found.map { $0.frame.minY }
-        XCTAssertEqual(ys, ys.sorted(), "out of order: \(found.map(\.label))", line: line)
+    /// Every element must be on screen, and they must run top to bottom in
+    /// this order.
+    func assertOrder(_ elements: [XCUIElement], line: UInt = #line) {
+        for element in elements {
+            XCTAssertTrue(element.exists, "not on screen: \(element)", line: line)
+        }
+        let ys = elements.map { $0.frame.minY }
+        XCTAssertEqual(ys, ys.sorted(), "out of order: \(elements.map(\.label))", line: line)
     }
 }
