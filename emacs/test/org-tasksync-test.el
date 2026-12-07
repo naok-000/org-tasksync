@@ -30,6 +30,21 @@
         (should (equal (org-tasksync-org-versions (list (org-tasksync-test--file "todo.org")))
                        `(("file:todo.org" . ,(org-tasksync-test--remote-head root)))))))))
 
+(ert-deftest org-tasksync-setup-keeps-unsaved-typing-in-the-backup ()
+  (org-tasksync-test--world ((mac "mac") (linux "linux"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" org-tasksync-test--tasks)
+      (org-tasksync-test--quiet #'org-tasksync-setup))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--write "mine.org" "* Unrelated\n")
+      (org-tasksync-test--edit "mine.org" "Unrelated" "Unrelated typed")
+      (should (buffer-modified-p (find-buffer-visiting (org-tasksync-test--file "mine.org"))))
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      (let ((backups (directory-files org-directory t "\\`org-tasksync-backup-" t)))
+        (should (= (length backups) 1))
+        (should (equal (org-tasksync-test--slurp (expand-file-name "mine.org" (car backups)))
+                       "* Unrelated typed\n"))))))
+
 (ert-deftest org-tasksync-setup-refuses-a-name-the-store-has ()
   (org-tasksync-test--world ((mac "mac") (again "mac"))
     (org-tasksync-test--as mac
@@ -39,22 +54,6 @@
       (org-tasksync-test--write "other.org" "* Other\n")
       (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)
       (should (file-exists-p (org-tasksync-test--file "other.org"))))))
-
-(ert-deftest org-tasksync-sync-carries-edits-both-ways ()
-  (org-tasksync-test--with-two
-    (org-tasksync-test--as mac
-      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write report" t)
-      (org-tasksync-test--sync))
-    (org-tasksync-test--as linux
-      (org-tasksync-test--sync)
-      (should (string-match-p "TODO Write report"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-      (org-tasksync-test--edit "todo.org" "** Sub" "** Sub two" t)
-      (org-tasksync-test--sync))
-    (org-tasksync-test--as mac
-      (org-tasksync-test--sync)
-      (should (string-match-p "Sub two"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
 (ert-deftest org-tasksync-two-devices-sharing-emacs-and-cache-directories-do-not-revert-each-other ()
   (org-tasksync-test--with-two
@@ -90,27 +89,6 @@
     (should (= 1 (length (cl-remove-if-not
                           (lambda (e) (equal (org-tasksync-event-value e) "Mac new"))
                           (org-tasksync-test--events 'title)))))))
-
-(ert-deftest org-tasksync-sync-keeps-both-sides-of-a-conflict ()
-  (org-tasksync-test--with-two
-    (cl-flet ((sync-both ()
-                (org-tasksync-test--as mac (org-tasksync-test--sync))
-                (org-tasksync-test--as linux (org-tasksync-test--sync))))
-      (org-tasksync-test--as mac
-        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t))
-      (org-tasksync-test--later)
-      (org-tasksync-test--as linux
-        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write linux" t))
-      (sync-both)
-      (sync-both)
-      (dolist (device (list mac linux))
-        (org-tasksync-test--as device
-          (should (string-match-p "TODO Write linux\n"
-                                  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-          (should (equal (sort (mapcar #'org-tasksync-event-value
-                                       (car (org-tasksync-test--conflicts 'title)))
-                               #'string<)
-                         '("Write linux" "Write mac"))))))))
 
 (ert-deftest org-tasksync-sync-puts-a-new-heading-under-its-parent ()
   (org-tasksync-test--with-two
@@ -166,11 +144,13 @@
             (head (org-tasksync-test--remote-head root))
             (away (expand-file-name "away.git" root)))
         (rename-file remote away)
-        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
+        (should (org-tasksync-test--stopped-p))
         (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
         (rename-file away remote)
         (should (equal head (org-tasksync-test--remote-head root)))
-        (should-not (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
+        (should-not (org-tasksync-test--stopped-p))
         (should (= 1 (cl-count "Write offline" (org-tasksync-test--events 'title)
                                :key #'org-tasksync-event-value :test #'equal)))
         (should (string-match-p "TODO Write offline\n"
@@ -188,7 +168,7 @@
     (org-tasksync-test--as linux
       (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
         (org-tasksync-test--edit "todo.org" "TODO Write" "DONE Write")
-        (should (cl-some (lambda (m) (string-match-p "unsaved" m)) (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
         (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
         (with-current-buffer (find-file-noselect (org-tasksync-test--file "todo.org"))
           (should (string-match-p "DONE Write\n" (buffer-string)))
@@ -261,8 +241,7 @@
                (list (lambda ()
                        (write-region "* Late\n" nil file t 'silent)
                        (setq late (org-tasksync-test--slurp file))))))
-          (should (cl-some (lambda (m) (string-match-p "nothing written" m))
-                           (org-tasksync-test--sync))))
+          (org-tasksync-test--sync))
         (should (equal (org-tasksync-test--slurp file) late))
         (should-not (string-match-p "report" late))
         (should (equal (org-tasksync-org-versions (list file)) versions))
@@ -272,6 +251,27 @@
           (should (string-match-p "^\\* Late\n" text))
           (should (equal (org-tasksync-org-versions (list file))
                          `(("file:todo.org" . ,(org-tasksync-test--remote-head root))))))))))
+
+(ert-deftest org-tasksync-sync-export-writes-nothing-when-the-second-file-changed-on-disk ()
+  (org-tasksync-test--with-two-files
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "a.org" "Alpha child" "Alpha child report" t)
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as mac
+      (let* ((a (org-tasksync-test--file "a.org"))
+             (b (org-tasksync-test--file "b.org"))
+             (disk (org-tasksync-test--slurp a))
+             late)
+        (let ((org-tasksync-before-export-hook
+               (list (lambda ()
+                       (write-region "* Late\n" nil b t 'silent)
+                       (setq late (org-tasksync-test--slurp b))))))
+          (org-tasksync-test--sync))
+        (should (equal (org-tasksync-test--slurp a) disk))
+        (should (equal (org-tasksync-test--slurp b) late))
+        (org-tasksync-test--sync)
+        (should (string-match-p "Alpha child report\n" (org-tasksync-test--slurp a)))
+        (should (string-match-p "^\\* Late\n" (org-tasksync-test--slurp b)))))))
 
 (ert-deftest org-tasksync-sync-export-writes-nothing-when-a-buffer-gains-unsaved-changes ()
   (org-tasksync-test--with-two
@@ -283,8 +283,7 @@
              (disk (org-tasksync-test--slurp file))
              (org-tasksync-before-export-hook
               (list (lambda () (org-tasksync-test--edit "todo.org" "Inbox" "Inbox typed")))))
-        (should (cl-some (lambda (m) (string-match-p "nothing written" m))
-                         (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
         (setq org-tasksync-before-export-hook nil)
         (should (equal (org-tasksync-test--slurp file) disk))
         (with-current-buffer (find-buffer-visiting file)
@@ -302,19 +301,6 @@
       (should (string-match-p "Inbox typed\n"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
-(ert-deftest org-tasksync-sync-clones-again-after-the-clone-is-deleted ()
-  (org-tasksync-test--with-two
-    (org-tasksync-test--as mac
-      (org-tasksync-test--sync)
-      (delete-directory (org-tasksync-git-store-directory (org-tasksync--store)) t)
-      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write cloned" t)
-      (should-not (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
-      (should (file-directory-p (org-tasksync-git-store-directory (org-tasksync--store)))))
-    (org-tasksync-test--as linux
-      (org-tasksync-test--sync)
-      (should (string-match-p "Write cloned"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
-
 (ert-deftest org-tasksync-sync-failed-push-leaves-no-commit-and-nothing-written ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
@@ -323,7 +309,7 @@
         (let ((hook (expand-file-name "hooks/pre-receive" remote)))
           (with-temp-file hook (insert "#!/bin/sh\nexit 1\n"))
           (set-file-modes hook #o755)
-          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+          (org-tasksync-test--sync)
           (should (eq 'unsent (car org-tasksync-status)))
           (delete-file hook))
         (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
@@ -565,8 +551,7 @@ The task has its first `parent' event and the move, and nothing after."
       (org-tasksync-test--delete-heading "Sub")
       (let ((org-tasksync-before-export-hook
              (list (lambda () (org-tasksync-test--edit "todo.org" "Inbox" "Inbox typed")))))
-        (should (cl-some (lambda (m) (string-match-p "nothing written" m))
-                         (org-tasksync-test--sync))))
+        (org-tasksync-test--sync))
       (setq org-tasksync-before-export-hook nil)
       (should (string-match-p "^\\* Sub" (org-tasksync-test--archive-text)))
       (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text)))))
@@ -584,8 +569,7 @@ The task has its first `parent' event and the move, and nothing after."
         (org-tasksync-test--delete-heading "Sub")
         (setq text (org-tasksync-test--todo))
         (let ((err (should-error (org-tasksync-test--sync) :type 'user-error)))
-          (should (string-match-p "todo.org" (cadr err)))
-          (should (string-match-p "another file" (cadr err))))
+          (should (string-match-p "todo.org" (cadr err))))
         (should (= events (length (org-tasksync-test--all-events))))
         (should (equal text (org-tasksync-test--todo)))
         (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)))))

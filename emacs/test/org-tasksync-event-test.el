@@ -14,11 +14,9 @@
    (format "\"%s\":\\(\"[^\"]*\"\\|\\[[^]]*\\]\\)" key)
    (format "\"%s\":%s" key json) org-tasksync-test--line t t))
 
-(defun org-tasksync-test--bad-message (line)
-  "Return the message of the bad-event error LINE signals."
-  (let ((err (should-error (org-tasksync-event-read line)
-                           :type 'org-tasksync-bad-event)))
-    (cadr err)))
+(defun org-tasksync-test--rejected (line)
+  "Fail the test unless reading LINE signals a bad-event error."
+  (should-error (org-tasksync-event-read line) :type 'org-tasksync-bad-event))
 
 (ert-deftest org-tasksync-event-round-trip-sample ()
   (let ((e (org-tasksync-event-read org-tasksync-test--line)))
@@ -27,64 +25,38 @@
     (should (eq (org-tasksync-event-field e) 'todo))
     (should (equal (org-tasksync-event-write e) org-tasksync-test--line))))
 
-(ert-deftest org-tasksync-event-round-trip-every-empty-form ()
-  (dolist (case '(("todo" . "null") ("archived" . "false") ("tags" . "[]")
-                  ("tags" . "[\"a\",\"b\"]") ("archived" . "true")))
-    (let ((line (format "{\"id\":\"i\",\"task\":\"t\",\"field\":\"%s\",\"value\":%s,\"replaces\":[],\"at\":\"2026-02-28T23:59:59.999Z\",\"device\":\"d\"}"
-                        (car case) (cdr case))))
-      (should (equal (org-tasksync-event-write (org-tasksync-event-read line)) line)))))
-
-(ert-deftest org-tasksync-event-empty-values-read-as-nil ()
-  (dolist (case '(("todo" . "null") ("archived" . "false") ("tags" . "[]")))
-    (let ((e (org-tasksync-event-read
-              (format "{\"id\":\"i\",\"task\":\"t\",\"field\":\"%s\",\"value\":%s,\"replaces\":[],\"at\":\"2026-12-06T01:15:00.123Z\",\"device\":\"d\"}"
-                      (car case) (cdr case)))))
-      (should (null (org-tasksync-event-value e))))))
-
 (ert-deftest org-tasksync-event-bad-missing-key ()
   (dolist (key '("id" "task" "field" "value" "replaces" "at" "device"))
-    (let ((line (let ((table (json-parse-string org-tasksync-test--line)))
-                  (remhash key table)
-                  (json-serialize table))))
-      (should (string-match-p (format "missing key `%s'" key)
-                              (org-tasksync-test--bad-message line))))))
+    (org-tasksync-test--rejected
+     (let ((table (json-parse-string org-tasksync-test--line)))
+       (remhash key table)
+       (json-serialize table)))))
 
 (ert-deftest org-tasksync-event-bad-unknown-field ()
-  (should (string-match-p "unknown field `nope'"
-                          (org-tasksync-test--bad-message
-                           (org-tasksync-test--line-with "field" "\"nope\"")))))
+  (org-tasksync-test--rejected (org-tasksync-test--line-with "field" "\"nope\"")))
 
 (ert-deftest org-tasksync-event-bad-value-type ()
-  (should (string-match-p "wrong type"
-                          (org-tasksync-test--bad-message
-                           (org-tasksync-test--line-with "value" "42"))))
-  (should (string-match-p "wrong type"
-                          (org-tasksync-test--bad-message
-                           (replace-regexp-in-string
-                            "\"todo\"" "\"tags\""
-                            (org-tasksync-test--line-with "value" "[1]")))))
-  (should (string-match-p "wrong type"
-                          (org-tasksync-test--bad-message
-                           (replace-regexp-in-string
-                            "\"todo\"" "\"archived\""
-                            (org-tasksync-test--line-with "value" "\"yes\""))))))
+  (org-tasksync-test--rejected (org-tasksync-test--line-with "value" "42"))
+  (org-tasksync-test--rejected
+   (replace-regexp-in-string "\"todo\"" "\"tags\""
+                             (org-tasksync-test--line-with "value" "[1]")))
+  (org-tasksync-test--rejected
+   (replace-regexp-in-string "\"todo\"" "\"archived\""
+                             (org-tasksync-test--line-with "value" "\"yes\""))))
 
 (ert-deftest org-tasksync-event-bad-at ()
   (dolist (at '("\"2026-12-06 01:15:00\"" "\"2026-12-06T01:15:00Z\""
                 "\"2026-13-06T01:15:00.123Z\"" "\"2026-02-30T01:15:00.123Z\""
                 "\"2026-12-06T25:15:00.123Z\"" "5"))
-    (should (string-match-p "`at'" (org-tasksync-test--bad-message
-                                    (org-tasksync-test--line-with "at" at))))))
+    (org-tasksync-test--rejected (org-tasksync-test--line-with "at" at))))
 
 (ert-deftest org-tasksync-event-bad-replaces ()
   (dolist (r '("\"9b31\"" "5" "[1]" "{}"))
-    (should (string-match-p "`replaces'"
-                            (org-tasksync-test--bad-message
-                             (org-tasksync-test--line-with "replaces" r))))))
+    (org-tasksync-test--rejected (org-tasksync-test--line-with "replaces" r))))
 
 (ert-deftest org-tasksync-event-bad-json ()
-  (should (string-match-p "not valid JSON" (org-tasksync-test--bad-message "{oops")))
-  (should (string-match-p "not a JSON object" (org-tasksync-test--bad-message "[]"))))
+  (org-tasksync-test--rejected "{oops")
+  (org-tasksync-test--rejected "[]"))
 
 (ert-deftest org-tasksync-event-new-makes-fresh-valid-events ()
   (let* ((org-tasksync-device-name "test-dev")

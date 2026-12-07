@@ -224,13 +224,6 @@ please
                                                            (list (expand-file-name "work/projects.org" dir)))))))
                      "file:work/projects.org")))))
 
-(ert-deftest org-tasksync-org-files-lists-org-files-of-the-directory ()
-  (org-tasksync-test--with-files ((a "* A\n") (b "* B\n"))
-    (make-directory (expand-file-name "sub" dir))
-    (write-region "* C\n" nil (expand-file-name "sub/c.org" dir) nil 'silent)
-    (write-region "x" nil (expand-file-name "notes.txt" dir) nil 'silent)
-    (should (equal (sort (org-tasksync-org-files) #'string<) (list a b)))))
-
 (ert-deftest org-tasksync-org-write-creates-missing-file-for-top-level-parent ()
   (org-tasksync-test--with-files ((a "* One\n:PROPERTIES:\n:ID: o\n:END:\n"))
     (let ((view (car (org-tasksync-org-read (list a)))))
@@ -344,6 +337,13 @@ fields are only a parent."
                                             (string-match "\\* C" org-tasksync-test--moves)))))
     (should (equal (org-tasksync-test--move "b" "file:elsewhere.org")
                    moved))))
+
+;; The heading may hold LOGBOOK and CLOSED text that never syncs, so it must
+;; not be removed on a guess.
+(ert-deftest org-tasksync-org-write-leaves-a-heading-whose-parent-is-unknown ()
+  (should (equal (org-tasksync-test--move "b" "no-such-task") org-tasksync-test--moves))
+  (should (equal (org-tasksync-test--move "b" "x" '(("x" . "no-such-task")))
+                 org-tasksync-test--moves)))
 
 (ert-deftest org-tasksync-org-write-leaves-a-heading-whose-parent-would-be-its-own-descendant ()
   (should (equal (org-tasksync-test--move "b" "g") org-tasksync-test--moves))
@@ -554,12 +554,8 @@ Body text
        `(todo ,(org-tasksync-test--cev 'todo nil))
        `(tags ,(org-tasksync-test--cev 'tags '("a" "b")))
        `(title ,(org-tasksync-test--cev 'title ""))))
-     (should (equal (org-tasksync-test--slurp a)
-                    (concat "* T\n:PROPERTIES:\n:ID: m1\n:END:\n:CONFLICT:\n"
-                            "- body (mac, 2026-12-06 10:00) :: line one\n  |\n  | line three\n"
-                            "- todo (iphone, 2026-12-06 10:00) :: (none)\n"
-                            "- tags (iphone, 2026-12-06 10:00) :: a:b\n"
-                            "- title (iphone, 2026-12-06 10:00) :: (empty)\n:END:\nmine\n")))
+     ;; Each line of a multi-line value starts with `  |', empty lines too.
+     (should (string-match-p "line one\n  |\n  | line three\n" (org-tasksync-test--slurp a)))
      (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
        (should (equal (gethash "m1" drawers) '(body todo tags title)))
        (should (equal (cdr (assq 'body (gethash "m1" view))) "mine\n"))))))

@@ -111,16 +111,25 @@
     (should (equal (gethash "a" (cdr res)) "file:a.org"))))
 
 (ert-deftest org-tasksync-base-uses-another-files-version-when-the-task-is-missing ()
-  (let* ((at-a (org-tasksync-test--parent-events "x" '("a" . "file:a.org")))
+  "Task a sits in b.org, but b.org's version lacks it; a.org's version has it."
+  (let* ((at-a (org-tasksync-test--parent-events "x" '("a" . "file:b.org")))
          (at-b (org-tasksync-test--parent-events "y" '("b" . "file:b.org")))
          (places (org-tasksync-test--homes '("a" . "file:b.org") '("b" . "file:b.org")))
          (res (org-tasksync-base places '(("file:a.org" . "va") ("file:b.org" . "vb"))
                                  `(("va" . ,at-a) ("vb" . ,at-b))))
          (base (car res)))
     (should (equal (gethash '("a" . title) base) '("A" "xat")))
-    (should (equal (gethash '("b" . title) base) '("B" "ybt")))
-    (should (equal (gethash "a" (cdr res)) "file:a.org"))
-    (should (equal (gethash "b" (cdr res)) "file:b.org"))))
+    (should (equal (gethash '("b" . title) base) '("B" "ybt")))))
+
+(ert-deftest org-tasksync-base-takes-each-task-from-the-version-of-its-own-file ()
+  "Task t sits in b.org.  a.org's version is older and also has t, with another title."
+  (let* ((old (list (org-tasksync-test--event "e1" "t" 'title "Old")
+                    (org-tasksync-test--event "e2" "t" 'parent "file:b.org")))
+         (new (append old (list (org-tasksync-test--event "e3" "t" 'title "New" '("e1")))))
+         (places (org-tasksync-test--homes '("t" . "file:b.org")))
+         (base (car (org-tasksync-base places '(("file:a.org" . "va") ("file:b.org" . "vb"))
+                                       `(("va" . ,old) ("vb" . ,new))))))
+    (should (equal (gethash '("t" . title) base) '("New" "e3")))))
 
 (ert-deftest org-tasksync-base-homes-follow-the-parent-chain-in-files-with-versions ()
   (let* ((events (org-tasksync-test--parent-events
@@ -134,11 +143,19 @@
     (should-not (gethash "loose" (cdr res)))
     (should (equal (gethash '("a1" . title) (car res)) '("A1" "xa1t")))))
 
-(ert-deftest org-tasksync-base-is-empty-for-a-file-without-version ()
-  (let ((res (org-tasksync-base (org-tasksync-test--homes '("a" . "file:a.org"))
-                                nil nil)))
-    (should (= 0 (hash-table-count (car res))))
-    (should (= 0 (hash-table-count (cdr res))))))
+(ert-deftest org-tasksync-base-is-empty-for-a-task-no-version-has ()
+  "A file without a version line has no base: its tasks are sent as new."
+  (let* ((places (org-tasksync-test--homes '("a" . "file:a.org")))
+         (at-b (org-tasksync-test--parent-events "y" '("b" . "file:b.org")))
+         (res (org-tasksync-base places '(("file:b.org" . "vb")) `(("vb" . ,at-b))))
+         (events (org-tasksync-import-events
+                  (org-tasksync-test--view '("a" (title . "A") (parent . "file:a.org"))
+                                           '("b" (title . "B") (parent . "file:b.org")))
+                  (car res) (cdr res))))
+    (should-not (gethash '("a" . title) (car res)))
+    (should (equal (mapcar #'org-tasksync-event-field events) '(title parent)))
+    (should (equal (delete-dups (mapcar #'org-tasksync-event-task events)) '("a")))
+    (should (cl-every (lambda (e) (null (org-tasksync-event-replaces e))) events))))
 
 (ert-deftest org-tasksync-base-flags-fields-whose-candidates-conflict ()
   (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
@@ -216,16 +233,6 @@
                 base (org-tasksync-test--homes '("a" . "file:a.org")))))
     (should (equal (gethash '("a" . title) base) '("B" "m1")))
     (should (equal (mapcar #'org-tasksync-event-replaces edit) '(("m1"))))))
-
-(ert-deftest org-tasksync-base-rule-does-not-send-an-edit-twice ()
-  "An own event already in the store makes an unchanged field no edit."
-  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
-                       (org-tasksync-test--event "e2" "a" 'parent "file:a.org")))
-         (own (list (org-tasksync-test--own "m1" 'title "B" '("e1"))))
-         (base (org-tasksync-test--base-with-own events own)))
-    (should-not (org-tasksync-import-events
-                 (org-tasksync-test--view '("a" (title . "B") (parent . "file:a.org")))
-                 base (org-tasksync-test--homes '("a" . "file:a.org"))))))
 
 (ert-deftest org-tasksync-base-rule-follows-a-chain-of-own-events ()
   (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")))

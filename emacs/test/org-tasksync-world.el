@@ -29,6 +29,18 @@
       (with-current-buffer b (set-buffer-modified-p nil))
       (kill-buffer b))))
 
+(defun org-tasksync-test--end-job ()
+  "End a sync that a failed test left running, so it cannot fail later tests."
+  (when-let* ((job org-tasksync--job))
+    (setq org-tasksync--job nil)
+    (when-let* ((process (org-tasksync--job-process job)))
+      (when (process-live-p process) (kill-process process))
+      (when (buffer-live-p (process-buffer process))
+        (kill-buffer (process-buffer process))))
+    (when-let* ((file (org-tasksync--job-events-file job)))
+      (ignore-errors (delete-file file))))
+  (setq org-tasksync--again nil))
+
 (defmacro org-tasksync-test--world (devices &rest body)
   "Run BODY with a bare repository as the remote and the DEVICES.
 Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
@@ -52,6 +64,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
            (org-tasksync-test--git root "init" "--quiet" "--bare" "-b" "main" remote)
            ,@(mapcar (lambda (d) `(make-directory (plist-get ,(car d) :org) t)) devices)
            ,@body)
+       (org-tasksync-test--end-job)
        (org-tasksync-test--kill-org-buffers)
        (delete-directory root t))))
 
@@ -126,9 +139,9 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
   "Wait so the next event has a later `at'."
   (sleep-for 0.01))
 
-(defun org-tasksync-test--stopped-p (messages)
-  "Return non-nil when MESSAGES say the sync stopped."
-  (cl-some (lambda (m) (string-match-p "sync stopped" m)) messages))
+(defun org-tasksync-test--stopped-p ()
+  "Return non-nil when the last sync ended without a write: stopped or unsent."
+  (and (memq (car org-tasksync-status) '(stopped unsent)) t))
 
 (defun org-tasksync-test--remote-head (root)
   "Return the commit the remote's main branch points at, given ROOT."
