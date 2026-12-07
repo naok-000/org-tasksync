@@ -178,19 +178,31 @@
           (org-tasksync-auto-test--quiet-wait)
           (should (= 2 n)))))))
 
-(ert-deftest org-tasksync-auto-the-timer-asks-for-a-sync-every-interval ()
+(ert-deftest org-tasksync-auto-the-timer-asks-for-syncs-until-the-mode-is-off ()
+  "The interval timer starts syncs while the mode is on, and none once it is off.
+A tick that comes while a sync runs makes one more sync after it, so the
+count reaches 3 however long a sync takes."
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
       (let ((org-tasksync-auto-sync-delay 0.05)
-            (org-tasksync-auto-sync-interval 0.4))
+            (org-tasksync-auto-sync-interval 0.2))
         (unwind-protect
             (org-tasksync-auto-test--counting n
-              (org-tasksync-auto-sync-mode 1)
-              (org-tasksync-wait)
-              (should (= 1 n))
               (org-tasksync-test--quiet
-               (lambda () (while (< n 3) (sleep-for 0.1) (org-tasksync-wait))))
-              (should (>= n 3)))
+               (lambda ()
+                 ;; Turning the mode on makes one sync; the timer makes the rest.
+                 (org-tasksync-auto-sync-mode 1)
+                 (let ((deadline (+ (float-time) 30)))
+                   (while (and (< n 3) (< (float-time) deadline))
+                     (accept-process-output nil 0.05)))
+                 (should (>= n 3))
+                 (org-tasksync-auto-sync-mode -1)
+                 ;; A timer left running keeps a sync going, so this errors.
+                 (org-tasksync-wait 30)
+                 (let ((off n))
+                   (sleep-for (* 5 org-tasksync-auto-sync-interval))
+                   (org-tasksync-wait)
+                   (should (= off n))))))
           (org-tasksync-auto-sync-mode -1))))))
 
 (ert-deftest org-tasksync-auto-turning-the-mode-off-cancels-timers-and-hooks ()
