@@ -590,6 +590,36 @@ The task has its first `parent' event and the move, and nothing after."
         (should (equal text (org-tasksync-test--todo)))
         (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)))))
 
+(ert-deftest org-tasksync-sync-stops-on-a-drawer-below-the-heading-and-keeps-the-id ()
+  (org-tasksync-test--world ((mac "mac"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" "* TODO Buy milk\n:PROPERTIES:\n:ID: 1234\n:END:\n")
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      (org-tasksync-test--write "a.org" "* Call mom\n")
+      (org-tasksync-test--edit "todo.org" "Buy milk\n" "Buy milk\nsome text typed here\n" t)
+      (let* ((todo (org-tasksync-test--todo))
+             (line (1+ (cl-count ?\n (substring todo 0 (string-search ":PROPERTIES:" todo)))))
+             (events (length (org-tasksync-test--all-events))))
+        (should-error (org-tasksync-test--sync) :type 'user-error)
+        (should (eq 'stopped (car org-tasksync-status)))
+        (let ((message (cadr org-tasksync-status)))
+          (should (string-search "todo.org" message))
+          (should (string-search "Buy milk" message))
+          (should (string-match-p (format "\\b%d\\b" line)
+                                  (replace-regexp-in-string "[^ ]*todo\\.org" "" message))))
+        (should (equal todo (org-tasksync-test--todo)))
+        (should (equal "* Call mom\n" (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+        (should (= events (length (org-tasksync-test--all-events)))))
+      (org-tasksync-test--edit "todo.org" "some text typed here\n" "" t)
+      (org-tasksync-test--edit "todo.org" ":END:\n" ":END:\nsome text typed here\n" t)
+      (org-tasksync-test--sync)
+      (should (equal '("1234") (org-tasksync-test--ids (org-tasksync-test--todo))))
+      (should-not (cl-find t (org-tasksync-test--events 'archived) :key #'org-tasksync-event-value))
+      (should (equal '("1234") (mapcar #'org-tasksync-event-task
+                                       (cl-remove "Buy milk" (org-tasksync-test--events 'title)
+                                                  :key #'org-tasksync-event-value
+                                                  :test-not #'equal)))))))
+
 
 (defun org-tasksync-test--todo ()
   "Return the text of todo.org of the current device."
