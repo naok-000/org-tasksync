@@ -252,6 +252,27 @@
           (should (equal (org-tasksync-org-versions (list file))
                          `(("file:todo.org" . ,(org-tasksync-test--remote-head root))))))))))
 
+(ert-deftest org-tasksync-sync-export-writes-nothing-when-the-second-file-changed-on-disk ()
+  (org-tasksync-test--with-two-files
+    (org-tasksync-test--as linux
+      (org-tasksync-test--edit "a.org" "Alpha child" "Alpha child report" t)
+      (org-tasksync-test--sync))
+    (org-tasksync-test--as mac
+      (let* ((a (org-tasksync-test--file "a.org"))
+             (b (org-tasksync-test--file "b.org"))
+             (disk (org-tasksync-test--slurp a))
+             late)
+        (let ((org-tasksync-before-export-hook
+               (list (lambda ()
+                       (write-region "* Late\n" nil b t 'silent)
+                       (setq late (org-tasksync-test--slurp b))))))
+          (org-tasksync-test--sync))
+        (should (equal (org-tasksync-test--slurp a) disk))
+        (should (equal (org-tasksync-test--slurp b) late))
+        (org-tasksync-test--sync)
+        (should (string-match-p "Alpha child report\n" (org-tasksync-test--slurp a)))
+        (should (string-match-p "^\\* Late\n" (org-tasksync-test--slurp b)))))))
+
 (ert-deftest org-tasksync-sync-export-writes-nothing-when-a-buffer-gains-unsaved-changes ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
