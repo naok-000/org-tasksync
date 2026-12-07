@@ -345,6 +345,13 @@ fields are only a parent."
     (should (equal (org-tasksync-test--move "b" "file:elsewhere.org")
                    moved))))
 
+;; The heading may hold LOGBOOK and CLOSED text that never syncs, so it must
+;; not be removed on a guess.
+(ert-deftest org-tasksync-org-write-leaves-a-heading-whose-parent-is-unknown ()
+  (should (equal (org-tasksync-test--move "b" "no-such-task") org-tasksync-test--moves))
+  (should (equal (org-tasksync-test--move "b" "x" '(("x" . "no-such-task")))
+                 org-tasksync-test--moves)))
+
 (ert-deftest org-tasksync-org-write-leaves-a-heading-whose-parent-would-be-its-own-descendant ()
   (should (equal (org-tasksync-test--move "b" "g") org-tasksync-test--moves))
   (should (equal (org-tasksync-test--move "b" "b") org-tasksync-test--moves)))
