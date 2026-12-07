@@ -27,4 +27,6 @@ Preconditions: the baseline of `README.md`, but launched with a short timer so t
 - `wait.sh` waits for a sync that is running, not for one that a timer has not started yet; give it the seconds to sleep first.
 - A sync a trigger starts says nothing in the echo area; look at the mode line, or `look.sh "$RUN" mac 'org-tasksync-status'`.
 - `launch.sh` sets `org-tasksync-auto-sync-interval` from `OTS_AUTO_INTERVAL` (default 300). Keep it above the time one sync takes.
-- `auto-offline` was written from the code and has not been driven yet.
+- Driven at unit 9 with a 10 second timer: `auto-save`, `auto-pull` and `auto-offline` matched what Emacs showed, with `wait.sh` seconds 6, 14 and 6 then 40. `auto-typing` is covered by ERT only.
+- With the store moved away, a timer run on the offline device keeps `TS↑1` and does not touch the buffer; the mode line returns to `TS✓` on the first timer run after the store is back.
+- The baseline needs the setup steps of `setup.md`, then `M-x org-tasksync-auto-sync-mode` on each device; enabling the mode starts one sync at once.
