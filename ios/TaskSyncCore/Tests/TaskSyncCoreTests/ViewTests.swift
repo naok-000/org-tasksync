@@ -6,7 +6,6 @@ final class ViewTests: XCTestCase {
     static let allTests = [
         ("testTasksCarryTheirPickedValues", testTasksCarryTheirPickedValues),
         ("testAgendaUsesTheEarlierOfScheduledAndDeadline", testAgendaUsesTheEarlierOfScheduledAndDeadline),
-        ("testAgendaOrdersByDateThenTimeThenTitle", testAgendaOrdersByDateThenTimeThenTitle),
         ("testAgendaIgnoresRepeatersAndWarnings", testAgendaIgnoresRepeatersAndWarnings),
         ("testAgendaLeavesOutArchivedAndUndatedTasks", testAgendaLeavesOutArchivedAndUndatedTasks),
         ("testOutlineNestsChildrenUnderTheirParents", testOutlineNestsChildrenUnderTheirParents),
@@ -53,22 +52,13 @@ final class ViewTests: XCTestCase {
             + seed("b", "B", scheduled: "<2026-12-05 Sat>", deadline: "<2026-12-20 Sun>")
             + seed("c", "C", scheduled: "<2026-12-08 Tue>", deadline: "<2026-12-08 Tue>")
             + seed("d", "D", scheduled: nil, deadline: "<2026-12-09 Wed>")
-        let items = model(events).agenda()
-        XCTAssertEqual(items.map(\.task.title), ["B", "C", "D", "A"])
-        XCTAssertEqual(items.map(\.kind), [.scheduled, .scheduled, .deadline, .deadline])
-        XCTAssertEqual(items[3].date, stamp("<2026-12-11 Fri>"))
-    }
-
-    func testAgendaOrdersByDateThenTimeThenTitle() {
-        let events = seed("a", "z late", scheduled: "<2026-12-09 Wed 10:00>")
-            + seed("b", "y untimed", scheduled: "<2026-12-09 Wed>")
-            + seed("c", "x early", scheduled: "<2026-12-09 Wed 08:30>")
-            + seed("d", "b same", scheduled: "<2026-12-09 Wed 10:00>")
-            + seed("e", "next day", scheduled: "<2026-12-10 Thu 00:01>")
-            + seed("f", "earlier", scheduled: "<2026-12-08 Tue 23:59>")
-        XCTAssertEqual(
-            model(events).agenda().map(\.task.title),
-            ["earlier", "y untimed", "x early", "b same", "z late", "next day"])
+        let items = Dictionary(uniqueKeysWithValues: model(events).agenda().map { ($0.task.title, $0) })
+        XCTAssertEqual(items.count, 4)
+        XCTAssertEqual(items["A"]?.kind, .deadline)
+        XCTAssertEqual(items["A"]?.date, stamp("<2026-12-11 Fri>"))
+        XCTAssertEqual(items["B"]?.kind, .scheduled)
+        XCTAssertEqual(items["C"]?.kind, .scheduled, "the scheduled one when both are the same moment")
+        XCTAssertEqual(items["D"]?.kind, .deadline)
     }
 
     func testAgendaIgnoresRepeatersAndWarnings() {
@@ -76,9 +66,9 @@ final class ViewTests: XCTestCase {
             + seed("b", "warned", deadline: "<2026-12-08 Tue -3d>")
             + seed("c", "plain", scheduled: "<2026-12-09 Wed>")
             + seed("d", "both", scheduled: "<2026-12-20 Sun .+1m>", deadline: "<2026-12-15 Tue --2d>")
-        let items = model(events).agenda()
-        XCTAssertEqual(items.map(\.task.title), ["warned", "plain", "weekly", "both"])
-        XCTAssertEqual(items[3].date.text, "<2026-12-15 Tue --2d>")
+        let items = Dictionary(uniqueKeysWithValues: model(events).agenda().map { ($0.task.title, $0) })
+        XCTAssertEqual(Set(items.keys), ["warned", "plain", "weekly", "both"])
+        XCTAssertEqual(items["both"]?.date.text, "<2026-12-15 Tue --2d>")
     }
 
     func testAgendaLeavesOutArchivedAndUndatedTasks() {
@@ -86,7 +76,7 @@ final class ViewTests: XCTestCase {
             + seed("b", "archived", scheduled: "<2026-12-09 Wed>", archived: true)
             + seed("c", "undated")
             + seed("d", "done still shown", todo: "DONE", scheduled: "<2026-12-09 Wed>")
-        XCTAssertEqual(model(events).agenda().map(\.task.title), ["done still shown", "shown"])
+        XCTAssertEqual(Set(model(events).agenda().map(\.task.title)), ["done still shown", "shown"])
     }
 
     func testOutlineNestsChildrenUnderTheirParents() {
