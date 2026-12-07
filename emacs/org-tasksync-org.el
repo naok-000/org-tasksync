@@ -538,13 +538,34 @@ buffer gaining unsaved changes."
            for reader = (org-tasksync-field-reader field)
            when reader collect (cons (org-tasksync-field-symbol field) (funcall reader))))
 
+(defun org-tasksync-org--check-drawers (files)
+  "Signal a `user-error' when a heading of FILES has no `:ID:' but a drawer below.
+The drawer is a `:PROPERTIES:' line in the body.  Org reads only a drawer
+right under the heading, so the heading would get a new ID and its task would
+be replaced by a copy."
+  (dolist (file files)
+    (when (file-exists-p file)
+      (with-current-buffer (org-tasksync-org--buffer file)
+        (org-tasksync-org--map-headings
+         (lambda ()
+           (when-let* (((not (org-tasksync-org--id)))
+                       (bounds (org-tasksync-org--body-bounds))
+                       (line (save-excursion
+                               (goto-char (car bounds))
+                               (and (re-search-forward "^[ \t]*:PROPERTIES:[ \t]*$" (cdr bounds) t)
+                                    (line-number-at-pos)))))
+             (user-error "%s, line %d: the :PROPERTIES: drawer of \"%s\" is not right under its heading, so Org cannot read the task ID; move the drawer right under the heading"
+                         file line (org-tasksync-org--read-title)))))))))
+
 (defun org-tasksync-org-read (files)
   "Return (VIEW PLACES DRAWERS) for FILES, a list of file names.
 VIEW maps each task ID to an alist of (FIELD . VALUE).  PLACES maps each task
 ID to the `file:NAME' of the file it sits in.  DRAWERS maps each task ID whose
 CONFLICT drawer has items to the fields that have an item.  A heading without
 `:ID:' gets a new one first, and the buffer is saved if it had no unsaved
-changes before."
+changes before.  A heading without `:ID:' whose body has a `:PROPERTIES:' line
+signals a `user-error' before any file changes."
+  (org-tasksync-org--check-drawers files)
   (let ((view (make-hash-table :test #'equal))
         (places (make-hash-table :test #'equal))
         (drawers (make-hash-table :test #'equal)))
