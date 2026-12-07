@@ -75,7 +75,8 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
 
 (defun org-tasksync-test--sync ()
   "Sync, and return the messages."
-  (org-tasksync-test--quiet #'org-tasksync-sync))
+  (org-tasksync-test--quiet
+   (lambda () (org-tasksync-sync) (org-tasksync-wait))))
 
 (defun org-tasksync-test--file (name)
   "Return the path of NAME in the current device's org directory."
@@ -384,6 +385,9 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
                                  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))
       (should-not (cl-some (lambda (f) (org-tasksync-test--conflicts f))
                            '(title body todo priority tags scheduled deadline parent archived)))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write linux" t)
+        (org-tasksync-test--sync))
       (org-tasksync-test--as mac
         (drop-line)
         (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write changed" t)
@@ -392,7 +396,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
                               (mapcar #'org-tasksync-event-value
                                       (car (org-tasksync-test--conflicts 'title))))
                              #'string<)
-                       '("Write" "Write changed")))
+                       '("Write changed" "Write linux")))
         (should (string-match-p "TODO Write changed\n"
                                 (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))))
 
@@ -468,13 +472,12 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
     (org-tasksync-test--as mac
       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write lost" t)
       (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-        (cl-letf* ((orig (symbol-function 'org-tasksync-store--git))
-                   ((symbol-function 'org-tasksync-store--git)
-                    (lambda (store &rest args)
-                      (if (equal (car args) "push")
-                          (list 128 "" "fatal: unable to access remote")
-                        (apply orig store args)))))
-          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync))))
+        (let ((hook (expand-file-name "hooks/pre-receive" remote)))
+          (with-temp-file hook (insert "#!/bin/sh\nexit 1\n"))
+          (set-file-modes hook #o755)
+          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+          (should (eq 'unsent (car org-tasksync-status)))
+          (delete-file hook))
         (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
         (let ((dir (org-tasksync-git-store-directory (org-tasksync--store))))
           (should (equal "0" (string-trim (org-tasksync-test--git
