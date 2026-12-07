@@ -30,6 +30,21 @@
         (should (equal (org-tasksync-org-versions (list (org-tasksync-test--file "todo.org")))
                        `(("file:todo.org" . ,(org-tasksync-test--remote-head root)))))))))
 
+(ert-deftest org-tasksync-setup-keeps-unsaved-typing-in-the-backup ()
+  (org-tasksync-test--world ((mac "mac") (linux "linux"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" org-tasksync-test--tasks)
+      (org-tasksync-test--quiet #'org-tasksync-setup))
+    (org-tasksync-test--as linux
+      (org-tasksync-test--write "mine.org" "* Unrelated\n")
+      (org-tasksync-test--edit "mine.org" "Unrelated" "Unrelated typed")
+      (should (buffer-modified-p (find-buffer-visiting (org-tasksync-test--file "mine.org"))))
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      (let ((backups (directory-files org-directory t "\\`org-tasksync-backup-" t)))
+        (should (= (length backups) 1))
+        (should (equal (org-tasksync-test--slurp (expand-file-name "mine.org" (car backups)))
+                       "* Unrelated typed\n"))))))
+
 (ert-deftest org-tasksync-setup-refuses-a-name-the-store-has ()
   (org-tasksync-test--world ((mac "mac") (again "mac"))
     (org-tasksync-test--as mac
