@@ -1,13 +1,17 @@
 import XCTest
 
-/// One screenshot per screen and appearance, each test starting the app and
+/// Not tests of the app. These generate the screenshots CI uploads, and XCTest
+/// only runs them because it runs every `test` method. What the screens do is
+/// checked by the journey tests (`AgendaTests` and the others), not here.
+///
+/// One screenshot per screen and appearance, each method starting the app and
 /// navigating to its screen itself, so one broken screen hides no other. CI
 /// exports the attachments as `<screen>-<appearance>.png`, and the agenda at a
 /// large accessibility text size as `agenda-accessibility-light.png`.
 ///
-/// A test checks only that it reached its screen; what the screen does is the
-/// journey tests' job.
-final class ScreenshotTests: XCTestCase {
+/// A method waits only until its screen is up, so a screen that does not load
+/// still fails the run instead of producing an empty image.
+final class ScreenshotGenerators: XCTestCase {
     func testAgendaLight() { agenda("light") }
     func testAgendaDark() { agenda("dark") }
     func testAgendaAtAccessibilityTextSize() {
@@ -44,16 +48,16 @@ final class ScreenshotTests: XCTestCase {
 
     private func filtered(_ appearance: String) {
         let app = start(appearance)
-        app.chooseFilter("work.org")
-        app.chooseFilter("#仕事")
-        XCTAssertTrue(app.filterCapsule("#仕事").waitForExistence(timeout: 5))
+        app.chooseFile("work.org")
+        app.chooseTag("仕事")
+        XCTAssertTrue(app.tagChip.waitForExistence(timeout: 5))
         screenshot("agenda-filter-\(appearance)")
     }
 
     private func capture(_ appearance: String) {
         let app = start(appearance)
         app.buttons["capture"].tap()
-        let title = app.textFields["何をしますか？"]
+        let title = app.textFields["capture-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         title.typeText("電話をかける")
         app.segmentedControls.buttons["明日"].tap()
@@ -79,7 +83,7 @@ final class ScreenshotTests: XCTestCase {
         let app = start(appearance)
         app.openMenuEntry("ファイル別")
         XCTAssertTrue(app.navigationBars["ファイル別"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.task("ゴミ出し").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.task("ゴミ出し（資源）").waitForExistence(timeout: 5))
         screenshot("files-\(appearance)")
     }
 

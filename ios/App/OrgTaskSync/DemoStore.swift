@@ -82,7 +82,8 @@ private struct DemoData {
             "bulb", "電球を買う", in: home, priority: .b, tags: ["買い物", "家事", "急ぎ"],
             scheduled: stamp(1))
         task(
-            "year-end", "年末調整の書類", in: home, priority: .a, tags: ["手続き"], deadline: stamp(3),
+            "year-end", "年末調整の書類", in: home, priority: .a, tags: ["手続き", "仕事"],
+            deadline: stamp(3),
             body: "源泉徴収票と控除証明書をそろえる。")
         task("library", "本を返す", in: home, scheduled: stamp(5))
         task("photos", "写真を整理する", in: home)

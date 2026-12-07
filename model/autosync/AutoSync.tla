@@ -29,6 +29,9 @@
 (*  "design"         the design above                                     *)
 (*  "write-unsaved"  Write checks only the file on disk, not the buffer   *)
 (*  "stale-base"     Read always builds on the file's version             *)
+(*  "no-drawer"      Write shows only the value it writes, not the other  *)
+(*                   candidates, so the user never sees them              *)
+(*  "write-after-send"  Write is refused unless the sync sent something   *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -137,13 +140,14 @@ SyncSendFails ==
 SyncWrites ==
   /\ phase = "writing"
   /\ IF /\ job.read # -1
+        /\ (Variant = "write-after-send" => job.ev # {})
         /\ disk = job.read
         /\ Variant = "write-unsaved" \/ buffer = disk
      THEN /\ buffer' = Shown(clone).val
           /\ disk' = Shown(clone).val
           /\ version' = clone
           \* The :CONFLICT: drawer shows every other candidate.
-          /\ seen' = seen \cup Vals(Candidates(clone))
+          /\ seen' = IF Variant = "no-drawer" THEN seen \cup {Shown(clone).val} ELSE seen \cup Vals(Candidates(clone))
      ELSE UNCHANGED <<buffer, disk, version, seen>>
   /\ phase' = "idle"
   /\ UNCHANGED <<store, phone, clone, job, nextVal, nextId, written, typedOver>>
@@ -192,6 +196,7 @@ Fairness ==
   /\ WF_vars(PhonePushes) /\ WF_vars(PhonePulls)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
+SpecWF == Init /\ [][Next]_vars /\ WF_vars(EmacsUserSaves) /\ WF_vars(SyncReads) /\ WF_vars(SyncSends) /\ WF_vars(SyncWrites) /\ WF_vars(PhonePushes) /\ WF_vars(PhonePulls)
 
 (***************************************************************************)
 (* Rules                                                                   *)

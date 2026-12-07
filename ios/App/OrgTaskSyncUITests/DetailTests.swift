@@ -6,7 +6,7 @@ final class DetailTests: XCTestCase {
     private func open(_ title: String, in app: XCUIApplication) {
         XCTAssertTrue(app.task(title).waitForExistence(timeout: 10))
         app.task(title).tap()
-        XCTAssertTrue(app.navigationBars["タスク"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("detail-title").waitForExistence(timeout: 5))
     }
 
     /// The text field or editor that holds this text. A field that grows
@@ -20,8 +20,10 @@ final class DetailTests: XCTestCase {
     func testAnEditedTitleIsSavedWithoutAnySaveButton() {
         let app = launchApp()
         open("見積書を送る", in: app)
-        XCTAssertFalse(app.staticTexts["タイトルが端末ごとに違います"].exists, "no conflict on this task")
-        XCTAssertTrue(app.staticTexts["期限"].exists)
+        XCTAssertEqual(app.candidateButtons, 0, "no conflict on this task")
+        // The task has a deadline and no scheduled date.
+        XCTAssertTrue(app.buttons["add-date.scheduled"].exists)
+        XCTAssertFalse(app.buttons["add-date.deadline"].exists)
         let title = input(holding: "見積書を送る", in: app)
         XCTAssertTrue(title.exists)
         // Tap to the right of the text so the cursor lands at its end.
@@ -37,14 +39,17 @@ final class DetailTests: XCTestCase {
         let app = launchApp()
         XCTAssertTrue(app.task("会議室を予約").waitForExistence(timeout: 10))
         XCTAssertTrue(app.hasRow("会議室を予約", showing: "競合"))
-        app.task("会議室を予約").tap()
-        XCTAssertTrue(app.staticTexts["タイトルが端末ごとに違います"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["第2会議室を予約"].exists, "the older value is listed")
-        XCTAssertEqual(app.buttons.matching(identifier: "これにする").count, 2, "one button per candidate")
-        app.buttons.matching(identifier: "これにする").firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["タイトルが端末ごとに違います"].waitForNonExistence(timeout: 5), "the conflict is gone")
+        open("会議室を予約", in: app)
+        XCTAssertEqual(app.candidateButtons, 2, "one button per candidate")
+        // The older value is not the one shown: choosing it must change the title.
+        let older = app.buttons["choose.第2会議室を予約"]
+        XCTAssertTrue(older.exists, "the older value is listed")
+        older.tap()
+        XCTAssertTrue(older.waitForNonExistence(timeout: 5), "the conflict is gone")
+        XCTAssertEqual(app.candidateButtons, 0)
         app.goBack()
-        XCTAssertTrue(app.task("予約").waitForExistence(timeout: 5))
-        XCTAssertFalse(app.hasRow("予約", showing: "競合"), "the row no longer marks a conflict")
+        XCTAssertTrue(app.task("第2会議室を予約").waitForExistence(timeout: 5), "the chosen value is the title")
+        XCTAssertFalse(app.task("会議室を予約").exists, "the other value is not")
+        XCTAssertFalse(app.hasRow("第2会議室を予約", showing: "競合"), "the row no longer marks a conflict")
     }
 }

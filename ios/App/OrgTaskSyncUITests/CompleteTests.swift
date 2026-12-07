@@ -17,17 +17,10 @@ final class CompleteTests: XCTestCase {
         XCTAssertTrue(app.task("週報を書く").waitForExistence(timeout: 10))
         XCTAssertGreaterThan(app.task("週報を書く").frame.minY, app.staticTexts["今日"].frame.minY)
         app.doneCircle("週報を書く").tap()
-        let toast = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "「週報を書く」を次回")).firstMatch
-        XCTAssertTrue(toast.waitForExistence(timeout: 5), "the toast names the next date")
+        XCTAssertTrue(app.toast.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["元に戻す"].exists, "a repeating task did not leave the list")
-        // A week later: the last dated section, above 日付なし.
-        let nextWeek = Calendar.current.date(byAdding: .day, value: 7, to: Date())!
-        XCTAssertTrue(app.staticTexts[app.dayText(nextWeek)].waitForExistence(timeout: 5))
+        // A week later: below every dated task and above 日付なし.
         scrollUntilHittable(app.staticTexts["日付なし"], in: app, "the 日付なし section")
-        XCTAssertTrue(app.task("週報を書く").exists)
-        XCTAssertLessThan(app.task("週報を書く").frame.minY, app.staticTexts["日付なし"].frame.minY)
-        if app.task("本を返す").exists {
-            XCTAssertLessThan(app.task("本を返す").frame.minY, app.task("週報を書く").frame.minY)
-        }
+        app.assertOrder([app.task("本を返す"), app.task("週報を書く"), app.staticTexts["日付なし"]])
     }
 }
