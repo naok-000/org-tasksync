@@ -196,3 +196,19 @@ Write changes a visiting buffer that has no unsaved changes, also when it is on 
 - `org-tasksync-test--sync` calls `org-tasksync-sync` and then `org-tasksync-wait`, so the two-device tests run the real background path.
 - New ERT tests: the base rule as pure tests in `org-tasksync-diff-test.el`, one per broken variant of `model/autosync`: an edit made before a refused write and then edited again does not conflict, and the same edit after a sync stopped between send and write is not sent twice; a save during a sync makes exactly one more sync; the sync's own saves start no sync; typing during the send leaves the buffer untouched; a failed send shows `unsent` with the count and writes nothing.
 - The verify skill waits with `org-tasksync-wait` instead of relying on Emacs being idle, and gains a feature file for auto-sync: save in one device, see the other device's buffer change without a command.
+
+## Unit 9: changes not yet accepted
+
+Deviations the build made from the design above. None is accepted yet.
+
+- `org-tasksync--job` has three slots beyond the design: `events-file` (the file the child reads), `cloning` (the clone was missing, so nothing was read and one more sync follows the child), and `time` (the last successful sync when the job began, since `(syncing)` carries no time and `(unsent TIME ...)` needs one). After `(stopped MESSAGE)`, the time is lost until the next success.
+- `org-tasksync--again` is a plain flag. A command run while a sync is running sets `command-p` on the running job instead, so that job reports its outcome in the echo area.
+- `org-tasksync-base` takes this device's events as its optional fourth argument `OWN`; the caller filters `store-known` by device name.
+- `org-tasksync-store-batch-send` takes four positional arguments after `-f`: the store spec as printed Lisp, the device name, the cache directory and the events file. The work is in `org-tasksync-store--send`, which returns the exit status.
+- `org-tasksync-sync` still signals a `user-error` to its caller when the store is not set or an archive location is the file itself, as before, and also sets `(stopped MESSAGE)`. A trigger only sets the status.
+- The mode line shows `TS↑` without a number when the send failed with no edit waiting, for example a failed fetch.
+- `org-tasksync-wait` takes an optional TIMEOUT in seconds (default 120) and signals an error after it.
+- `org-tasksync--saving` is bound around the read, the archive copies, the write and setup's write, not inside `org-tasksync-org--save`, because `org-archive-subtree` saves buffers too.
+- A task with no version and an own creation event now builds on that event, as the base rule says. The test `org-tasksync-sync-after-deleting-the-version-line-makes-no-spurious-conflict` therefore expects a conflict only when another device also edited the field.
+- Tests: the shared two-device helpers moved to `emacs/test/org-tasksync-world.el`; the failed-push test makes the remote refuse pushes with a `pre-receive` hook, since a mock inside the test process cannot reach the child Emacs. `scripts/test.sh` takes about twice as long, as every sync now starts a child Emacs.
+- The verify skill gained `scripts/wait.sh` and `OTS_AUTO_INTERVAL` for `launch.sh`, so a device can be given a short timer.
