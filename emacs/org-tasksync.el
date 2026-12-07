@@ -263,7 +263,8 @@ out.  If a sync is running, one more starts after it."
       (accept-process-output nil 0.05))))
 
 (defun org-tasksync--top-files (view)
-  "Return the files under `org-directory' that hold non-archived top-level tasks of VIEW."
+  "Return the files under `org-directory' that hold top-level tasks of VIEW.
+Archived tasks do not count."
   (let (files)
     (maphash (lambda (_ fields)
                (let ((parent (cdr (assq 'parent fields))))
