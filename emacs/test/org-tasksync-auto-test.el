@@ -214,6 +214,30 @@
           (org-tasksync-auto-test--quiet-wait)
           (should (= 0 n)))))))
 
+;;; Restoring an old backup (docs/EMACS.md, unit 9: changes not yet accepted)
+
+(ert-deftest org-tasksync-auto-restoring-a-backup-replaces-own-later-edits-and-conflicts-with-others ()
+  "The restored value wins over this device's own later edit, not over another device's."
+  (org-tasksync-test--with-two
+    (let (backup)
+      (org-tasksync-test--as mac
+        (setq backup (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
+        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t)
+        (org-tasksync-test--sync))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--sync)
+        (org-tasksync-test--later)
+        (org-tasksync-test--edit "todo.org" "TODO Write mac" "TODO Write linux" t)
+        (org-tasksync-test--sync))
+      (org-tasksync-test--as mac
+        (org-tasksync-test--kill-org-buffers)
+        (org-tasksync-test--write "todo.org" backup)
+        (org-tasksync-test--sync)
+        (let ((values (mapcar (lambda (cands) (sort (mapcar #'org-tasksync-event-value cands) #'string<))
+                              (org-tasksync-test--conflicts 'title))))
+          ;; mac's own "Write mac" is replaced by the restored "Write"; linux's edit conflicts with it.
+          (should (equal values '(("Write" "Write linux")))))))))
+
 ;;; Outcomes
 
 (ert-deftest org-tasksync-auto-a-failed-send-shows-unsent-with-the-count-and-writes-nothing ()
@@ -236,6 +260,20 @@
         (org-tasksync-test--sync)
         (should (eq 'synced (car org-tasksync-status)))
         (should (string-match-p "Write linux\n" (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))))
+
+(ert-deftest org-tasksync-auto-a-stale-index-lock-shows-in-the-unsent-message ()
+  (org-tasksync-test--with-two
+    (org-tasksync-test--as mac
+      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t)
+      (org-tasksync-test--sync)
+      (let ((clone (car (cl-remove-if-not #'file-directory-p
+                                          (directory-files org-tasksync-cache-directory t "mac" t)))))
+        (write-region "" nil (expand-file-name ".git/index.lock" clone) nil 'silent)
+        (org-tasksync-test--edit "todo.org" "Write mac" "Write mac 2" t)
+        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (pcase org-tasksync-status
+          (`(unsent ,_ 1 ,message) (should (string-match-p "index\\.lock" message)))
+          (other (ert-fail (list "not unsent with one edit" other))))))))
 
 (ert-deftest org-tasksync-auto-the-status-follows-the-sync ()
   (org-tasksync-test--with-two

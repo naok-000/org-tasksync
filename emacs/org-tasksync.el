@@ -185,7 +185,7 @@ These are the tasks whose headings the user deleted since the last sync."
           (make-process
            :name "org-tasksync"
            :buffer (generate-new-buffer " *org-tasksync-child*")
-           :noquery t :connection-type 'pipe
+           :connection-type 'pipe
            :command (list (expand-file-name invocation-name invocation-directory)
                           "--batch" "-Q" "-L" (file-name-directory library)
                           "-l" "org-tasksync-store" "-f" "org-tasksync-store-batch-send"
