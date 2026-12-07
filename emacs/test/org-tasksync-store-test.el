@@ -126,6 +126,24 @@ environment."
       (should-error (car (org-tasksync-store-list sb))
                     :type 'org-tasksync-store-rewritten))))
 
+;; DESIGN 5.1: `list' keeps the old commit unless every file only grew.
+(ert-deftest org-tasksync-store-a-file-that-disappears-is-not-accepted ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
+    (org-tasksync-store-add sb (list (org-tasksync-store-test--event 2 "b")))
+    (car (org-tasksync-store-list sa))
+    (let ((head (org-tasksync-store-test--git a "rev-parse" "HEAD")))
+      (org-tasksync-store-test--git b "rm" "--quiet" "a.jsonl")
+      (org-tasksync-store-test--git b "commit" "--quiet" "-m" "drop a")
+      (org-tasksync-store-test--git b "push" "--quiet" "origin" "main")
+      (let ((err (should-error (car (org-tasksync-store-list sa))
+                               :type 'org-tasksync-store-rewritten)))
+        (should (string-match-p "a\\.jsonl" (cadr err))))
+      (should (equal head (org-tasksync-store-test--git a "rev-parse" "HEAD")))
+      (should (equal (org-tasksync-store-test--ids
+                      (org-tasksync-store--events-at sa (org-tasksync-store--version sa)))
+                     '("id-1" "id-2"))))))
+
 (ert-deftest org-tasksync-store-skips-unreadable-lines ()
   (org-tasksync-store-test--with (r a b sa sb)
     (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
