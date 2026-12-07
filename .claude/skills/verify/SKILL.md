@@ -39,7 +39,7 @@ $S/keys.sh "$RUN" mac -l org-tasksync-sync
 $S/keys.sh "$RUN" mac Enter
 ```
 
-`keys.sh` returns once Emacs is idle again, so a sync has finished when it returns. The user-facing commands are `M-x org-tasksync-setup` and `M-x org-tasksync-sync`. Edit org text with ordinary keys (`M-<`, `C-e`, `C-s`, typing) and save with `C-x C-s`.
+`keys.sh` returns once Emacs answers and `org-tasksync-wait` reports that no sync runs, so a sync the keys started has finished when it returns. A sync that a trigger will start later, such as the one 3 seconds after a save, has not started yet: wait for it with `wait.sh`. The user-facing commands are `M-x org-tasksync-setup`, `M-x org-tasksync-sync` and `M-x org-tasksync-auto-sync-mode`. Edit org text with ordinary keys (`M-<`, `C-e`, `C-s`, typing) and save with `C-x C-s`.
 
 `look.sh "$RUN" <device> '<elisp>'` prints a value from a device's Emacs. Use it only to observe, never to perform an action the user would perform.
 
@@ -74,7 +74,8 @@ Read `features/README.md`, then the feature file for what you changed. A change 
 | --------------------------------------- | -------------------------------------- |
 | `launch.sh RUN DEVICE...`               | start devices                          |
 | `doctor.sh RUN DEVICE...`               | read-only health check                 |
-| `keys.sh RUN DEVICE KEY...` / `-l TEXT` | type into a device, wait until idle    |
+| `keys.sh RUN DEVICE KEY...` / `-l TEXT` | type into a device, wait for syncs     |
+| `wait.sh RUN DEVICE [SECONDS]`          | wait SECONDS, then for any sync to end |
 | `snap.sh RUN DEVICE NAME`               | save and print the screen              |
 | `look.sh RUN DEVICE EXPR`               | read-only Elisp value                  |
 | `cleanup.sh RUN`                        | stop and remove the run, keep evidence |

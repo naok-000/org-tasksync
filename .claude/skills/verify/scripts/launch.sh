@@ -23,6 +23,7 @@ for d in "$@"; do
 (add-to-list 'load-path "$REPO/emacs")
 (require 'org)
 (require 'org-tasksync)
+(require 'org-tasksync-auto)
 (setq org-directory "$dir/org/"
       org-agenda-files (list "$dir/org/")
       org-tasksync-device-name "$d"

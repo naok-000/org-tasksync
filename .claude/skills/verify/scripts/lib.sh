@@ -18,10 +18,13 @@ TAG=$(printf %s "$RUN" | cksum | cut -c1-6)
 session() { printf 'ots-%s-%s' "$TAG" "$1"; }
 devdir() { printf '%s/devices/%s' "$RUN" "$1"; }
 
-# Block until device $1's Emacs is idle and answers, or fail after $2 seconds (default 30).
+# Block until device $1's Emacs answers and no sync runs there (org-tasksync-wait), or fail
+# after $2 seconds (default 30). A sync runs in the background, so an Emacs that answers
+# is not yet one that has finished syncing.
 wait_idle() {
   i=0
-  until emacsclient --socket-name="$SOCKETS/$1" --eval t >/dev/null 2>&1; do
+  until emacsclient --socket-name="$SOCKETS/$1" \
+    --eval "(progn (when (fboundp 'org-tasksync-wait) (org-tasksync-wait)) t)" >/dev/null 2>&1; do
     i=$((i + 1))
     [ "$i" -le $((${2:-30} * 5)) ] || { echo "device $1 did not answer" >&2; return 1; }
     sleep 0.2

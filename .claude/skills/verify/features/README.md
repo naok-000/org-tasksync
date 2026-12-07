@@ -9,6 +9,7 @@ This directory is the maintained source for verifying what a user of org-tasksyn
 | Two devices edit the same field before syncing       | `conflicts.md`        |
 | Syncing while the store is unreachable               | `offline.md`          |
 | Deleting a heading, and files outside the synced set | `delete-and-scope.md` |
+| Syncing by itself after a save, on a timer, on focus | `auto-sync.md`        |
 
 ## Baseline preconditions
 
