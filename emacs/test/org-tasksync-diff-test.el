@@ -192,5 +192,87 @@
     (should-not (org-tasksync-import-events
                  view base (org-tasksync-test--none) (org-tasksync-test--drawers)))))
 
+;;; The base rule (DESIGN section 6.1, model/autosync)
+
+(defun org-tasksync-test--own (id field value replaces &optional at)
+  "Return an event of this device with ID for FIELD of task \"a\", made at AT."
+  (org-tasksync-event-create :id id :task "a" :field field :value value
+                             :replaces replaces :device "me"
+                             :at (or at "2026-12-06T00:00:00.000Z")))
+
+(defun org-tasksync-test--base-with-own (events own)
+  "Return the base of task \"a\" in file a.org at version v1 of EVENTS, moved along OWN."
+  (car (org-tasksync-base (org-tasksync-test--homes '("a" . "file:a.org"))
+                          '(("file:a.org" . "v1")) `(("v1" . ,events)) own)))
+
+(ert-deftest org-tasksync-base-rule-follows-an-own-event-that-replaces-the-base ()
+  "The user's second edit replaces the first, so the two never conflict."
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
+                       (org-tasksync-test--event "e2" "a" 'parent "file:a.org")))
+         (first (org-tasksync-test--own "m1" 'title "B" '("e1")))
+         (base (org-tasksync-test--base-with-own events (list first)))
+         (edit (org-tasksync-import-events
+                (org-tasksync-test--view '("a" (title . "C") (parent . "file:a.org")))
+                base (org-tasksync-test--homes '("a" . "file:a.org")))))
+    (should (equal (gethash '("a" . title) base) '("B" "m1")))
+    (should (equal (mapcar #'org-tasksync-event-replaces edit) '(("m1"))))))
+
+(ert-deftest org-tasksync-base-rule-does-not-send-an-edit-twice ()
+  "An own event already in the store makes an unchanged field no edit."
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
+                       (org-tasksync-test--event "e2" "a" 'parent "file:a.org")))
+         (own (list (org-tasksync-test--own "m1" 'title "B" '("e1"))))
+         (base (org-tasksync-test--base-with-own events own)))
+    (should-not (org-tasksync-import-events
+                 (org-tasksync-test--view '("a" (title . "B") (parent . "file:a.org")))
+                 base (org-tasksync-test--homes '("a" . "file:a.org"))))))
+
+(ert-deftest org-tasksync-base-rule-follows-a-chain-of-own-events ()
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")))
+         (own (list (org-tasksync-test--own "m2" 'title "C" '("m1"))
+                    (org-tasksync-test--own "m1" 'title "B" '("e1"))))
+         (base (org-tasksync-test--base-with-own events own)))
+    (should (equal (gethash '("a" . title) base) '("C" "m2")))))
+
+(ert-deftest org-tasksync-base-rule-needs-exactly-the-base-candidates ()
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
+                       (org-tasksync-test--event "e2" "a" 'title "A2")))
+         (partial (org-tasksync-test--own "m1" 'title "B" '("e1")))
+         (base (org-tasksync-test--base-with-own events (list partial))))
+    (should (equal (sort (copy-sequence (cdr (gethash '("a" . title) base))) #'string<)
+                   '("e1" "e2")))
+    (let ((exact (org-tasksync-test--own "m2" 'title "B" '("e2" "e1"))))
+      (should (equal (gethash '("a" . title)
+                              (org-tasksync-test--base-with-own events (list exact)))
+                     '("B" "m2"))))))
+
+(ert-deftest org-tasksync-base-rule-clears-the-conflict-mark ()
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")
+                       (org-tasksync-test--event "e2" "a" 'title "A2")))
+         (plain (org-tasksync-test--base-with-own events nil))
+         (moved (org-tasksync-test--base-with-own
+                 events (list (org-tasksync-test--own "m1" 'title "B" '("e1" "e2"))))))
+    (should (gethash '(conflict "a" . title) plain))
+    (should-not (gethash '(conflict "a" . title) moved))))
+
+(ert-deftest org-tasksync-base-rule-counts-the-events-that-created-a-new-task ()
+  "A task no version has starts from no candidates."
+  (let* ((own (list (org-tasksync-test--own "m1" 'title "New" nil)
+                    (org-tasksync-test--own "m2" 'parent "file:a.org" nil)))
+         (res (org-tasksync-base (org-tasksync-test--homes '("a" . "file:a.org"))
+                                 nil nil own))
+         (base (car res)))
+    (should (equal (gethash '("a" . title) base) '("New" "m1")))
+    (should-not (org-tasksync-import-events
+                 (org-tasksync-test--view '("a" (title . "New") (parent . "file:a.org")))
+                 base (cdr res)))))
+
+(ert-deftest org-tasksync-base-rule-takes-the-event-picked-first ()
+  (let* ((events (list (org-tasksync-test--event "e1" "a" 'title "A")))
+         (early (org-tasksync-test--own "m1" 'title "X" '("e1") "2026-12-06T00:00:01.000Z"))
+         (late (org-tasksync-test--own "m2" 'title "Y" '("e1") "2026-12-06T00:00:02.000Z"))
+         (base (org-tasksync-test--base-with-own events (list early late))))
+    (should (equal (gethash '("a" . title) base) '("Y" "m2")))))
+
 (provide 'org-tasksync-diff-test)
 ;;; org-tasksync-diff-test.el ends here
