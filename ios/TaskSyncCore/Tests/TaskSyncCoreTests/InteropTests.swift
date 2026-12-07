@@ -138,7 +138,8 @@ final class InteropTests: AppTestCase {
         XCTAssertTrue(file.contains(#""field":"archived","value":false"#))
         // The edit lists the event it replaced, as Emacs does.
         let title = try XCTUnwrap(made.first { $0.value == .title("tab\u{1F}\u{7F}end") })
-        XCTAssertEqual(title.replaces, [made[0].id])
-        XCTAssertTrue(file.contains("\"replaces\":[\"\(made[0].id)\"]"))
+        let original = try XCTUnwrap(made.first { $0.field == .title && $0.replaces.isEmpty })
+        XCTAssertEqual(title.replaces, [original.id])
+        XCTAssertTrue(file.contains("\"replaces\":[\"\(original.id)\"]"))
     }
 }
