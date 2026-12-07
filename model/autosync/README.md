@@ -36,6 +36,8 @@ Each broken variant shows that a rule can fail:
 - `write-unsaved`: Write checks only the file on disk, not the buffer. The user types while a sync runs, the sync writes over the buffer, and `NoLostTyping` fails.
 - `stale-base`: Read always builds on the file's version. The user saves, the sync sends the edit, the user types again before Write, so Write is refused; the next sync's edit replaces the old base, not the first edit, and the two edits conflict: `NoSelfConflict` fails.
 - `stale-base-dup`: the same variant, with Emacs quitting after Send and before Write. The next sync imports the same edit again, and `NoDuplicate` fails.
+- `no-drawer`: Write does not add the other candidates to what the user has seen, as if the `:CONFLICT:` drawer were missing. A later edit replaces a value its user never saw, and `NoSilentOverwrite` fails.
+- `write-after-send`: Write is refused unless the sync sent something. Emacs and the iPhone can stay apart for good, and `EventuallyAgree` fails.
 
 ## Scope
 

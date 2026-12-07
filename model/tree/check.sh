@@ -21,4 +21,6 @@ expect design "Model checking completed. No error has been found."
 expect no-resolve "Invariant NoLoop is violated."
 expect oldest "Invariant NoLoop is violated."
 expect prefer-own "Invariant SameEventsSameOutline is violated."
+expect prefer-own-agree "Temporal properties were violated."
+expect move-replaces-nothing "Invariant OnlyMovesSetAside is violated."
 exit $status

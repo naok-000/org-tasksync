@@ -21,4 +21,6 @@ expect design "Model checking completed. No error has been found."
 expect write-unsaved "Invariant NoLostTyping is violated."
 expect stale-base "Invariant NoSelfConflict is violated."
 expect stale-base-dup "Invariant NoDuplicate is violated."
+expect no-drawer "Invariant NoSilentOverwrite is violated."
+expect write-after-send "Temporal properties were violated."
 exit $status

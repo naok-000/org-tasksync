@@ -31,6 +31,8 @@ Each broken variant shows that a rule can fail:
 - `no-resolve`: loops are left as they are, and `NoLoop` fails.
 - `oldest`: the oldest event in the loop is set aside, which can be a creation that replaces nothing, so the loop stays and `NoLoop` fails.
 - `prefer-own`: each device sets aside its own newest move, so two devices with the same events show different outlines, and `SameEventsSameOutline` fails.
+- `prefer-own-agree`: the `prefer-own` variant, checked only for `EventuallyAgree`. The two devices never settle on the same outline, and the property fails (`check.sh` otherwise stops at the invariant first).
+- `move-replaces-nothing`: a move replaces no candidate, so a loop can hold no move that replaces something, and `OnlyMovesSetAside` fails.
 
 ## Scope
 

@@ -23,6 +23,8 @@
 (*                 itself, if one is in the loop                           *)
 (*  "oldest"       step 2 sets aside the oldest event instead, which may   *)
 (*                 be a creation                                           *)
+(*  "move-replaces-nothing"  a move replaces no candidate, so a loop can   *)
+(*                 consist of events that replace nothing                  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -86,7 +88,7 @@ Moves(d, t, p) ==
   /\ p # Shown(d)[t]
   /\ p = Root \/ t \notin Reach(Outline(known[d], d), p, Cardinality(Tasks))
   /\ LET e == [id |-> next, task |-> t, parent |-> p,
-               replaces |-> Ids(Cands(known[d], t)), dev |-> d]
+               replaces |-> IF Variant = "move-replaces-nothing" THEN {} ELSE Ids(Cands(known[d], t)), dev |-> d]
      IN known' = [known EXCEPT ![d] = @ \cup {e}]
   /\ next' = next + 1
   /\ UNCHANGED store
