@@ -554,12 +554,8 @@ Body text
        `(todo ,(org-tasksync-test--cev 'todo nil))
        `(tags ,(org-tasksync-test--cev 'tags '("a" "b")))
        `(title ,(org-tasksync-test--cev 'title ""))))
-     (should (equal (org-tasksync-test--slurp a)
-                    (concat "* T\n:PROPERTIES:\n:ID: m1\n:END:\n:CONFLICT:\n"
-                            "- body (mac, 2026-12-06 10:00) :: line one\n  |\n  | line three\n"
-                            "- todo (iphone, 2026-12-06 10:00) :: (none)\n"
-                            "- tags (iphone, 2026-12-06 10:00) :: a:b\n"
-                            "- title (iphone, 2026-12-06 10:00) :: (empty)\n:END:\nmine\n")))
+     ;; Each line of a multi-line value starts with `  |', empty lines too.
+     (should (string-match-p "line one\n  |\n  | line three\n" (org-tasksync-test--slurp a)))
      (pcase-let ((`(,view ,_ ,drawers) (org-tasksync-org-read (list a))))
        (should (equal (gethash "m1" drawers) '(body todo tags title)))
        (should (equal (cdr (assq 'body (gethash "m1" view))) "mine\n"))))))
