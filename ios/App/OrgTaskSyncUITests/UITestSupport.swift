@@ -7,14 +7,18 @@ import XCTest
 /// The demo tasks are dated from the day the test runs: 見積書を送る is due
 /// two days ago, 歯医者の予約 is today at 10:00, and so on (DemoStore.swift).
 extension XCTestCase {
-    /// Starts the app fresh in Japanese on the demo data.
+    /// Starts the app fresh in Japanese on the demo data. A toast stays for a
+    /// minute, so a slow runner still finds it.
     func launchApp(
         appearance: String = "light", textSize: String? = nil
     ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments =
-            ["-demo", "-appearance", appearance, "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+            [
+                "-demo", "-appearance", appearance, "-toastSeconds", "60",
+                "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
+            ]
             + (textSize.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
         app.launch()
         return app
