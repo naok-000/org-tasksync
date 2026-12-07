@@ -56,7 +56,7 @@ for ((k = 0; k < jobs; k++)); do
   summary=$(grep -E '^Ran [0-9]+ tests' "$log" || true)
   if [ -z "$summary" ]; then
     failed=1
-    echo "Shard $k ran no tests (exit $status); the end of its log:"
+    echo "Shard $k stopped without its summary line (exit $status); the end of its log:"
     tail -n 30 "$log"
     echo
     continue
