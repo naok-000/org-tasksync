@@ -540,10 +540,10 @@ buffer gaining unsaved changes."
 
 (defun org-tasksync-org--check-drawers (files)
   "Signal a `user-error' when a heading of FILES hides its `:ID:' line from Org.
-Org reads no `:ID:' for the heading, but an `:ID:' line sits before the next
-heading.  Org reads only a drawer right under the heading with nothing else
-typed in it.  The heading would get a new ID and its task would be replaced by
-a copy."
+Org reads no `:ID:' for the heading, but an `:ID:' line with a value sits
+before the next heading.  Org reads only a drawer right under the heading
+with nothing else typed in it.  The heading would get a new ID and its task
+would be replaced by a copy."
   (dolist (file files)
     (when (file-exists-p file)
       (with-current-buffer (org-tasksync-org--buffer file)
@@ -553,7 +553,7 @@ a copy."
                        (line (save-excursion
                                (forward-line 1)
                                (and (re-search-forward
-                                     "^[ \t]*:ID:"
+                                     "^[ \t]*:ID:[ \t]*[^ \t\n]"
                                      (save-excursion
                                        (and (re-search-forward org-tasksync-org--heading-re nil t)
                                             (match-beginning 0)))
