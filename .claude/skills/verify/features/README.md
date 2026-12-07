@@ -9,6 +9,7 @@ This directory is the maintained source for verifying what a user of org-tasksyn
 | Two devices edit the same field before syncing       | `conflicts.md`        |
 | Syncing while the store is unreachable               | `offline.md`          |
 | Deleting a heading, and files outside the synced set | `delete-and-scope.md` |
+| Syncing by itself after a save, on a timer, on focus | `auto-sync.md`        |
 
 ## Baseline preconditions
 
@@ -30,4 +31,4 @@ This directory is the maintained source for verifying what a user of org-tasksyn
 
 ## Proven
 
-- `setup-first`, `setup-join` (without the `notes.org` backup step), `edit-title`, `edit-new-heading` and a body edit were driven end to end at commit `0084655`, `delete-archives` plus an archive by `C-c C-x C-a` at commit `8cd167c`, and `conflict-later-wins`, `conflict-drawer` and `conflict-resolve-delete` at the merge of unit 7, with launch, doctor, snapshots and cleanup. The other recipes were written from the code and have not been driven yet; fix a recipe the first time it does not match what Emacs shows.
+- `setup-first`, `setup-join` (without the `notes.org` backup step), `edit-title`, `edit-new-heading` and a body edit were driven end to end at commit `0084655`, `delete-archives` plus an archive by `C-c C-x C-a` at commit `8cd167c`, and `conflict-later-wins`, `conflict-drawer` and `conflict-resolve-delete` at the merge of unit 7, with launch, doctor, snapshots and cleanup. `auto-save`, `auto-pull` and `auto-offline` were driven end to end at unit 9 with launch, doctor, snapshots and cleanup. The other recipes were written from the code and have not been driven yet; fix a recipe the first time it does not match what Emacs shows.

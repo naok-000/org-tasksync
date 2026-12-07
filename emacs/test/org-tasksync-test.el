@@ -4,158 +4,7 @@
 
 (require 'ert)
 (require 'org-tasksync)
-
-(defconst org-tasksync-test--git-env
-  '("GIT_CONFIG_GLOBAL=/dev/null" "GIT_CONFIG_NOSYSTEM=1"
-    "GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example.com"
-    "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example.com"))
-
-(defconst org-tasksync-test--tasks "* Projects\n** TODO Write\nBody text\n*** Sub\n* Inbox\n"
-  "The org file the first device starts with.")
-
-(defun org-tasksync-test--git (dir &rest args)
-  "Run git with ARGS in DIR and return stdout; fail the test on error."
-  (let ((default-directory (file-name-as-directory dir)))
-    (with-temp-buffer
-      (unless (eq 0 (apply #'process-file "git" nil t nil args))
-        (error "git %s: %s" args (buffer-string)))
-      (buffer-string))))
-
-(defun org-tasksync-test--kill-org-buffers ()
-  "Kill every buffer visiting a file, so no device reads another's buffer."
-  (dolist (b (buffer-list))
-    (when (buffer-file-name b)
-      (with-current-buffer b (set-buffer-modified-p nil))
-      (kill-buffer b))))
-
-(defmacro org-tasksync-test--world (devices &rest body)
-  "Run BODY with a bare repository as the remote and the DEVICES.
-Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
-:name and :org.  All devices share one `user-emacs-directory' and one
-`org-tasksync-cache-directory', as two Emacs of one user would."
-  (declare (indent 1))
-  `(let* ((root (make-temp-file "org-tasksync-sync" t))
-          (process-environment (append org-tasksync-test--git-env process-environment))
-          (remote (expand-file-name "remote.git" root))
-          (user-emacs-directory (expand-file-name "emacs.d/" root))
-          (org-tasksync-cache-directory (expand-file-name "cache/" root))
-          (org-tasksync-store (list 'git remote))
-          (org-tags-column 0)
-          ,@(mapcar
-             (lambda (d)
-               `(,(car d) (list :name ,(cadr d)
-                                :org (expand-file-name ,(concat (symbol-name (car d)) "/org/") root))))
-             devices))
-     (unwind-protect
-         (progn
-           (org-tasksync-test--git root "init" "--quiet" "--bare" "-b" "main" remote)
-           ,@(mapcar (lambda (d) `(make-directory (plist-get ,(car d) :org) t)) devices)
-           ,@body)
-       (org-tasksync-test--kill-org-buffers)
-       (delete-directory root t))))
-
-(defmacro org-tasksync-test--as (device &rest body)
-  "Run BODY as DEVICE, with every variable of the package bound to its own."
-  (declare (indent 1))
-  `(let ((org-tasksync-device-name (plist-get ,device :name))
-         (org-directory (plist-get ,device :org))
-         (org-agenda-files (list (plist-get ,device :org))))
-     (org-tasksync-test--kill-org-buffers)
-     (unwind-protect (progn ,@body)
-       (org-tasksync-test--kill-org-buffers))))
-
-(defun org-tasksync-test--quiet (fn)
-  "Call FN, return the messages it printed as a list of strings."
-  (let (messages)
-    (cl-letf (((symbol-function 'message)
-               (lambda (fmt &rest args)
-                 (when fmt (push (apply #'format fmt args) messages)))))
-      (funcall fn))
-    (nreverse messages)))
-
-(defun org-tasksync-test--sync ()
-  "Sync, and return the messages."
-  (org-tasksync-test--quiet #'org-tasksync-sync))
-
-(defun org-tasksync-test--file (name)
-  "Return the path of NAME in the current device's org directory."
-  (expand-file-name name org-directory))
-
-(defun org-tasksync-test--slurp (file)
-  "Return the contents of FILE on disk."
-  (with-temp-buffer (insert-file-contents file) (buffer-string)))
-
-(defun org-tasksync-test--write (name text)
-  "Write TEXT to the org file NAME of the current device."
-  (write-region text nil (org-tasksync-test--file name) nil 'silent))
-
-(defun org-tasksync-test--edit (name from to &optional save)
-  "In the buffer of org file NAME replace FROM with TO; save when SAVE."
-  (with-current-buffer (find-file-noselect (org-tasksync-test--file name))
-    (goto-char (point-min))
-    (search-forward from)
-    (replace-match to t t)
-    (when save (let ((inhibit-message t)) (save-buffer)))))
-
-(defun org-tasksync-test--ids (text)
-  "Return the `:ID:' values in TEXT, in order."
-  (let ((start 0) ids)
-    (while (string-match ":ID: +\\([^ \n]+\\)" text start)
-      (push (match-string 1 text) ids)
-      (setq start (match-end 0)))
-    (nreverse ids)))
-
-(defun org-tasksync-test--sorted-headings (text)
-  "Return the heading lines and IDs of TEXT, sorted: sibling order is not synced."
-  (sort (cl-remove-if-not (lambda (l) (string-match-p "\\`\\*\\|:ID:" l))
-                          (split-string text "\n"))
-        #'string<))
-
-(defun org-tasksync-test--all-events ()
-  "Return every event of the store."
-  (car (org-tasksync-store-list (org-tasksync--store))))
-
-(defun org-tasksync-test--events (field)
-  "Return the events of FIELD in the store."
-  (cl-remove-if-not (lambda (e) (eq (org-tasksync-event-field e) field))
-                    (org-tasksync-test--all-events)))
-
-(defun org-tasksync-test--later ()
-  "Wait so the next event has a later `at'."
-  (sleep-for 0.01))
-
-(defun org-tasksync-test--stopped-p (messages)
-  "Return non-nil when MESSAGES say the sync stopped."
-  (cl-some (lambda (m) (string-match-p "sync stopped" m)) messages))
-
-(defun org-tasksync-test--remote-head (root)
-  "Return the commit the remote's main branch points at, given ROOT."
-  (string-trim (org-tasksync-test--git (expand-file-name "remote.git" root)
-                                       "rev-parse" "main")))
-
-(defun org-tasksync-test--strip-version (text)
-  "Return TEXT without its `#+TASKSYNC:' line."
-  (replace-regexp-in-string "^#\\+TASKSYNC:.*\n" "" text))
-
-(defun org-tasksync-test--conflicts (field)
-  "Return the candidate lists of FIELD that are in conflict."
-  (let (found)
-    (maphash (lambda (key cands)
-               (when (and (eq (cdr key) field) (org-tasksync-conflict-p cands))
-                 (push cands found)))
-             (org-tasksync-candidates (org-tasksync-test--all-events)))
-    found))
-
-(defmacro org-tasksync-test--with-two (&rest body)
-  "Run BODY with devices `mac' and `linux', where mac has set up with tasks."
-  (declare (indent 0))
-  `(org-tasksync-test--world ((mac "mac") (linux "linux"))
-     (org-tasksync-test--as mac
-       (org-tasksync-test--write "todo.org" org-tasksync-test--tasks)
-       (org-tasksync-test--quiet #'org-tasksync-setup))
-     (org-tasksync-test--as linux
-       (org-tasksync-test--quiet #'org-tasksync-setup))
-     ,@body))
+(require 'org-tasksync-world)
 
 (ert-deftest org-tasksync-setup-joining-device-backs-up-and-gets-the-tasks ()
   (org-tasksync-test--world ((mac "mac") (linux "linux"))
@@ -384,6 +233,9 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
                                  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))
       (should-not (cl-some (lambda (f) (org-tasksync-test--conflicts f))
                            '(title body todo priority tags scheduled deadline parent archived)))
+      (org-tasksync-test--as linux
+        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write linux" t)
+        (org-tasksync-test--sync))
       (org-tasksync-test--as mac
         (drop-line)
         (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write changed" t)
@@ -392,7 +244,7 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
                               (mapcar #'org-tasksync-event-value
                                       (car (org-tasksync-test--conflicts 'title))))
                              #'string<)
-                       '("Write" "Write changed")))
+                       '("Write changed" "Write linux")))
         (should (string-match-p "TODO Write changed\n"
                                 (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))))))
 
@@ -468,13 +320,12 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
     (org-tasksync-test--as mac
       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write lost" t)
       (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-        (cl-letf* ((orig (symbol-function 'org-tasksync-store--git))
-                   ((symbol-function 'org-tasksync-store--git)
-                    (lambda (store &rest args)
-                      (if (equal (car args) "push")
-                          (list 128 "" "fatal: unable to access remote")
-                        (apply orig store args)))))
-          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync))))
+        (let ((hook (expand-file-name "hooks/pre-receive" remote)))
+          (with-temp-file hook (insert "#!/bin/sh\nexit 1\n"))
+          (set-file-modes hook #o755)
+          (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+          (should (eq 'unsent (car org-tasksync-status)))
+          (delete-file hook))
         (should (equal (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")) disk))
         (let ((dir (org-tasksync-git-store-directory (org-tasksync--store))))
           (should (equal "0" (string-trim (org-tasksync-test--git
@@ -1049,7 +900,6 @@ The edit of `linux' is the later one, so both files show `Write linux'."
                        '("* Z" "** Y" "*** X")))
         (should-not (string-match-p ":CONFLICT:" (org-tasksync-test--todo)))))))
 
-(provide 'org-tasksync-test)
 ;;; org-tasksync-test.el ends here
 
 ;;; Archiving
@@ -1264,3 +1114,5 @@ The edit of `linux' is the later one, so both files show `Write linux'."
         (org-tasksync-test--as device
           (should-not (string-match-p "Sub" (org-tasksync-test--todo)))
           (should (= 1 (length (org-tasksync-test--ids (org-tasksync-test--archive-text))))))))))
+
+;;; org-tasksync-test.el ends here

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Start one real terminal Emacs per device, all sharing one bare git repository as the store.
-# usage: launch.sh RUN-DIR DEVICE...
+# usage: [OTS_AUTO_INTERVAL=SECONDS] launch.sh RUN-DIR DEVICE...
+# OTS_AUTO_INTERVAL sets how often `org-tasksync-auto-sync-mode' syncs by timer (default 300).
 . "$(dirname "$0")/lib.sh" "$@"
 shift
 [ $# -ge 1 ] || { echo "usage: launch.sh RUN-DIR DEVICE..." >&2; exit 2; }
@@ -23,11 +24,13 @@ for d in "$@"; do
 (add-to-list 'load-path "$REPO/emacs")
 (require 'org)
 (require 'org-tasksync)
+(require 'org-tasksync-auto)
 (setq org-directory "$dir/org/"
       org-agenda-files (list "$dir/org/")
       org-tasksync-device-name "$d"
       org-tasksync-store '(git "$RUN/store.git")
-      org-tasksync-cache-directory "$dir/cache/")
+      org-tasksync-cache-directory "$dir/cache/"
+      org-tasksync-auto-sync-interval ${OTS_AUTO_INTERVAL:-300})
 (setq server-socket-dir "$SOCKETS" server-name "$d")
 (server-start)
 EOF

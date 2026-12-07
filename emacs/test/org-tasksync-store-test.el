@@ -275,5 +275,89 @@ environment."
           (should (equal (string-trim (org-tasksync-store-test--git other "rev-list" "--count" "trunk")) "2"))
           (should-not (string-match-p "main\\|master" (org-tasksync-store-test--git other "branch" "--list"))))))))
 
+;;; Local opening, known events, and the child of a background sync
+
+(ert-deftest org-tasksync-store-open-local-never-clones ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (let ((cache (expand-file-name "other-cache/" (file-name-directory r))))
+      (let ((org-tasksync-cache-directory cache))
+        (should-not (org-tasksync-store-open (list 'git r) "c" t))
+        (should-not (file-exists-p cache)))
+      (should (org-tasksync-store-open (list 'git r) "a" t)))))
+
+(ert-deftest org-tasksync-store-known-is-the-last-listed-state ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (should (equal (org-tasksync-store-known sb) '(nil)))
+    (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
+    (should-not (car (org-tasksync-store-known sb)))
+    (let ((listed (org-tasksync-store-list sb)))
+      (should (equal (org-tasksync-store-known sb) listed)))
+    (org-tasksync-store-add sb (list (org-tasksync-store-test--event 2 "b")))
+    (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-known sb)))
+                   '("id-1" "id-2")))
+    (should (equal (cdr (org-tasksync-store-known sb))
+                   (org-tasksync-store--version sb)))))
+
+(defun org-tasksync-store-test--child (remote device cache events)
+  "Run the child Emacs for DEVICE on EVENTS; return (STATUS . OUTPUT).
+REMOTE and CACHE are the store address and the cache directory."
+  (let ((file (make-temp-file "org-tasksync-events")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (dolist (e events) (insert (org-tasksync-event-write e) "\n")))
+          (with-temp-buffer
+            (let ((status (call-process
+                           (expand-file-name invocation-name invocation-directory)
+                           nil t nil "--batch" "-Q"
+                           "-L" (file-name-directory (locate-library "org-tasksync-store"))
+                           "-l" "org-tasksync-store" "-f" "org-tasksync-store-batch-send"
+                           (prin1-to-string (list 'git remote)) device cache file)))
+              (cons status (string-trim (buffer-string))))))
+      (delete-file file))))
+
+(ert-deftest org-tasksync-store-batch-send-adds-the-events-and-exits-0 ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (let ((result (org-tasksync-store-test--child
+                   r "c" (expand-file-name "child/" (file-name-directory r))
+                   (list (org-tasksync-store-test--event 1 "c")))))
+      (should (equal result '(0 . ""))))
+    (should (equal (org-tasksync-store-test--ids (car (org-tasksync-store-list sb)))
+                   '("id-1")))))
+
+(ert-deftest org-tasksync-store-batch-send-with-no-events-only-lists ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (let ((cache (expand-file-name "child/" (file-name-directory r))))
+      (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
+      (should (equal (org-tasksync-store-test--child r "c" cache nil) '(0 . "")))
+      (let ((org-tasksync-cache-directory cache))
+        (should (equal (org-tasksync-store-test--ids
+                        (car (org-tasksync-store-known (org-tasksync-store-open (list 'git r) "c"))))
+                       '("id-1")))))))
+
+(ert-deftest org-tasksync-store-batch-send-exits-1-with-the-message-when-the-remote-fails ()
+  (let* ((root (make-temp-file "org-tasksync-test" t))
+         (process-environment (append (org-tasksync-store-test--env) process-environment)))
+    (unwind-protect
+        (let ((result (org-tasksync-store-test--child
+                       (expand-file-name "missing.git" root) "c"
+                       (expand-file-name "cache/" root)
+                       (list (org-tasksync-store-test--event 1 "c")))))
+          (should (eq (car result) 1))
+          (should (string-match-p "git clone failed" (cdr result))))
+      (delete-directory root t))))
+
+(ert-deftest org-tasksync-store-batch-send-exits-3-when-the-store-lost-content ()
+  (org-tasksync-store-test--with (r a b sa sb)
+    (org-tasksync-store-add sa (list (org-tasksync-store-test--event 1 "a")))
+    (org-tasksync-store-add sa (list (org-tasksync-store-test--event 2 "a")))
+    (car (org-tasksync-store-list sb))
+    (org-tasksync-store-test--git a "reset" "--quiet" "--hard" "HEAD~1")
+    (org-tasksync-store-test--git a "push" "--quiet" "--force" "origin" "main")
+    (let ((result (org-tasksync-store-test--child
+                   r "b" org-tasksync-cache-directory nil)))
+      (should (eq (car result) 3))
+      (should (string-match-p "a\\.jsonl" (cdr result))))))
+
 (provide 'org-tasksync-store-test)
 ;;; org-tasksync-store-test.el ends here
