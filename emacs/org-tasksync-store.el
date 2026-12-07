@@ -35,8 +35,14 @@ Deleting a clone is harmless; the next sync clones again."
 (defconst org-tasksync-store--push-attempts 5
   "How many times `org-tasksync-store-add' pushes before it gives up.")
 
-(cl-defgeneric org-tasksync-store-open (spec device)
-  "Return the store that the store spec SPEC names, for the device DEVICE.")
+(cl-defgeneric org-tasksync-store-open (spec device &optional local)
+  "Return the store that the store spec SPEC names, for the device DEVICE.
+With LOCAL non-nil, never reach the remote, and return nil when the store
+needs the remote to open.")
+
+(cl-defgeneric org-tasksync-store-known (store)
+  "Return (EVENTS . VERSION) as of the last `list' or `add' of STORE.
+Never reach the remote.")
 
 (cl-defgeneric org-tasksync-store-list (store)
   "Return (EVENTS . VERSION): every event in STORE, each ID once, and its version.")
@@ -67,20 +73,21 @@ kept none of EVENTS, if that fails.")
                     (string-trim (buffer-string))))))
       (delete-file errfile))))
 
-(cl-defmethod org-tasksync-store-open ((spec (head git)) device)
+(cl-defmethod org-tasksync-store-open ((spec (head git)) device &optional local)
   (let* ((url (cadr spec))
          (dir (expand-file-name
                (format "%s-%s" (replace-regexp-in-string "[^[:alnum:]._-]" "_" device)
                        (substring (sha1 url) 0 8))
                org-tasksync-cache-directory)))
-    (unless (file-directory-p (expand-file-name ".git" dir))
+    (unless (or local (file-directory-p (expand-file-name ".git" dir)))
       (make-directory org-tasksync-cache-directory t)
       (pcase-let ((`(,status ,_ ,err)
                    (org-tasksync-store--run org-tasksync-cache-directory
                                             "clone" "--quiet" url dir)))
         (unless (eq status 0) (error "git clone failed: %s" err))))
-    (org-tasksync-store--use-main-if-empty dir)
-    (org-tasksync-git-store-create :directory dir :url url :device device)))
+    (when (file-directory-p (expand-file-name ".git" dir))
+      (org-tasksync-store--use-main-if-empty dir)
+      (org-tasksync-git-store-create :directory dir :url url :device device))))
 
 (defun org-tasksync-store--use-main-if-empty (dir)
   "Point the clone at DIR to `main' if its remote has no branch yet.
@@ -188,6 +195,10 @@ Each ID is once.  Lines that do not parse are skipped and counted in a message."
   (let ((version (org-tasksync-store--version store)))
     (cons (and version (org-tasksync-store--events-at store version)) version)))
 
+(cl-defmethod org-tasksync-store-known ((store org-tasksync-git-store))
+  (let ((version (org-tasksync-store--version store)))
+    (cons (and version (org-tasksync-store--events-at store version)) version)))
+
 (cl-defmethod org-tasksync-store-at ((store org-tasksync-git-store) version)
   (and (stringp version)
        (string-match-p "\\`[0-9a-f]\\{7,64\\}\\'" version)
@@ -249,6 +260,38 @@ Each ID is once.  Lines that do not parse are skipped and counted in a message."
         (error (org-tasksync-store--drop store branch)
                (signal (car err) (cdr err)))))
     (org-tasksync-store--version store)))
+
+;;; The child Emacs of a background sync
+
+(defun org-tasksync-store--send (spec device file)
+  "Send the events in FILE to the store SPEC names, for DEVICE.
+FILE has one event per line.  List the store instead when FILE has none.
+Return the exit status for the child: 0, 3 when the store lost content, or 1."
+  (condition-case err
+      (let ((events (with-temp-buffer
+                      (insert-file-contents file)
+                      (mapcar #'org-tasksync-event-read
+                              (split-string (buffer-string) "\n" t))))
+            (store (org-tasksync-store-open spec device)))
+        (if events
+            (org-tasksync-store-add store events)
+          (org-tasksync-store-list store))
+        0)
+    (org-tasksync-store-rewritten
+     (message "%s" (error-message-string err)) 3)
+    (error (message "%s" (error-message-string err)) 1)))
+
+(defun org-tasksync-store-batch-send ()
+  "Entry point of the child Emacs of a background sync, run with `emacs --batch'.
+The command line after `-f org-tasksync-store-batch-send' holds four arguments:
+the store spec as printed Lisp, the device name, the cache directory and the
+events file.  Exit with 0 on success, 3 when the store lost content, and 1 on
+any other failure, with the message on stderr."
+  (pcase-let ((`(,spec ,device ,cache ,file) command-line-args-left))
+    (setq command-line-args-left nil)
+    (let ((org-tasksync-cache-directory cache))
+      (kill-emacs (org-tasksync-store--send (car (read-from-string spec))
+                                            device file)))))
 
 (provide 'org-tasksync-store)
 ;;; org-tasksync-store.el ends here
