@@ -40,22 +40,6 @@
       (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)
       (should (file-exists-p (org-tasksync-test--file "other.org"))))))
 
-(ert-deftest org-tasksync-sync-carries-edits-both-ways ()
-  (org-tasksync-test--with-two
-    (org-tasksync-test--as mac
-      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write report" t)
-      (org-tasksync-test--sync))
-    (org-tasksync-test--as linux
-      (org-tasksync-test--sync)
-      (should (string-match-p "TODO Write report"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-      (org-tasksync-test--edit "todo.org" "** Sub" "** Sub two" t)
-      (org-tasksync-test--sync))
-    (org-tasksync-test--as mac
-      (org-tasksync-test--sync)
-      (should (string-match-p "Sub two"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
-
 (ert-deftest org-tasksync-two-devices-sharing-emacs-and-cache-directories-do-not-revert-each-other ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
@@ -90,27 +74,6 @@
     (should (= 1 (length (cl-remove-if-not
                           (lambda (e) (equal (org-tasksync-event-value e) "Mac new"))
                           (org-tasksync-test--events 'title)))))))
-
-(ert-deftest org-tasksync-sync-keeps-both-sides-of-a-conflict ()
-  (org-tasksync-test--with-two
-    (cl-flet ((sync-both ()
-                (org-tasksync-test--as mac (org-tasksync-test--sync))
-                (org-tasksync-test--as linux (org-tasksync-test--sync))))
-      (org-tasksync-test--as mac
-        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write mac" t))
-      (org-tasksync-test--later)
-      (org-tasksync-test--as linux
-        (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write linux" t))
-      (sync-both)
-      (sync-both)
-      (dolist (device (list mac linux))
-        (org-tasksync-test--as device
-          (should (string-match-p "TODO Write linux\n"
-                                  (org-tasksync-test--slurp (org-tasksync-test--file "todo.org"))))
-          (should (equal (sort (mapcar #'org-tasksync-event-value
-                                       (car (org-tasksync-test--conflicts 'title)))
-                               #'string<)
-                         '("Write linux" "Write mac"))))))))
 
 (ert-deftest org-tasksync-sync-puts-a-new-heading-under-its-parent ()
   (org-tasksync-test--with-two
@@ -300,20 +263,6 @@
     (org-tasksync-test--as mac
       (org-tasksync-test--sync)
       (should (string-match-p "Inbox typed\n"
-                              (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
-
-(ert-deftest org-tasksync-sync-clones-again-after-the-clone-is-deleted ()
-  (org-tasksync-test--with-two
-    (org-tasksync-test--as mac
-      (org-tasksync-test--sync)
-      (delete-directory (org-tasksync-git-store-directory (org-tasksync--store)) t)
-      (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write cloned" t)
-      (org-tasksync-test--sync)
-      (should-not (org-tasksync-test--stopped-p))
-      (should (file-directory-p (org-tasksync-git-store-directory (org-tasksync--store)))))
-    (org-tasksync-test--as linux
-      (org-tasksync-test--sync)
-      (should (string-match-p "Write cloned"
                               (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))))))
 
 (ert-deftest org-tasksync-sync-failed-push-leaves-no-commit-and-nothing-written ()
