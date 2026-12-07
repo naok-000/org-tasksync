@@ -121,6 +121,16 @@
     (should (equal (gethash '("a" . title) base) '("A" "xat")))
     (should (equal (gethash '("b" . title) base) '("B" "ybt")))))
 
+(ert-deftest org-tasksync-base-takes-each-task-from-the-version-of-its-own-file ()
+  "Task t sits in b.org.  a.org's version is older and also has t, with another title."
+  (let* ((old (list (org-tasksync-test--event "e1" "t" 'title "Old")
+                    (org-tasksync-test--event "e2" "t" 'parent "file:b.org")))
+         (new (append old (list (org-tasksync-test--event "e3" "t" 'title "New" '("e1")))))
+         (places (org-tasksync-test--homes '("t" . "file:b.org")))
+         (base (car (org-tasksync-base places '(("file:a.org" . "va") ("file:b.org" . "vb"))
+                                       `(("va" . ,old) ("vb" . ,new))))))
+    (should (equal (gethash '("t" . title) base) '("New" "e3")))))
+
 (ert-deftest org-tasksync-base-homes-follow-the-parent-chain-in-files-with-versions ()
   (let* ((events (org-tasksync-test--parent-events
                   "x" '("a" . "file:a.org") '("a1" . "a") '("c" . "file:c.org")
