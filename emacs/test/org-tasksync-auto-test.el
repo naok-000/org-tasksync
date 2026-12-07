@@ -339,13 +339,18 @@ count reaches 3 however long a sync takes."
         (should (= 2 n))))))
 
 (ert-deftest org-tasksync-auto-setup-refuses-while-a-sync-runs ()
+  "A device the store does not know yet is refused only because a sync runs."
   (org-tasksync-test--with-two
-    (org-tasksync-test--as mac
-      (org-tasksync-test--quiet
-       (lambda ()
-         (org-tasksync-sync)
-         (should-error (org-tasksync-setup) :type 'user-error)
-         (org-tasksync-wait))))))
+    (let ((third (list :name "third" :org (expand-file-name "third/org/" root))))
+      (make-directory (plist-get third :org) t)
+      (org-tasksync-test--as third
+        (org-tasksync-test--quiet
+         (lambda ()
+           (org-tasksync-sync)
+           (should-error (org-tasksync-setup) :type 'user-error)
+           (org-tasksync-wait)
+           (org-tasksync-setup)))
+        (should (file-exists-p (org-tasksync-test--file "todo.org")))))))
 
 (ert-deftest org-tasksync-auto-a-missing-clone-is-made-by-the-child-and-one-more-sync-follows ()
   (org-tasksync-test--with-two
