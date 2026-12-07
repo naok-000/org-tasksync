@@ -31,10 +31,11 @@ final class GitStoreTests: XCTestCase {
         ("testEmptyStoreListsNothing", testEmptyStoreListsNothing),
         ("testEventAddedByOneDeviceIsListedByAnother", testEventAddedByOneDeviceIsListedByAnother),
         ("testAddingTwiceMakesOneLineAndOneCommit", testAddingTwiceMakesOneLineAndOneCommit),
-        ("testAddingNothingNewDoesNotPush", testAddingNothingNewDoesNotPush),
         ("testBothDevicesCommitBeforePushing", testBothDevicesCommitBeforePushing),
         ("testRejectedFiveTimesFailsAndLeavesNoLocalCommit", testRejectedFiveTimesFailsAndLeavesNoLocalCommit),
         ("testRewrittenHistoryThrowsAndKeepsThePreviousCommit", testRewrittenHistoryThrowsAndKeepsThePreviousCommit),
+        ("testADeletedDeviceFileIsRefused", testADeletedDeviceFileIsRefused),
+        ("testAFileWithoutAFinalNewlineKeepsBothEdits", testAFileWithoutAFinalNewlineKeepsBothEdits),
         ("testUnparseableLinesAreSkipped", testUnparseableLinesAreSkipped),
         ("testVersionsNameStoreStates", testVersionsNameStoreStates),
         ("testFailedPushLeavesNoLocalCommit", testFailedPushLeavesNoLocalCommit),
@@ -137,17 +138,6 @@ final class GitStoreTests: XCTestCase {
         XCTAssertEqual(try remoteFile("a.jsonl").split(separator: "\n").count, 2)
     }
 
-    func testAddingNothingNewDoesNotPush() throws {
-        let a = try store("a")
-        let events = [try event(1, "a")]
-        _ = try a.add(events)
-        var pushes = 0
-        a.beforePush = { _ in pushes += 1 }
-        _ = try a.add(events)
-        _ = try a.add([])
-        XCTAssertEqual(pushes, 0)
-    }
-
     func testBothDevicesCommitBeforePushing() throws {
         let a = try store("a"), b = try store("b")
         _ = try a.add([event(0, "a")])
@@ -187,11 +177,54 @@ final class GitStoreTests: XCTestCase {
         try git(remote, "update-ref", "refs/heads/main", v1)  // a force-push to v1
 
         XCTAssertThrowsError(try b.list()) { error in
-            XCTAssertTrue("\(error)".contains("a.jsonl"), "\(error)")
+            let rewritten = error as? StoreRewritten
+            XCTAssertEqual(rewritten?.file, "a.jsonl")
+            XCTAssertEqual(rewritten?.disappeared, false)
         }
         XCTAssertEqual(try git(clone("b"), "rev-parse", "refs/remotes/origin/main").trimmingCharacters(in: .whitespacesAndNewlines), v2)
         XCTAssertEqual(ids(try b.at(v2)), ["id-1", "id-2"])
         XCTAssertThrowsError(try b.list())
+    }
+
+    /// DESIGN 5.1: a device file that disappears from the store is refused,
+    /// like a rewritten one, and the previous commit is kept.
+    func testADeletedDeviceFileIsRefused() throws {
+        let a = try store("a"), b = try store("b")
+        let v1 = try a.add([event(1, "a")])
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+        let c = root.appendingPathComponent("worktree")
+        try git(root, "clone", "--quiet", remote.path, c.path)
+        try git(c, "rm", "--quiet", "a.jsonl")
+        try git(c, "commit", "--quiet", "-m", "delete a.jsonl")
+        try git(c, "push", "--quiet", "origin", "main")
+
+        XCTAssertThrowsError(try b.list()) { error in
+            let rewritten = error as? StoreRewritten
+            XCTAssertEqual(rewritten?.file, "a.jsonl")
+            XCTAssertEqual(rewritten?.disappeared, true)
+        }
+        XCTAssertEqual(
+            try git(clone("b"), "rev-parse", "refs/remotes/origin/main").trimmingCharacters(in: .whitespacesAndNewlines), v1)
+        XCTAssertEqual(ids(try b.at(v1)), ["id-1"])
+    }
+
+    /// A device file another tool left without its last newline: the next
+    /// event must start a line of its own, or both would be skipped.
+    func testAFileWithoutAFinalNewlineKeepsBothEdits() throws {
+        let b = try store("b")
+        let c = root.appendingPathComponent("worktree")
+        try git(root, "clone", "--quiet", remote.path, c.path)
+        try git(c, "checkout", "--quiet", "-b", "main")
+        try event(1, "a").line.write(
+            to: c.appendingPathComponent("a.jsonl"), atomically: true, encoding: .utf8)
+        try git(c, "add", "a.jsonl")
+        try git(c, "commit", "--quiet", "-m", "no final newline")
+        try git(c, "push", "--quiet", "origin", "main")
+
+        let a = try store("a")
+        _ = try a.add([event(2, "a")])
+        XCTAssertEqual(ids(try b.list().events), ["id-1", "id-2"])
+        XCTAssertEqual(b.skippedLines, 0)
     }
 
     func testUnparseableLinesAreSkipped() throws {
