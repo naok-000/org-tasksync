@@ -595,8 +595,10 @@ The task has its first `parent' event and the move, and nothing after."
     (org-tasksync-test--as mac
       (org-tasksync-test--write "todo.org" "* TODO Buy milk\n:PROPERTIES:\n:ID: 1234\n:END:\n")
       (org-tasksync-test--quiet #'org-tasksync-setup)
-      ;; A new heading whose notes hold a :PROPERTIES: line but no :ID: syncs.
-      (let ((new "* Call mom\n#+begin_example\n:PROPERTIES:\n#+end_example\n"))
+      ;; New headings sync: one whose notes hold a :PROPERTIES: line but no
+      ;; :ID:, and one whose drawer has an empty :ID:.
+      (let ((new (concat "* Call mom\n#+begin_example\n:PROPERTIES:\n#+end_example\n"
+                         "* Soy milk\n:PROPERTIES:\n:ID:\n:END:\n")))
         (org-tasksync-test--write "a.org" new)
         (pcase-dolist (`(,from ,to) '(("Buy milk\n" "Buy milk\nsome text typed here\n")
                                       (":PROPERTIES:\n" ":PROPERTIES:\ntext\n")
@@ -620,7 +622,7 @@ The task has its first `parent' event and the move, and nothing after."
       (org-tasksync-test--edit "todo.org" ":END:\n" ":END:\nsome text typed here\n" t)
       (org-tasksync-test--sync)
       (should (equal '("1234") (org-tasksync-test--ids (org-tasksync-test--todo))))
-      (should (= 1 (length (org-tasksync-test--ids
+      (should (= 2 (length (org-tasksync-test--ids
                             (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))))
       (should-not (cl-find t (org-tasksync-test--events 'archived) :key #'org-tasksync-event-value))
       (should (equal '("1234") (mapcar #'org-tasksync-event-task
