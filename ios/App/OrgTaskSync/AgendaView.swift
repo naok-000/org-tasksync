@@ -176,6 +176,13 @@ private struct ToastView: View {
     @Environment(AppModel.self) private var app
     let toast: Toast
 
+    /// `-toastSeconds N` sets how long a toast stays, 4 s by default; the UI
+    /// tests make it long so a slow runner still finds 元に戻す.
+    private static var lifetime: Double {
+        let seconds = UserDefaults.standard.double(forKey: "toastSeconds")
+        return seconds > 0 ? seconds : 4
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             Text(toast.message)
@@ -193,7 +200,7 @@ private struct ToastView: View {
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
         .task(id: toast.id) {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(Self.lifetime))
             if app.toast?.id == toast.id { app.toast = nil }
         }
         .accessibilityElement(children: .contain)
