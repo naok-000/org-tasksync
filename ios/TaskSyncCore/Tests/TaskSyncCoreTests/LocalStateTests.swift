@@ -53,7 +53,14 @@ final class LocalStateTests: AppTestCase {
         XCTAssertEqual(try a.pending(), [e(1), e(2)])
         let text = try String(contentsOf: a.directory.appendingPathComponent("pending.jsonl"))
         XCTAssertEqual(text, e(1).line + "\n" + e(2).line + "\n")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: stray.path), "the rename used the file")
+        // The write went through a temporary file that the rename used up:
+        // the directory holds what a run without the crash leaves.
+        let clean = try makeLocal("clean")
+        try clean.addPending([e(1), e(2)])
+        func names(_ d: URL) throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: d.path).sorted()
+        }
+        XCTAssertEqual(try names(a.directory), try names(clean.directory))
     }
 
     func testBadPendingLineThrowsInsteadOfBeingDropped() throws {
