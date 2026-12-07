@@ -14,12 +14,6 @@ fi
 
 start=$(date +%s%N)
 
-emacs -Q --batch -L emacs \
-  --eval '(setq byte-compile-error-on-warn t
-                byte-compile-dest-file-function
-                (lambda (f) (expand-file-name (concat (file-name-nondirectory f) "c") temporary-file-directory)))' \
-  -f batch-byte-compile emacs/org-tasksync-*.el
-
 jobs=${TASKSYNC_TEST_JOBS:-$(nproc)}
 if [ -z "${TASKSYNC_TEST_JOBS:-}" ] && [ "$jobs" -gt 8 ]; then jobs=8; fi
 if ! [[ $jobs =~ ^[1-9][0-9]*$ ]]; then
@@ -30,7 +24,16 @@ fi
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 
-args=(-Q --batch -L emacs -L emacs/test)
+# The tests load the compiled files, which run their slowest test three times
+# faster than the source does.
+mkdir "$logs/elc"
+emacs -Q --batch -L emacs \
+  --eval "(setq byte-compile-error-on-warn t
+                byte-compile-dest-file-function
+                (lambda (f) (expand-file-name (concat (file-name-nondirectory f) \"c\") \"$logs/elc\")))" \
+  -f batch-byte-compile emacs/org-tasksync-*.el
+
+args=(-Q --batch -L "$logs/elc" -L emacs -L emacs/test)
 for f in emacs/test/*-test.el; do args+=(-l "$f"); done
 
 pids=()
