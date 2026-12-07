@@ -139,9 +139,9 @@ Each element of DEVICES is (VAR NAME): VAR is bound to a plist of the device's
   "Wait so the next event has a later `at'."
   (sleep-for 0.01))
 
-(defun org-tasksync-test--stopped-p (messages)
-  "Return non-nil when MESSAGES say the sync stopped."
-  (cl-some (lambda (m) (string-match-p "sync stopped" m)) messages))
+(defun org-tasksync-test--stopped-p ()
+  "Return non-nil when the last sync ended without a write: stopped or unsent."
+  (and (memq (car org-tasksync-status) '(stopped unsent)) t))
 
 (defun org-tasksync-test--remote-head (root)
   "Return the commit the remote's main branch points at, given ROOT."

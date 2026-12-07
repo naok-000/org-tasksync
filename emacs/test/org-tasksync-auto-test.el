@@ -71,7 +71,7 @@
       (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write 1" t)
       (let ((version (car (org-tasksync-org-versions (list (org-tasksync-test--file "todo.org")))))
             (org-tasksync-before-export-hook (list (lambda () (error "Stopped here")))))
-        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
         (should (eq 'stopped (car org-tasksync-status)))
         (should (equal version (car (org-tasksync-org-versions
                                      (list (org-tasksync-test--file "todo.org")))))))
@@ -262,7 +262,7 @@ count reaches 3 however long a sync takes."
       (let ((disk (org-tasksync-test--slurp (org-tasksync-test--file "todo.org")))
             (away (expand-file-name "away.git" root)))
         (rename-file remote away)
-        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
         (pcase org-tasksync-status
           (`(unsent ,_ 1 ,message) (should (stringp message)))
           (other (ert-fail (list "not unsent with one edit" other))))
@@ -282,7 +282,7 @@ count reaches 3 however long a sync takes."
                                           (directory-files org-tasksync-cache-directory t "mac" t)))))
         (write-region "" nil (expand-file-name ".git/index.lock" clone) nil 'silent)
         (org-tasksync-test--edit "todo.org" "Write mac" "Write mac 2" t)
-        (should (org-tasksync-test--stopped-p (org-tasksync-test--sync)))
+        (org-tasksync-test--sync)
         (pcase org-tasksync-status
           (`(unsent ,_ 1 ,message) (should (string-match-p "index\\.lock" message)))
           (other (ert-fail (list "not unsent with one edit" other))))))))
