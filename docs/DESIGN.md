@@ -209,7 +209,9 @@ Export writes nothing if, since import read them, any synced file has changed or
 
 A file without a `#+TASKSYNC:` line, such as one the user just added to the agenda or whose line the user deleted, has no version. Its tasks are imported as new, so a value that differs from the store's becomes a conflict instead of replacing it, and an equal value merges by the same-value rule of section 4. Nothing is lost.
 
-When export is refused, the edit that sync pushed is found again by the next import and pushed a second time, with the same value and the same `replaces`. The same-value rule keeps that from showing as a conflict; it costs one extra event.
+When export is refused, or Emacs stops between push and export, the file keeps its old version although the store has the edits that sync pushed. Building on this device's own edits keeps the next import from sending them again, and from making a later edit of the same field conflict with them:
+
+- Building on this device's own edits. Before comparing, import moves each field's base forward: while an event of this device replaces exactly the candidates behind the base value, the base becomes that event. Such an event was made by importing this file from that same base, so the file showed its value. A task no version has starts from no candidates, so the events that created it count. In the model `model/autosync`, the `stale-base` variant, which skips this step, shows the user's own two edits as a conflict, and sends an edit twice after Emacs stops between push and export.
 
 Section 8 says how a heading's presence in a synced file sets `archived`.
 

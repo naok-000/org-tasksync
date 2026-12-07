@@ -9,4 +9,5 @@ scripts/test.sh
 scripts/test-swift.sh
 model/sync/check.sh
 model/tree/check.sh
+model/autosync/check.sh
 nix develop -c prettier --check '**/*.md'

@@ -19,6 +19,8 @@ jobs:
         run: model/sync/check.sh
       - name: Outline model
         run: model/tree/check.sh
+      - name: Background sync model
+        run: model/autosync/check.sh
       - name: Markdown formatting
         run: nix develop -c prettier --check '**/*.md'
 

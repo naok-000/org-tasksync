@@ -136,3 +136,63 @@ Builds DESIGN section 4, "Showing a conflict".
 
 - Unit 7 (commits `ed1fb22` to the `keys.sh` fix): `org-tasksync-conflicts` lists each conflicting field's other candidates; `org-tasksync-org-read` returns `(VIEW PLACES DRAWERS)`; the base marks conflicting fields under `(conflict TASK . FIELD)`; `org-tasksync-org-write` takes the conflicts table as an optional fourth argument and leaves drawers alone without it; values render `(none)`, `(empty)`, tags joined with `:`, local time. Review made continuation lines start with ` |`, so a value can never end the drawer. The verify run also fixed `keys.sh` for literal text starting with `-`. Verified in real terminal Emacs. Accepted by the lead after review.
 - Unit 8 (commits `38ff360` to `975504e`): `org-tasksync-pick` returns, per `(TASK . FIELD)`, the shown event first and then the other candidates, after the loop rule; `org-tasksync-set-aside` lists the set-aside events; `org-tasksync-picked-view` and `org-tasksync-conflicts` go through the rule, while candidate IDs stay the real candidates. The `parent` moves in `org-tasksync-org-write` repeat until a pass makes no progress, a bug the two-device loop test found. Review made a drawer item show a parent by its title or file. The Swift core got the same rule (`9877a55`). Verified in real terminal Emacs. Accepted by the lead after review.
+
+## Unit 9: background sync
+
+Goal: the user never runs a command or waits for a sync. A sync starts by itself after a save, every few minutes, and when Emacs gets focus, and its network part runs in the background. The design is checked by `model/autosync/` (DESIGN section 6.1).
+
+### Shape chosen
+
+A sync runs in three steps, and only the middle one reaches the network:
+
+```text
+read (main thread)   org files ──read──▶ events, snapshot          store-known, store-at: local only
+send (child Emacs)   events file ──▶ store-add, or store-list     the only step on the network
+write (main thread)  store-known ──▶ picked view ──▶ org files      if the snapshot is unchanged
+```
+
+The send step runs `emacs --batch` as an asynchronous process. It loads only `org-tasksync-store.el` and `org-tasksync-event.el`, so it starts in a fraction of a second. It runs the store functions that exist now, unchanged. While it runs, Emacs stays usable. The child gets its input as an events file and command-line arguments and answers with its exit status; the main thread then reads the result from the clone with `store-known`.
+
+The rejected shape made the store itself asynchronous: each `git` call a `make-process` with a sentinel, and `store-add` and `store-list` taking callbacks. It needs no second Emacs, but it turns the fetch, growth check, rebase, commit, push and retry into a chain of callbacks, changes the store interface for every caller, and is harder to test. Emacs threads were rejected too: `process-file` would still block every thread.
+
+Only one sync runs at a time. A sync asked for while one runs sets a flag, and one more sync starts when the running one ends. The clone has one user at a time: the main thread touches it only between syncs and in the read and write steps, the child only during the send step.
+
+### Base rule
+
+DESIGN section 6.1, "Building on this device's own edits". `org-tasksync-base` takes this device's events from `store-known` as a further argument. For each `(TASK . FIELD)`, while one of those events replaces exactly the base's candidate IDs, as a set, the base entry becomes that event's value with that event's ID alone, and the field loses its conflict mark. A task without base entries has the empty set of IDs, so its own creation events count. When several own events qualify, the one picked first by DESIGN section 4 counts.
+
+### Modules
+
+`org-tasksync-store.el`:
+
+- `(org-tasksync-store-open SPEC DEVICE &optional LOCAL)`: with LOCAL non-nil, it never reaches the remote and returns nil when the store needs the remote to open, for git when the clone is missing.
+- `(cl-defgeneric org-tasksync-store-known (STORE))` → `(EVENTS . VERSION)` as of the last `list` or `add`, without reaching the remote. For git, the commit `origin/<branch>` points at and its events.
+- `(org-tasksync-store-batch-send)`: the child's entry point. It reads `org-tasksync-store`, `org-tasksync-device-name` and `org-tasksync-cache-directory` from its command line, opens the store, cloning if needed, and calls `store-add` with the events in the events file, or `store-list` when the file is empty. Exit status 0 is success, 3 is `org-tasksync-store-rewritten`, and 1 is any other failure, with the message on stderr. After a successful `add`, no second fetch runs: the push left the clone at the remote's state.
+
+`org-tasksync.el`:
+
+- The job: `cl-defstruct org-tasksync--job` with the files read, the snapshot, the imported events, the homes, the child process, and whether the user ran the command. `org-tasksync--job` holds the running job or nil; `org-tasksync--again` is the flag.
+- `org-tasksync-sync`: the command starts a sync, or sets the flag when one runs, and returns at once. Started from the command, its outcome is reported in the echo area; started by a trigger, it is shown only in the status.
+- Read: as now, `store-open` with LOCAL. When the clone is missing, the job only runs the child, which clones, writes nothing, and then starts one more sync.
+- Write, in the child's sentinel: on exit status 0, `store-known`, the archive copies, `org-tasksync-before-export-hook`, the snapshot check, `org-tasksync-org-write`. On any other status, nothing is written.
+- `org-tasksync-wait`: waits until no sync runs. Tests, the verify skill and batch scripts use it.
+- `org-tasksync-status`: one value for the last outcome, `(syncing)`, `(synced TIME CONFLICTS)`, `(unsent TIME COUNT MESSAGE)` when the child failed, or `(stopped MESSAGE)` when the read or write step failed or the store lost content. `TIME` is the last successful sync. `(org-tasksync-status-string)` renders it.
+- Saves made by the sync itself, after adding IDs and when writing, bind `org-tasksync--saving`, so they do not trigger another sync.
+- `org-tasksync-setup` stays synchronous and refuses while a sync runs.
+
+`org-tasksync-auto.el`, new:
+
+- `org-tasksync-auto-sync-mode`, a global minor mode. Turning it on starts a sync; turning it off cancels its timers and hooks.
+- `after-save-hook`: when the saved buffer visits a synced file and `org-tasksync--saving` is nil, start a sync `org-tasksync-auto-sync-delay` seconds later, 3 by default. Each further save restarts the wait, so a burst of saves makes one sync.
+- A repeating timer every `org-tasksync-auto-sync-interval` seconds, 300 by default, and `after-focus-change-function` when a frame gains focus, both through the same delayed start.
+- The status in `global-mode-string`: `TS↻` while a sync runs, `TS✓` when synced, `TS⚠N` with N conflicting fields, `TS↑N` when the store could not be reached and N edits wait, `TS!` when stopped. Its help text gives the time of the last sync and the message; clicking it runs `org-tasksync-sync`.
+
+### Writing into visible buffers
+
+Write changes a visiting buffer that has no unsaved changes, also when it is on screen, as it does now. Point stays where it was relative to the text around it, and the change enters the buffer's undo list.
+
+### Tests and checks
+
+- `org-tasksync-test--sync` calls `org-tasksync-sync` and then `org-tasksync-wait`, so the two-device tests run the real background path.
+- New ERT tests: the base rule as pure tests in `org-tasksync-diff-test.el`, one per broken variant of `model/autosync`: an edit made before a refused write and then edited again does not conflict, and the same edit after a sync stopped between send and write is not sent twice; a save during a sync makes exactly one more sync; the sync's own saves start no sync; typing during the send leaves the buffer untouched; a failed send shows `unsent` with the count and writes nothing.
+- The verify skill waits with `org-tasksync-wait` instead of relying on Emacs being idle, and gains a feature file for auto-sync: save in one device, see the other device's buffer change without a command.
