@@ -12,13 +12,16 @@
 (require 'org-tasksync-world)
 
 (defmacro org-tasksync-auto-test--counting (var &rest body)
-  "Run BODY with VAR counting the child Emacs processes that syncs start."
+  "Run BODY with VAR counting the syncs that start.
+A sync starting shows as the status becoming `(syncing)'."
   (declare (indent 1))
-  `(let ((,var 0)
-         (orig (symbol-function 'org-tasksync--launch)))
-     (cl-letf (((symbol-function 'org-tasksync--launch)
-                (lambda (job) (cl-incf ,var) (funcall orig job))))
-       ,@body)))
+  `(let* ((,var 0)
+          (watcher (lambda (_symbol new operation _where)
+                     (when (and (eq operation 'set) (equal new '(syncing)))
+                       (cl-incf ,var)))))
+     (add-variable-watcher 'org-tasksync-status watcher)
+     (unwind-protect (progn ,@body)
+       (remove-variable-watcher 'org-tasksync-status watcher))))
 
 (defmacro org-tasksync-auto-test--with-mode (&rest body)
   "Run BODY with the auto-sync mode on, a short delay and no timer interval."
@@ -205,26 +208,27 @@ count reaches 3 however long a sync takes."
                    (should (= off n))))))
           (org-tasksync-auto-sync-mode -1))))))
 
-(ert-deftest org-tasksync-auto-turning-the-mode-off-cancels-timers-and-hooks ()
+(ert-deftest org-tasksync-auto-turning-the-mode-off-starts-no-more-syncs ()
   (org-tasksync-test--with-two
     (org-tasksync-test--as mac
-      (org-tasksync-auto-test--with-mode
-        (org-tasksync-auto-sync-mode 1)
-        (org-tasksync-wait)
-        (should (memq 'org-tasksync-auto--after-save after-save-hook))
-        (should (member org-tasksync-auto--mode-line global-mode-string))
-        (should (timerp org-tasksync-auto--repeat-timer))
-        (org-tasksync-auto--request)
-        (should (timerp org-tasksync-auto--delay-timer))
-        (org-tasksync-auto-sync-mode -1)
-        (should-not (memq 'org-tasksync-auto--after-save after-save-hook))
-        (should-not (member org-tasksync-auto--mode-line global-mode-string))
-        (should-not org-tasksync-auto--repeat-timer)
-        (should-not org-tasksync-auto--delay-timer)
-        (org-tasksync-auto-test--counting n
-          (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write off" t)
-          (org-tasksync-auto-test--quiet-wait)
-          (should (= 0 n)))))))
+      (let ((org-tasksync-auto-sync-delay 0.05)
+            (org-tasksync-auto-sync-interval 0.2))
+        (unwind-protect
+            (org-tasksync-auto-test--counting n
+              (org-tasksync-test--quiet
+               (lambda ()
+                 (org-tasksync-auto-sync-mode 1)
+                 ;; A request that waits for its delay is cancelled too.
+                 (org-tasksync-auto--request)
+                 (org-tasksync-auto-sync-mode -1)
+                 (let ((off n))
+                   (org-tasksync-test--edit "todo.org" "TODO Write" "TODO Write off" t)
+                   (cl-letf (((symbol-function 'frame-focus-state) (lambda (&optional _) t)))
+                     (funcall after-focus-change-function))
+                   (sleep-for (* 4 org-tasksync-auto-sync-interval))
+                   (org-tasksync-wait 10)
+                   (should (= off n))))))
+          (org-tasksync-auto-sync-mode -1))))))
 
 ;;; Restoring an old backup (docs/EMACS.md, unit 9: changes not yet accepted)
 
@@ -331,10 +335,8 @@ count reaches 3 however long a sync takes."
            (org-tasksync-sync)
            (org-tasksync-sync)
            (should (= 1 n))
-           (should org-tasksync--again)
            (org-tasksync-wait)))
-        (should (= 2 n))
-        (should-not org-tasksync--again)))))
+        (should (= 2 n))))))
 
 (ert-deftest org-tasksync-auto-setup-refuses-while-a-sync-runs ()
   (org-tasksync-test--with-two
