@@ -197,9 +197,9 @@ Write changes a visiting buffer that has no unsaved changes, also when it is on 
 - New ERT tests: the base rule as pure tests in `org-tasksync-diff-test.el`, one per broken variant of `model/autosync`: an edit made before a refused write and then edited again does not conflict, and the same edit after a sync stopped between send and write is not sent twice; a save during a sync makes exactly one more sync; the sync's own saves start no sync; typing during the send leaves the buffer untouched; a failed send shows `unsent` with the count and writes nothing.
 - The verify skill waits with `org-tasksync-wait` instead of relying on Emacs being idle, and gains a feature file for auto-sync: save in one device, see the other device's buffer change without a command.
 
-## Unit 9: changes not yet accepted
+## Unit 9: changes accepted
 
-Deviations the build made from the design above. None is accepted yet.
+Unit 9 (commits `ab30990` to `02f98e2`): the deviations below, accepted by the lead after review, except the test time, which is not accepted and is the next unit of work. The lead's own drive in real terminal Emacs, with a fake network that adds 2 s to every git call, showed typed text on screen 34 ms after the keystroke while a sync was sending, and showed that a title edited again during a refused write makes one event replacing the device's first edit, with no conflict (evidence of that run, not committed: `verify-lead/evidence`).
 
 - `org-tasksync--job` has three slots beyond the design: `events-file` (the file the child reads), `cloning` (the clone was missing, so nothing was read and one more sync follows the child), and `time` (the last successful sync when the job began, since `(syncing)` carries no time and `(unsent TIME ...)` needs one). After `(stopped MESSAGE)`, the time is lost until the next success.
 - `org-tasksync--again` is a plain flag. A command run while a sync is running sets `command-p` on the running job instead, so that job reports its outcome in the echo area.
