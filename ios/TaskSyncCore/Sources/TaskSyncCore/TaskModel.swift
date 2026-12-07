@@ -138,8 +138,9 @@ public struct TaskModel {
 
     // MARK: Views
 
-    /// Active tasks with a SCHEDULED or DEADLINE date, by that date, then
-    /// time, then title. Repeaters and warnings play no part.
+    /// Active tasks with a SCHEDULED or DEADLINE date, each with the earlier
+    /// of the two, in no particular order: `agendaSections` orders them.
+    /// Repeaters and warnings play no part.
     public func agenda() -> [AgendaItem] {
         var items: [AgendaItem] = []
         for t in tasks.values where !t.archived {
@@ -154,10 +155,7 @@ public struct TaskModel {
             case (nil, nil): break
             }
         }
-        return items.sorted {
-            if !$0.date.sameMoment(as: $1.date) { return $0.date.isBefore($1.date) }
-            return titleOrder($0.task, $1.task)
-        }
+        return items
     }
 
     /// The forest of active tasks. A task is a root when its parent is a
