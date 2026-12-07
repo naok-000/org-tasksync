@@ -590,6 +590,46 @@ The task has its first `parent' event and the move, and nothing after."
         (should (equal text (org-tasksync-test--todo)))
         (should-error (org-tasksync-test--quiet #'org-tasksync-setup) :type 'user-error)))))
 
+(ert-deftest org-tasksync-sync-stops-on-an-id-org-cannot-read-and-keeps-the-id ()
+  (org-tasksync-test--world ((mac "mac"))
+    (org-tasksync-test--as mac
+      (org-tasksync-test--write "todo.org" "* TODO Buy milk\n:PROPERTIES:\n:ID: 1234\n:END:\n")
+      (org-tasksync-test--quiet #'org-tasksync-setup)
+      ;; New headings sync: one whose notes hold a :PROPERTIES: line but no
+      ;; :ID:, and one whose drawer has an empty :ID:.
+      (let ((new (concat "* Call mom\n#+begin_example\n:PROPERTIES:\n#+end_example\n"
+                         "* Soy milk\n:PROPERTIES:\n:ID:\n:END:\n")))
+        (org-tasksync-test--write "a.org" new)
+        (pcase-dolist (`(,from ,to) '(("Buy milk\n" "Buy milk\nsome text typed here\n")
+                                      (":PROPERTIES:\n" ":PROPERTIES:\ntext\n")
+                                      (":END:\n" ":END: x\n")
+                                      (":PROPERTIES:\n" ":PROPERTIES: x\n")))
+          (org-tasksync-test--edit "todo.org" from to t)
+          (let* ((todo (org-tasksync-test--todo))
+                 (line (1+ (cl-count ?\n (substring todo 0 (string-search ":ID:" todo)))))
+                 (events (length (org-tasksync-test--all-events))))
+            (should-error (org-tasksync-test--sync) :type 'user-error)
+            (should (eq 'stopped (car org-tasksync-status)))
+            (let ((message (cadr org-tasksync-status)))
+              (should (string-search "todo.org" message))
+              (should (string-search "Buy milk" message))
+              (should (string-match-p (format "\\b%d\\b" line)
+                                      (replace-regexp-in-string "[^ ]*todo\\.org" "" message))))
+            (should (equal todo (org-tasksync-test--todo)))
+            (should (equal new (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))
+            (should (= events (length (org-tasksync-test--all-events)))))
+          (org-tasksync-test--edit "todo.org" to from t)))
+      (org-tasksync-test--edit "todo.org" ":END:\n" ":END:\nsome text typed here\n" t)
+      (org-tasksync-test--sync)
+      (should (equal '("1234") (org-tasksync-test--ids (org-tasksync-test--todo))))
+      (should (= 2 (length (org-tasksync-test--ids
+                            (org-tasksync-test--slurp (org-tasksync-test--file "a.org"))))))
+      (should-not (cl-find t (org-tasksync-test--events 'archived) :key #'org-tasksync-event-value))
+      (should (equal '("1234") (mapcar #'org-tasksync-event-task
+                                       (cl-remove "Buy milk" (org-tasksync-test--events 'title)
+                                                  :key #'org-tasksync-event-value
+                                                  :test-not #'equal)))))))
+
 
 (defun org-tasksync-test--todo ()
   "Return the text of todo.org of the current device."

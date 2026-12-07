@@ -205,6 +205,8 @@ Only two things are authoritative: the store, and what the user sees and edits o
 
 A file whose buffer has unsaved changes when the sync starts sits out the whole sync: it is neither imported nor written, and its version does not move.
 
+Import stops the sync before it changes any file when Org reads no `:ID:` for a heading but an `:ID:` line with a value sits between the heading and the next heading. The user hides the ID this way by typing text between the heading and its `:PROPERTIES:` drawer, or inside the drawer, such as after `:END:` on the same line. Org reads only a drawer that sits right under the heading and has nothing else typed in it, so a new ID would replace the task with a copy. The message names the file, the line of the `:ID:` line and the heading. After the user takes the typed text out, the next sync runs as usual and the task keeps its ID.
+
 Export writes nothing if, since import read them, any synced file has changed or any visiting buffer has unsaved changes; the next sync starts again from import. Writing over such a file would lose what the user typed. In the model's `export-unguarded` variant, which skips this check, text the user typed is lost. Moving a file's version forward without writing the file is just as wrong: the next import would then treat values the file never showed as the ones the user saw.
 
 A file without a `#+TASKSYNC:` line, such as one the user just added to the agenda or whose line the user deleted, has no version. Its tasks are imported as new, so a value that differs from the store's becomes a conflict instead of replacing it, and an equal value merges by the same-value rule of section 4. Nothing is lost.

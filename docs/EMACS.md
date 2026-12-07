@@ -61,7 +61,7 @@ Pure. Implements DESIGN section 4.
 
 The only module that knows Org.
 
-- `(org-tasksync-org-read FILES)` → `(VIEW . PLACES)`. VIEW is the org view; PLACES maps each task ID to the `file:NAME` of the file it sits in. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before.
+- `(org-tasksync-org-read FILES)` → `(VIEW . PLACES)`. VIEW is the org view; PLACES maps each task ID to the `file:NAME` of the file it sits in. Gives every heading without `:ID:` a new one first, and saves the buffer if it had no unsaved changes before. Before any of that, it signals a `user-error` and changes nothing if Org reads no `:ID:` for a heading in FILES but an `:ID:` line with a value sits before the next heading.
 - `(org-tasksync-org-versions FILES)` → alist of `(FILE-KEY . VERSION)` read from each file's `#+TASKSYNC:` line; a file without one is absent.
 - `(org-tasksync-org-snapshot FILES)` → an opaque value that changes when any of FILES changes on disk or in a buffer, or a visiting buffer gains unsaved changes. Export compares it with the value taken at import.
 - `(org-tasksync-org-write FILES VIEW VERSION)` → updates fields of headings whose `:ID:` is in VIEW, inserts tasks that are not in any file yet under their parent, only into files in FILES, and sets each file's `#+TASKSYNC:` line to VERSION, adding the line at the top if missing. Fields whose value already matches are left untouched. The caller has checked the snapshot; this function writes unconditionally.
