@@ -40,7 +40,7 @@ Choices that `docs/IOS.md` leaves open:
 
 `credentials` (`Credentials(user:token:)`) is answered to libgit2's credential callback once, for HTTPS. The tests use local file URLs, so HTTPS and the callback are not tested. libgit2 pushes to a local path itself without running the remote's hooks, so the push-failure tests make the remote read-only.
 
-On macOS libgit2 comes from nixpkgs through the flake. Its shell sets `CPATH` for the header and `LIBGIT2_LIB` for the library, and the link needs `-Xlinker -L$LIBGIT2_LIB`, because SwiftPM's pkg-config lookup does not work in the nix shell. The iOS build of libgit2 comes with the Xcode phase.
+On macOS libgit2 comes from nixpkgs through the flake. Its shell sets `CPATH` for the header and `LIBGIT2_LIB` for the library, and the link needs `-Xlinker -L$LIBGIT2_LIB`, because SwiftPM's pkg-config lookup does not work in the nix shell.
 
 ## Run the tests
 
@@ -70,19 +70,24 @@ The tests are an executable that calls `XCTMain`, not a `swift test` target, bec
 
 ## The app
 
-`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): the agenda as the root of a `NavigationStack` with no tab bar, its toolbar (sync status with a badge, filter menu, more menu), filter capsules, the glass quick-add bar and the toast with 元に戻す; the capture sheet; the task detail; ファイル別; アーカイブ; 設定; and the sync sheet. UI text is Japanese, in a String Catalog (`Localizable.xcstrings`, source language ja), so English can be added as another language later; strings with interpolation are not in the catalog yet and fall back to their key. It depends on `TaskSyncCore` only; `TaskSyncGit` joins once libgit2 is built for iOS. No `.xcodeproj` is committed; `App/project.yml` is the source.
+`App/` is the SwiftUI app (`docs/IOS.md`, "Screens"): the agenda as the root of a `NavigationStack` with no tab bar, its toolbar (sync status with a badge, filter menu, more menu), filter capsules, the glass quick-add bar and the toast with 元に戻す; the capture sheet; the task detail; ファイル別; アーカイブ; 設定; and the sync sheet. UI text is Japanese, in a String Catalog (`Localizable.xcstrings`, source language ja), so English can be added as another language later; strings with interpolation are not in the catalog yet and fall back to their key. It depends on the `TaskSyncCore` product and compiles `TaskSyncGit/GitStore.swift` itself against libgit2 for iOS (below). No `.xcodeproj` is committed; `App/project.yml` is the source.
 
 The app targets iOS 26 or later. Liquid Glass comes from the standard bars, toolbar, sheets and menus, plus a glass background on the quick-add bar and the toast; rows stay plain, in system colours and text styles, so Dynamic Type, light and dark, and Reduce Transparency work as in system apps. At accessibility text sizes a row puts the time above the title.
+
+### libgit2 for iOS
+
+`libgit2/build.sh` downloads libgit2 1.9.1 (pinned, with its SHA-256), builds it with CMake as a static library with `USE_HTTPS=SecureTransport` and no SSH, for `iphoneos` (arm64) and `iphonesimulator` (arm64, x86_64), and writes `libgit2/build/libgit2.xcframework`. Its headers carry a module map named `CLibgit2` with the same shim as the package, so `GitStore.swift` compiles unchanged. It needs macOS with Xcode and cmake, and runs in CI before `xcodegen` (cached on the script's hash); run it by hand on a Mac before opening the project. `App/project.yml` compiles `GitStore.swift` as a source of the app and links the xcframework plus `Security`, `CoreFoundation` and `iconv`.
 
 With Xcode 26 and XcodeGen (`brew install xcodegen`):
 
 ```sh
+ios/libgit2/build.sh
 cd ios/App
 xcodegen generate
 open OrgTaskSync.xcodeproj
 ```
 
-Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, `-appearance light` or `-appearance dark` pins the colour scheme, and `-toastSeconds N` keeps a toast on screen for N seconds instead of 4 (the UI tests pass 60, so a slow runner still finds 元に戻す). Without `-demo` there is no store yet.
+Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, `-appearance light` or `-appearance dark` pins the colour scheme, and `-toastSeconds N` keeps a toast on screen for N seconds instead of 4 (the UI tests pass 60, so a slow runner still finds 元に戻す). Without `-demo` the app syncs with the git store in Settings (`-storeURL file:///…`, `-deviceName`, `-storeUser` override them; `-testRemote ID` makes a bare repository in the app's cache to use as the store, `-stateName NAME` picks the local state folder, `-noAutoSync YES` turns off the automatic syncs after an edit and on leaving the app, and `-autoSyncSeconds N` waits N seconds after an edit instead of 3, all for the UI tests).
 
 Tests follow a pyramid. The rules (sections, their order, what the agenda leaves out, filters, repeaters, archive, conflicts) live in `TaskSyncCore` and are tested there, in seconds, on Linux: `scripts/test-swift.sh` from the repository root. The UI tests (`OrgTaskSyncUITests`) only prove that each screen is wired to the core: it shows what the core computed, and a tap reaches the core. They run in Japanese on the demo data in two groups: journey tests (`AgendaTests`, `CaptureTests`, `DetailTests` and so on, one flow each, with a few checks on what the screen shows), and `ScreenshotGenerators`, which are not tests of the app: each reaches one screen in light and dark and attaches a screenshot, and fails only when the screen does not load. The agenda is also shot once at the accessibility text size AX2 (`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL`). Rows are found by their accessibility identifier (`row.<title>`), and controls and toasts by identifier too, so rewording a label does not fail a test; only the wording `docs/IOS.md` promises is queried as text. An absence check is made only on a list that is fully on screen, for example after filtering, because rows off screen do not exist in the accessibility tree. Run them:
 
