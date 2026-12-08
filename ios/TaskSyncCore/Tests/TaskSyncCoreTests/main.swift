@@ -18,4 +18,5 @@ XCTMain([
     testCase(SyncTests.allTests),
     testCase(InteropTests.allTests),
     testCase(StoreSettingsTests.allTests),
+    testCase(StoreSyncTests.allTests),
 ])
