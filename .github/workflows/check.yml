@@ -55,6 +55,8 @@ jobs:
         env:
           # The HTTPS smoke test clones this public repository.
           TEST_RUNNER_TASKSYNC_HTTPS_URL: https://github.com/${{ github.repository }}
+        # Signed to run locally, with no team: an unsigned app has no
+        # Keychain (every call fails with -34018), and Settings uses it.
         run: |
           set -o pipefail
           xcodebuild -version
@@ -62,7 +64,7 @@ jobs:
           xcodebuild test -project OrgTaskSync.xcodeproj -scheme OrgTaskSync \
             -destination "id=$udid" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" \
             -retry-tests-on-failure -test-iterations 3 \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
       - name: Report the UI tests that passed only on a retry
         if: always()
         working-directory: ios/App

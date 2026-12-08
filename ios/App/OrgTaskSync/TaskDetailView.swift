@@ -147,6 +147,7 @@ private struct ConflictSection: View {
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("choose.\(describe(candidate.value))")
+                    .accessibilityValue(candidate.device)
                 }
             }
         } header: {
