@@ -8,6 +8,8 @@ public struct GitError: Error, CustomStringConvertible {
     public let code: Int32
     public let message: String
     public var description: String { "git \(operation) failed (\(code)): \(message)" }
+    /// The remote refused the user name or token, or wanted ones we lack.
+    public var isAuthentication: Bool { code == GIT_EAUTH.rawValue }
 }
 
 /// The store's history lost content, so the fetched commit was not accepted
@@ -124,6 +126,23 @@ public final class GitStore: Store {
     }
 
     deinit { git_repository_free(repo) }
+
+    /// Makes an empty bare repository on branch `main` at `directory`, for the
+    /// UI tests, which need a store the simulator can reach.
+    public static func createBareRepository(at directory: URL) throws {
+        _ = libgit2Started
+        var options = git_repository_init_options()
+        try check(
+            git_repository_init_options_init(&options, UInt32(GIT_REPOSITORY_INIT_OPTIONS_VERSION)),
+            "init options")
+        options.flags = GIT_REPOSITORY_INIT_BARE.rawValue | GIT_REPOSITORY_INIT_MKPATH.rawValue
+        var repo: OpaquePointer?
+        try "main".withCString { head in
+            options.initial_head = head
+            try check(git_repository_init_ext(&repo, directory.path, &options), "init \(directory.path)")
+        }
+        git_repository_free(repo)
+    }
 
     // MARK: Store
 
