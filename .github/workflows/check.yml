@@ -39,6 +39,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ios/libgit2/build
+          key: libgit2-ios-${{ hashFiles('ios/libgit2/build.sh', 'ios/TaskSyncCore/Sources/CLibgit2/shim.h') }}
+      - name: libgit2 for iOS
+        run: ios/libgit2/build.sh
       - name: Generate the Xcode project
         working-directory: ios/App
         run: |
@@ -46,6 +52,9 @@ jobs:
           xcodegen generate
       - name: UI tests on an iPhone simulator
         working-directory: ios/App
+        env:
+          # The HTTPS smoke test clones this public repository.
+          TEST_RUNNER_TASKSYNC_HTTPS_URL: https://github.com/${{ github.repository }}
         run: |
           set -o pipefail
           xcodebuild -version
