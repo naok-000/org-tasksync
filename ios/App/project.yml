@@ -18,10 +18,21 @@ targets:
   OrgTaskSync:
     type: application
     platform: iOS
-    sources: [OrgTaskSync]
+    # GitStore.swift is compiled into the app rather than linked through the
+    # package, because libgit2 for iOS is an xcframework (ios/libgit2/build.sh)
+    # whose module map is named CLibgit2, as the package's shim is.
+    sources:
+      - OrgTaskSync
+      - ../TaskSyncCore/Sources/TaskSyncGit
     dependencies:
       - package: TaskSyncCore
         product: TaskSyncCore
+      - framework: ../libgit2/build/libgit2.xcframework
+        embed: false
+        link: true
+      - sdk: Security.framework
+      - sdk: CoreFoundation.framework
+      - sdk: libiconv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.orgtasksync.app

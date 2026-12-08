@@ -44,6 +44,7 @@ final class GitStoreTests: XCTestCase {
         ("testEmptyRemoteGetsItsFirstCommitOnMainWhateverTheGlobalConfigSays", testEmptyRemoteGetsItsFirstCommitOnMainWhateverTheGlobalConfigSays),
         ("testRemoteWithAnotherDefaultBranchIsUsedAsIs", testRemoteWithAnotherDefaultBranchIsUsedAsIs),
         ("testWhatTheSwiftStoreWritesIsWhatEmacsReads", testWhatTheSwiftStoreWritesIsWhatEmacsReads),
+        ("testABareRepositoryMadeByTheStoreIsASharedRemote", testABareRepositoryMadeByTheStoreIsASharedRemote),
     ]
 
     var root: URL!
@@ -113,6 +114,19 @@ final class GitStoreTests: XCTestCase {
     func remoteFile(_ name: String) throws -> String { try git(remote, "show", "main:\(name)") }
 
     // MARK: Tests
+
+    func testABareRepositoryMadeByTheStoreIsASharedRemote() throws {
+        let made = root.appendingPathComponent("made/remote.git")
+        try GitStore.createBareRepository(at: made)
+        let a = try GitStore(
+            directory: clone("a2"), url: made.absoluteString, device: "a")
+        let b = try GitStore(
+            directory: clone("b2"), url: made.absoluteString, device: "b")
+        let e = try event(1, "a")
+        _ = try a.add([e])
+        XCTAssertEqual(ids(try b.list().events), ["id-1"])
+        XCTAssertEqual(try git(made, "rev-parse", "--abbrev-ref", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines), "main")
+    }
 
     func testEmptyStoreListsNothing() throws {
         let a = try store("a")
