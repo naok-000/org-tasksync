@@ -20,6 +20,11 @@ final class ScreenshotGenerators: XCTestCase {
         screenshot("agenda-accessibility-light")
     }
 
+    func testAgendaWithTheLaterRegionClosedLight() { laterClosed("light") }
+    func testAgendaWithTheLaterRegionClosedDark() { laterClosed("dark") }
+    func testAgendaWithTheLaterRegionOpenLight() { laterOpen("light") }
+    func testAgendaWithTheLaterRegionOpenDark() { laterOpen("dark") }
+
     func testFilteredAgendaLight() { filtered("light") }
     func testFilteredAgendaDark() { filtered("dark") }
     func testCaptureWithADateLight() { capture("light") }
@@ -44,6 +49,19 @@ final class ScreenshotGenerators: XCTestCase {
     private func agenda(_ appearance: String) {
         _ = start(appearance)
         screenshot("agenda-\(appearance)")
+    }
+
+    private func laterClosed(_ appearance: String) {
+        let app = start(appearance)
+        scrollUntilHittable(app.laterRegion, in: app, "the header of the later region")
+        screenshot("agenda-later-closed-\(appearance)")
+    }
+
+    private func laterOpen(_ appearance: String) {
+        let app = start(appearance)
+        app.toggleLaterRegion(self)
+        scrollUntilHittable(app.task("引っ越し先の候補を探す"), in: app, "the end of the region")
+        screenshot("agenda-later-open-\(appearance)")
     }
 
     private func filtered(_ appearance: String) {

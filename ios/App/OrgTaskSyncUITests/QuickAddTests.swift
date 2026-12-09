@@ -9,6 +9,8 @@ final class QuickAddTests: XCTestCase {
         field.tap()
         field.typeText("切手を買う")
         app.buttons["quick-send"].tap()
+        // An undated task sits in the region after the week, which starts closed.
+        app.toggleLaterRegion(self)
         scrollUntilHittable(app.task("切手を買う"), in: app, "the new task")
         XCTAssertGreaterThan(app.task("切手を買う").frame.minY, app.staticTexts["日付なし"].frame.minY)
     }

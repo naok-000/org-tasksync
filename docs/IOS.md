@@ -66,8 +66,9 @@ Decided with the operator on a throwaway prototype (scratch `proto/agenda.html`,
 
 No tab bar. The agenda is the root of a `NavigationStack`.
 
-- Sections: 期限切れ (red header) for dated tasks before today; 今日 with the date; 明日 with the date; then each day of the next seven days with its date and weekday; then 日付なし, always expanded, holding the undated active TODO tasks.
-- A row is the done circle, the time only when the task has a clock time, and the title. Nothing else: no date (the section says it), no tags (they are a filter), no repeat (it belongs to capture and detail), no priority (it is the order). The one extra mark is ▲ on a task with a conflict, because it needs action.
+- Sections: 期限切れ (red header) for dated tasks before today; 今日 with the date; 明日 with the date; then each day of the next seven days with its date and weekday; then one collapsible region, closed by default, holding the dated tasks more than seven days ahead (それ以降) and the undated active TODO tasks (日付なし).
+- The region: its header is always visible, with a chevron and the number of tasks inside, and tapping it opens or closes the region; the choice is kept across launches (`@AppStorage`, `agendaLaterExpanded`). The header reads それ以降 when the region holds only later tasks, 日付なし when only undated ones, and それ以降・日付なし when both. Inside, the later tasks come first, ordered by date, each row showing its date in the form of the day headers and its time when the stamp has one; then the undated tasks, set off by a small 日付なし label when both kinds are present. The filter applies inside the region, and the region is not shown when it has no tasks. A task added from the quick-add bar is undated, so it lands in the closed region.
+- A row is the done circle, the time only when the task has a clock time, and the title. Nothing else: no date (the section says it; only rows in the later part of the region show theirs, since that part has no day headers), no tags (they are a filter), no repeat (it belongs to capture and detail), no priority (it is the order). The one extra mark is ▲ on a task with a conflict, because it needs action.
 - Order within a section: timed tasks by time, then priority A, B, C, none, then title.
 - Tapping the circle marks the task done; a repeating task moves to its next date instead and stays TODO, as Org does. A short toast says what happened, with 元に戻す for a task that left the list.
 - Tapping a row opens the task. A trailing swipe offers アーカイブ.
@@ -100,7 +101,7 @@ A `Form` that saves each change as it is made: a conflict section first when a f
 
 ### Screenshots
 
-The UI tests open each screen in demo mode and CI uploads one PNG per screen: the agenda in light, dark and a large accessibility size, the agenda with a filter active, capture with a date chosen, the task detail with a conflict, ファイル別, アーカイブ, and the sync sheet.
+The UI tests open each screen in demo mode and CI uploads one PNG per screen: the agenda in light, dark and a large accessibility size, the agenda scrolled to the region after the week, closed and open (light and dark), the agenda with a filter active, capture with a date chosen, the task detail with a conflict, ファイル別, アーカイブ, and the sync sheet.
 
 ## Changes accepted
 
@@ -124,3 +125,5 @@ The UI tests open each screen in demo mode and CI uploads one PNG per screen: th
   - `++` and `.+` compare by date only, where Org compares the time of day too.
   - The filter counts cover every task the agenda can show, whatever the current filter, and tags are a task's own, not inherited.
   - Interpolated strings are not in the String Catalog and fall back to their Japanese key.
+
+- Tasks beyond the week (branch `ios/agenda-later`): a task dated more than seven days ahead no longer drops out of the agenda. The core has `AgendaSectionKind.later`, after the seven days and before `.undated`, ordered by date, and the filter counts include these tasks. The screen puts `.later` and `.undated` in one collapsible region, closed by default and remembered across launches, as the Agenda section describes; the operator asked for 日付なし inside it. Moving 日付なし into a closed region changed the UI tests that looked for undated rows: they open the region first. Left for the lead to accept.

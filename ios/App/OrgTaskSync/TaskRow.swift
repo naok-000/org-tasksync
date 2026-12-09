@@ -2,13 +2,22 @@ import SwiftUI
 import TaskSyncCore
 
 /// A task in a list, with only what it takes to choose it: the done circle,
-/// the time when the task has one, and the title. The one extra mark is ▲ on
-/// a task with a conflict, because that needs action.
+/// the time when the task has one (and the day, in the later list), and the
+/// title. The one extra mark is ▲ on a task with a conflict, because that
+/// needs action.
 struct TaskRow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
     let task: TaskItem
     var time: OrgTimestamp.Time?
+    /// The day, for a list that does not put the task under it: the tasks
+    /// more than a week ahead.
+    var date: String?
+
+    private var when: String? {
+        let parts = [date, time?.text].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
 
     private var finished: Bool { app.isFinished(task) }
 
@@ -39,11 +48,15 @@ struct TaskRow: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             layout {
-                if let time {
-                    Text(time.text)
+                if let when {
+                    Text(when)
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        // Beside the title, the title wraps, never the day
+                        // and time. Above it, at accessibility sizes, they
+                        // may wrap rather than run off the screen.
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
                 }
                 Text(task.title)
                     .foregroundStyle(finished ? Color.secondary : Color.primary)

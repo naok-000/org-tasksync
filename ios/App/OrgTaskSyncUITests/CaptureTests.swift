@@ -17,6 +17,7 @@ final class CaptureTests: XCTestCase {
         XCTAssertFalse(app.segmentedControls.buttons["予定"].exists, "no kind to choose without a date")
         title.typeText("電池を買う")
         app.buttons["capture-add"].tap()
+        app.toggleLaterRegion(self)
         scrollUntilHittable(app.task("電池を買う"), in: app, "the new task")
         XCTAssertGreaterThan(app.task("電池を買う").frame.minY, app.staticTexts["日付なし"].frame.minY)
     }
@@ -48,7 +49,8 @@ final class CaptureTests: XCTestCase {
         title.typeText("やめた用事")
         app.buttons["キャンセル"].tap()
         XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 5))
-        // A task without a date would sit in 日付なし, below the fold.
+        // A task without a date would sit in the region after the week.
+        app.toggleLaterRegion(self)
         app.scrollToBottom()
         XCTAssertTrue(app.task("Rust の本を読む").exists, "the end of the agenda is on screen")
         XCTAssertFalse(app.task("やめた用事").exists)

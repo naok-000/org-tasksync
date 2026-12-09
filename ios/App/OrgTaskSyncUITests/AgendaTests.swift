@@ -20,11 +20,36 @@ final class AgendaTests: XCTestCase {
         // checked here: rows off screen do not exist in the accessibility
         // tree, so an absence check here would pass even when the rule broke.
 
+        // The region after the week comes last.
         app.scrollToBottom()
+        XCTAssertTrue(app.laterRegion.exists, "the region after the week ends the agenda")
+    }
+
+    func testTasksBeyondTheWeekAndUndatedOnesAreInOneRegionThatStartsClosed() {
+        let app = launchApp()
+        XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 10))
+        scrollUntilHittable(app.laterRegion, in: app, "the later region")
+        // Closed: the header is on screen and none of what it holds is. The
+        // header is the last thing in the list, so a row it held would show.
+        for title in ["出張の手配をする", "健康診断を受ける", "Rust の本を読む", "写真を整理する", "引っ越し先の候補を探す"] {
+            XCTAssertFalse(app.task(title).exists, "\(title) shows while the region is closed")
+        }
+        app.laterRegion.tap()
+        scrollUntilHittable(app.task("引っ越し先の候補を探す"), in: app, "the last undated task")
+        // The later tasks by date, then 日付なし, then the undated ones.
         app.assertOrder([
-            app.staticTexts["日付なし"], app.task("Rust の本を読む"), app.task("写真を整理する"),
-            app.task("引っ越し先の候補を探す"),
+            app.task("出張の手配をする"), app.task("健康診断を受ける"), app.staticTexts["日付なし"],
+            app.task("Rust の本を読む"), app.task("写真を整理する"), app.task("引っ越し先の候補を探す"),
         ])
+        // A later row shows its day, and the time when it has one; an undated row shows neither.
+        let day = Calendar.current.dateComponents(
+            [.month, .day], from: Calendar.current.date(byAdding: .day, value: 20, to: Date())!)
+        XCTAssertTrue(app.hasRow("健康診断を受ける", showing: "\(day.month!)月\(day.day!)日"))
+        XCTAssertTrue(app.hasRow("健康診断を受ける", showing: "09:30"))
+        XCTAssertFalse(app.hasRow("Rust の本を読む", showing: "月"), "an undated row shows no day")
+        // Closing it again takes the rows away.
+        app.laterRegion.tap()
+        XCTAssertTrue(app.task("Rust の本を読む").waitForNonExistence(timeout: 5))
     }
 
     func testARowShowsOnlyTheCircleTheTimeAndTheTitle() {

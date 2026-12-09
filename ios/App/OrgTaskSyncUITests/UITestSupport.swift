@@ -101,7 +101,17 @@ extension XCUIApplication {
     /// The capsule under the title that clears the tag filter.
     var tagChip: XCUIElement { buttons["filter-chip.tag"] }
 
-    /// Swipes the list up to its end, where 日付なし and its rows are all on screen.
+    /// The header of the region after the week, which holds the tasks dated
+    /// further ahead and the undated ones. It starts closed.
+    var laterRegion: XCUIElement { buttons["later-region"] }
+
+    /// Scrolls to the region's header and taps it.
+    func toggleLaterRegion(_ test: XCTestCase) {
+        test.scrollUntilHittable(laterRegion, in: self, "the header of the later region")
+        laterRegion.tap()
+    }
+
+    /// Swipes the list up to its end, where the region after the week is.
     func scrollToBottom() {
         for _ in 0..<4 { list.swipeUp() }
     }

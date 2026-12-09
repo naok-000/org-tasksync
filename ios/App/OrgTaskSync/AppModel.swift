@@ -48,6 +48,8 @@ final class AppModel {
     init(demo: Bool) {
         isDemo = demo
         let defaults = UserDefaults.standard
+        // Every demo launch starts with the later region closed.
+        if demo { defaults.removeObject(forKey: "agendaLaterExpanded") }
         var stored = StoreSettings(
             url: defaults.string(forKey: "storeURL") ?? "",
             device: defaults.string(forKey: "deviceName") ?? StoreSettings.defaultDevice,
