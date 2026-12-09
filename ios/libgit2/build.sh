@@ -21,6 +21,18 @@ if [ -d "$out" ]; then
   exit 0
 fi
 
+# CMake finds the iOS SDKs through xcrun. Without them it stops with only
+# "iphoneos is not an iOS SDK".
+for sdk in iphoneos iphonesimulator; do
+  xcrun --sdk "$sdk" --show-sdk-path >/dev/null 2>&1 || {
+    echo "xcrun finds no $sdk SDK in $(xcode-select -p)." >&2
+    echo "Point it at Xcode, not the Command Line Tools:" >&2
+    echo "  sudo xcode-select -s /Applications/Xcode.app" >&2
+    echo "and unset DEVELOPER_DIR and SDKROOT if a nix shell set them." >&2
+    exit 1
+  }
+done
+
 rm -rf "$build"
 mkdir -p "$build"
 cd "$build"
