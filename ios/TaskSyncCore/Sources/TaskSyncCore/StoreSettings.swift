@@ -65,6 +65,11 @@ public struct StoreSettings: Equatable, Sendable {
         let lower = url.lowercased()
         guard lower.hasPrefix("file://") || lower.hasPrefix("https://"), let parts = URLComponents(string: url)
         else { throw Invalid.url }
+        // libgit2 reads the host after the last `@` even past a `?` or `#`,
+        // where URLComponents stops, so the two could disagree on the host a
+        // token is for. A git remote needs none of these characters.
+        if isHTTPS, url.contains(where: { "?#\\".contains($0) }) { throw Invalid.url }
+        if isHTTPS, url.contains("@") { throw Invalid.userInURL }
         if parts.user != nil || parts.password != nil { throw Invalid.userInURL }
         if isHTTPS, httpsHost == nil { throw Invalid.url }
     }

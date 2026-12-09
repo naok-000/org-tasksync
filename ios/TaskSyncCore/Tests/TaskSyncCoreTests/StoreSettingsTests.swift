@@ -47,11 +47,13 @@ final class StoreSettingsTests: XCTestCase {
         }
         for bad in [
             "http://example.com/t.git", "ssh://example.com/t.git", "git@example.com:t.git", "/var/t.git",
-            "https://", "https:///t.git",
+            "https://", "https:///t.git", "https://example.com?@evil.example/t.git",
+            "https://example.com#@evil.example/t.git", "https://example.com\\@evil.example/t.git",
+            "https://example.com/t.git?x",
         ] {
             XCTAssertEqual(invalid(url: bad), .url, bad)
         }
-        for bad in ["https://TOKEN@example.com/t.git", "https://me:TOKEN@example.com/t.git", "file://me@host/t.git"] {
+        for bad in ["https://TOKEN@example.com/t.git", "https://me:TOKEN@example.com/t.git", "file://me@host/t.git", "https://example.com/@evil.example/t.git"] {
             XCTAssertEqual(invalid(url: bad), .userInURL, bad)
         }
     }
