@@ -194,9 +194,8 @@ final class RealStoreTests: XCTestCase {
         // Each check below stands on its own: without the question, the
         // save goes on at once, and the last sync is still worth checking.
         continueAfterFailure = true
-        let confirm = app.buttons.matching(
-            NSPredicate(format: "identifier == 'settings.confirm' OR (label == '保存' AND identifier != 'settings.save')")
-        ).firstMatch
+        // The dialog shows two elements with the identifier.
+        let confirm = app.buttons.matching(identifier: "settings.confirm").firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), "Settings asks before the unsent edit goes elsewhere")
         if confirm.exists { confirm.tap() }
         let message = app.element("settings.message")
