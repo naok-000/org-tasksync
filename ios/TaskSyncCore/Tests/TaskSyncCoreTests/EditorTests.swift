@@ -283,3 +283,132 @@ final class EditorTests: AppTestCase {
         XCTAssertEqual(try editor.setTodo(id, "WAIT").count, 1)
     }
 }
+
+final class DraftTests: AppTestCase {
+    static let allTests = [
+        ("testSavingWritesOneEventPerChangedFieldAndNoneForTheRest", testSavingWritesOneEventPerChangedFieldAndNoneForTheRest),
+        ("testAFieldChangedAndChangedBackWritesNothing", testAFieldChangedAndChangedBackWritesNothing),
+        ("testABadTagOrKeywordOrTitleWritesNothingAtAll", testABadTagOrKeywordOrTitleWritesNothingAtAll),
+        ("testAMoveIntoADescendantIsRefusedAndWritesNothing", testAMoveIntoADescendantIsRefusedAndWritesNothing),
+        ("testAValueThatArrivedAfterTheFirstChangeBecomesAConflict", testAValueThatArrivedAfterTheFirstChangeBecomesAConflict),
+        ("testUntouchedFieldsFollowTheModelAndDroppedFieldsAreForgotten", testUntouchedFieldsFollowTheModelAndDroppedFieldsAreForgotten),
+    ]
+
+    func setup(_ events: [Event]) throws -> (LocalState, TaskEditor, TaskModel) {
+        let local = try makeLocal()
+        try local.replaceCache(events: events, version: "v1")
+        return (local, makeEditor(local), try local.model())
+    }
+
+    func testSavingWritesOneEventPerChangedFieldAndNoneForTheRest() throws {
+        let (local, editor, model) = try setup(seed("a", "A", todo: "TODO"))
+        var draft = TaskDraft(task: tid("a"))
+        draft.setTitle("B", in: model)
+        draft.setTodo("DONE", in: model)
+        draft.setTags(["y", "x"], in: model)
+        draft.setDeadline(stamp("<2026-12-08 Tue>"), in: model)
+        draft.setParent(.file("b.org"), in: model)
+        XCTAssertTrue(draft.hasChanges)
+        let made = try editor.save(draft)
+        XCTAssertEqual(
+            made.map(\.value),
+            [
+                .title("B"), .todo("DONE"), .tags(["x", "y"]), .deadline("<2026-12-08 Tue>"),
+                .parent("file:b.org"),
+            ])
+        XCTAssertEqual(made.map(\.replaces), [["a-title"], ["a-todo"], ["a-tags"], ["a-deadline"], ["a-parent"]])
+        XCTAssertEqual(try local.pending(), made)
+        let task = try local.model().tasks[tid("a")]
+        XCTAssertEqual(task?.title, "B")
+        XCTAssertEqual(task?.todo, "DONE")
+        XCTAssertEqual(task?.parent, .file("b.org"))
+    }
+
+    func testAFieldChangedAndChangedBackWritesNothing() throws {
+        let (local, editor, model) = try setup(seed("a", "A"))
+        var draft = TaskDraft(task: tid("a"))
+        draft.setTitle("B", in: model)
+        draft.setTitle("A", in: model)
+        draft.setTags(["x"], in: model)
+        draft.setTags([], in: model)
+        XCTAssertFalse(draft.hasChanges)
+        XCTAssertEqual(try editor.save(draft), [])
+        XCTAssertEqual(try local.pending(), [])
+    }
+
+    func testABadTagOrKeywordOrTitleWritesNothingAtAll() throws {
+        let (local, editor, model) = try setup(seed("a", "A"))
+        let bad: [(inout TaskDraft) -> Void] = [
+            { $0.setTags(["a:b"], in: model) },
+            { $0.setTodo("WAITING", in: model) },
+            { $0.setTitle("  ", in: model) },
+        ]
+        for change in bad {
+            var draft = TaskDraft(task: tid("a"))
+            draft.setBody("valid", in: model)
+            draft.setPriority(.a, in: model)
+            change(&draft)
+            XCTAssertThrowsError(try editor.save(draft))
+            XCTAssertEqual(try local.pending(), [], "the valid fields are not written either")
+        }
+        var blank = TaskDraft(task: tid("a"))
+        blank.setTitle(" ", in: model)
+        XCTAssertTrue(blank.hasBlankTitle)
+        XCTAssertThrowsError(try editor.save(blank)) { XCTAssertEqual($0 as? EditError, .blankTitle) }
+        var unknown = TaskDraft(task: tid("ghost"))
+        unknown.setBody("x", in: model)
+        XCTAssertThrowsError(try editor.save(unknown)) {
+            XCTAssertEqual($0 as? EditError, .unknownTask(tid("ghost")))
+        }
+    }
+
+    func testAMoveIntoADescendantIsRefusedAndWritesNothing() throws {
+        let (local, editor, model) = try setup(seed("a", "A") + seed("b", "B", parent: "a"))
+        var draft = TaskDraft(task: tid("a"))
+        draft.setBody("valid", in: model)
+        draft.setParent(.task(tid("b")), in: model)
+        XCTAssertThrowsError(try editor.save(draft)) {
+            XCTAssertEqual($0 as? EditError, .moveIntoDescendant(task: tid("a"), parent: tid("b")))
+        }
+        XCTAssertEqual(try local.pending(), [])
+    }
+
+    func testAValueThatArrivedAfterTheFirstChangeBecomesAConflict() throws {
+        let local = try makeLocal()
+        let editor = makeEditor(local)
+        let base = seed("a", "A")
+        try local.replaceCache(events: base, version: "v1")
+        var draft = TaskDraft(task: tid("a"))
+        draft.setTitle("mine", in: try local.model())
+        // Another device retitled the task, and a sync brought it in while the
+        // screen was open. The user never saw this title.
+        let theirs = ev("t1", "a", .title("theirs"), "09:30:00", replaces: ["a-title"], device: "mac")
+        try local.replaceCache(events: base + [theirs], version: "v2")
+        XCTAssertEqual(try local.model().tasks[tid("a")]?.title, "theirs")
+        try editor.save(draft)
+        let model = try local.model()
+        let conflict = model.conflictList().first?.fields.first
+        XCTAssertEqual(conflict?.field, .title)
+        let values = conflict?.candidates.map(\.value) ?? []
+        XCTAssertEqual(values.count, 2)
+        XCTAssertTrue(values.contains(.title("mine")) && values.contains(.title("theirs")))
+    }
+
+    func testUntouchedFieldsFollowTheModelAndDroppedFieldsAreForgotten() throws {
+        let local = try makeLocal()
+        let base = seed("a", "A", todo: "TODO")
+        try local.replaceCache(events: base, version: "v1")
+        var draft = TaskDraft(task: tid("a"))
+        draft.setTitle("mine", in: try local.model())
+        draft.setBody("note", in: try local.model())
+        try local.replaceCache(
+            events: base + [ev("t1", "a", .todo("DONE"), replaces: ["a-todo"])], version: "v2")
+        let shown = draft.applied(to: try local.model().tasks[tid("a")]!)
+        XCTAssertEqual(shown.title, "mine")
+        XCTAssertEqual(shown.todo, "DONE", "a sync still updates the field the user did not touch")
+        draft.drop(.title)
+        draft.drop(.body)
+        XCTAssertFalse(draft.hasChanges)
+        XCTAssertEqual(draft.applied(to: shown), shown)
+    }
+}

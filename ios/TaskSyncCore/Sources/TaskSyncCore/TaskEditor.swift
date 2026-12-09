@@ -12,6 +12,8 @@ public enum EditError: Error, Equatable {
     case notACandidate(String)
     /// The task repeats in hours, which marking done does not move.
     case unsupportedRepeater(TaskID)
+    /// A title with nothing but spaces in it.
+    case blankTitle
 }
 
 /// What marking a task done did.
@@ -166,14 +168,54 @@ public final class TaskEditor {
     /// Moves the task under another task or to the top level of a file.
     @discardableResult
     public func move(_ task: TaskID, to parent: Parent) throws -> [Event] {
-        if case .task(let p) = parent {
-            let model = try local.model()
-            guard model.tasks[p] != nil else { throw EditError.unknownTask(p) }
-            if p == task || model.descendants(of: task).contains(p) {
-                throw EditError.moveIntoDescendant(task: task, parent: p)
-            }
-        }
+        try checkMove(task, to: parent, try local.model())
         return try set(task, .parent(parent.value))
+    }
+
+    private func checkMove(_ task: TaskID, to parent: Parent, _ model: TaskModel) throws {
+        guard case .task(let p) = parent else { return }
+        guard model.tasks[p] != nil else { throw EditError.unknownTask(p) }
+        if p == task || model.descendants(of: task).contains(p) {
+            throw EditError.moveIntoDescendant(task: task, parent: p)
+        }
+    }
+
+    /// Saves a draft in one step. Every change is checked first, and when one
+    /// is refused nothing is written. Then each field whose wanted value
+    /// differs from the one the user saw gets one event, replacing the
+    /// candidates the user saw, and all of them are kept together.
+    @discardableResult
+    public func save(_ draft: TaskDraft) throws -> [Event] {
+        let model = try local.model()
+        guard model.tasks[draft.task] != nil else { throw EditError.unknownTask(draft.task) }
+        let time = EventTime.at(now())
+        var events: [Event] = []
+        for field in Field.allCases {
+            guard let change = draft.changes[field] else { continue }
+            let wanted = try checked(change.wanted, of: draft.task, model)
+            if wanted == change.seen { continue }
+            events.append(
+                Event(
+                    id: makeID(), task: draft.task.rawValue, value: wanted, replaces: change.seenIDs,
+                    at: time, device: device))
+        }
+        return try keep(events)
+    }
+
+    /// The value as it is written, or the reason it cannot be.
+    private func checked(_ value: FieldValue, of task: TaskID, _ model: TaskModel) throws -> FieldValue {
+        switch value {
+        case .title(let t):
+            if t.isBlank { throw EditError.blankTitle }
+        case .todo(let k?):
+            if !todoKeywords.contains(k) { throw EditError.unknownKeyword(k) }
+        case .tags(let tags):
+            return .tags(try normalized(tags))
+        case .parent(let p):
+            if let parent = Parent(value: p) { try checkMove(task, to: parent, model) }
+        default: break
+        }
+        return value
     }
 
     /// Settles a conflict with the value of one of the field's picked events,
