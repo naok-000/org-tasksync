@@ -40,17 +40,20 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.user")
                 }
                 LabeledContent("アクセストークン") {
-                    SecureField(app.hasToken ? "保存済み" : "HTTPS のみ", text: $token)
+                    let saved = app.hasToken(for: draft)
+                    SecureField(saved ? "保存済み" : "HTTPS のみ", text: $token)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .multilineTextAlignment(.trailing)
-                        .accessibilityIdentifier("settings.token")
+                        // Tells a test whether a token is saved for the
+                        // host typed above: the placeholder may change.
+                        .accessibilityIdentifier(saved ? "settings.token.saved" : "settings.token")
                 }
             } footer: {
                 Text(
                     app.isDemo
                         ? "デモ用です。タスクはメモリ上にあり、この端末の外には出ません。"
-                        : "file:// か https:// の git リポジトリを指定します。トークンは URL に含めず、アクセストークン欄に入れてください。この端末のキーチェーンにだけ保存し、画面には表示しません。別のホストに変えると、保存済みのトークンは削除します。端末名には英数字と . _ - が使えます。未送信の編集は、保存した後のストアに送ります。ストアの場所を変えるときは、その前に確認します。")
+                        : "file:// か https:// の git リポジトリを指定します。トークンは URL に含めず、アクセストークン欄に入れてください。この端末のキーチェーンにだけ保存し、画面には表示しません。トークンはホストごとに保存し、そのホストにだけ送ります。別のホストに変えても削除せず、元のホストに戻せばまた使います。端末名には英数字と . _ - が使えます。未送信の編集は、保存した後のストアに送ります。ストアの場所を変えるときは、その前に確認します。")
             }
             Section {
                 Button("保存") {

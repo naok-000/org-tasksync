@@ -169,8 +169,7 @@ final class RealStoreTests: XCTestCase {
     /// Another store in Settings, with an edit unsent: Settings asks before
     /// the edit goes to it, and the sync sheet stops showing the old store's
     /// last sync. The new store cannot be reached, so its sync fails and sets
-    /// no new time. Saving a file URL also deletes the token, which finds
-    /// none here and must not fail.
+    /// no new time.
     func testAnotherStoreAsksBeforeTakingUnsentEditsAndForgetsTheLastSync() {
         let run = UUID().uuidString.prefix(8).lowercased()
         let app = launchDevice("a", run: run, autoSync: false)
@@ -194,9 +193,8 @@ final class RealStoreTests: XCTestCase {
         // Each check below stands on its own: without the question, the
         // save goes on at once, and the last sync is still worth checking.
         continueAfterFailure = true
-        let confirm = app.buttons.matching(
-            NSPredicate(format: "identifier == 'settings.confirm' OR (label == '保存' AND identifier != 'settings.save')")
-        ).firstMatch
+        // The dialog shows two elements with the identifier.
+        let confirm = app.buttons.matching(identifier: "settings.confirm").firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), "Settings asks before the unsent edit goes elsewhere")
         if confirm.exists { confirm.tap() }
         let message = app.element("settings.message")
@@ -223,6 +221,58 @@ final class RealStoreTests: XCTestCase {
         }
         XCTAssertTrue(lastSync.exists, "the sheet has a last sync row")
         XCTAssertEqual(lastSync.identifier, "last-sync.never", "the old store's last sync is not shown")
+    }
+
+    /// Saves Settings and waits until the save is over, without an error.
+    func saveSettings(_ app: XCUIApplication) {
+        let save = app.buttons["settings.save"]
+        save.tap()
+        // The button is off while a save waits for the sync under way.
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 60)
+        let message = app.element("settings.message")
+        XCTAssertFalse(message.exists, "saved without an error: \(message.label)")
+    }
+
+    /// A token belongs to the host it was saved for: another host, here a
+    /// typo, finds none, and saving it deletes nothing, so the host typed
+    /// again finds the token again. The hosts cannot be reached, so every
+    /// sync fails; only the Keychain is under test.
+    func testASavedTokenStaysWithItsHost() {
+        continueAfterFailure = false
+        let run = UUID().uuidString.prefix(6).lowercased()
+        let host = "https://t-\(run).invalid"
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-appearance", "light", "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP",
+            "-deviceName", "a", "-storeURL", host, "-stateName", "token-\(run)", "-noAutoSync", "YES",
+        ]
+        app.launch()
+        app.openMenuEntry("設定")
+        let url = app.textFields["settings.url"]
+        XCTAssertTrue(url.waitForExistence(timeout: 10))
+        let none = app.secureTextFields["settings.token"]
+        let saved = app.secureTextFields["settings.token.saved"]
+        XCTAssertTrue(none.waitForExistence(timeout: 10), "a new host has no token")
+        none.tap()
+        none.typeText("secret")
+        saveSettings(app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "the token is saved for its host")
+
+        // The URL has no path, so a letter typed at its end changes the host.
+        url.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        url.typeText("x")
+        XCTAssertEqual(url.value as? String, "\(host)x")
+        XCTAssertTrue(none.waitForExistence(timeout: 10), "another host does not get the token")
+        saveSettings(app)
+        XCTAssertTrue(none.exists, "saving another host saves no token for it")
+
+        url.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        url.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertEqual(url.value as? String, host)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "the host typed again finds its token")
+        saveSettings(app)
+        XCTAssertTrue(saved.exists, "and keeps it once saved")
     }
 
     /// The URL of a public HTTPS repository, from the environment

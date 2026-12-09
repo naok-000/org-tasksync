@@ -83,7 +83,7 @@ final class AppModel {
             // One edit the store has not seen, so the sync badge has a count.
             _ = try? editor.capture(title: "牛乳を買う", in: .file("inbox.org"), todo: "TODO")
         } else {
-            store = StoreSync(local: local, setup: .init(settings: stored, token: Keychain.token())) { setup in
+            store = StoreSync(local: local, setup: .init(settings: stored, saved: Keychain.token(for:))) { setup in
                 let s = setup.settings
                 guard s.isConfigured else { throw NotConfigured() }
                 let directory = URL.cachesDirectory
@@ -238,19 +238,19 @@ final class AppModel {
 
     /// Saves new store settings and, if given, a new token, then syncs once
     /// with both. Refused (`StoreSettings.Invalid`) for settings the store
-    /// cannot take, and (`Keychain.Failure`) when the token cannot be kept or
-    /// deleted. With no new token, the saved one is kept only for the same
-    /// HTTPS host, and deleted otherwise. It waits for the sync under way,
+    /// cannot take, and (`Keychain.Failure`) when the token cannot be kept.
+    /// A token is saved for the URL's HTTPS host; with no new token, the URL
+    /// gets the token saved for its host, if any, and a token saved for
+    /// another host stays where it is. It waits for the sync under way,
     /// since it belongs to the old settings. Unsent edits stay pending and go
     /// to the new store. Another store empties the cache and forgets the last
     /// sync time, so neither shows as the new store's.
     func save(_ new: StoreSettings, token: String) async throws {
         try new.validate()
-        let setup = store.setup.changed(to: new, typedToken: token.isEmpty ? nil : token)
-        if !token.isEmpty {
-            try Keychain.setToken(token)
-        } else if setup.token == nil {
-            try Keychain.deleteToken()
+        let typed = token.isEmpty ? nil : token
+        let setup = store.setup.changed(to: new, typedToken: typed, saved: Keychain.token(for:))
+        if let typed, let host = new.httpsHost {
+            try Keychain.setToken(typed, for: host)
         }
         let old = settings
         try await store.change(to: setup)
@@ -266,7 +266,10 @@ final class AppModel {
         reload()
     }
 
-    var hasToken: Bool { Keychain.token() != nil }
+    /// Whether a token is saved for the HTTPS host of these settings.
+    func hasToken(for settings: StoreSettings) -> Bool {
+        settings.httpsHost.flatMap(Keychain.token(for:)) != nil
+    }
 
     /// The files tasks sit in, and the inbox a new task goes to by default.
     var files: [String] {
