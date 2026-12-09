@@ -79,8 +79,7 @@ struct TaskDetailView: View {
                         "なし",
                         text: Binding(
                             get: { draft.tagsText(showing: task) },
-                            set: { text in change { $0.setTags(typed: text, in: $1) } }),
-                        axis: .vertical
+                            set: { text in change { $0.setTags(typed: text, in: $1) } })
                     )
                     .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                     .textInputAutocapitalization(.never)
