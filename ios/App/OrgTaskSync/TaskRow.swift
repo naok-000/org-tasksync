@@ -2,8 +2,9 @@ import SwiftUI
 import TaskSyncCore
 
 /// A task in a list, with only what it takes to choose it: the done circle,
-/// the time when the task has one (and the day, in the later list), and the title. The one extra mark is ▲ on
-/// a task with a conflict, because that needs action.
+/// the time when the task has one (and the day, in the later list), and the
+/// title. The one extra mark is ▲ on a task with a conflict, because that
+/// needs action.
 struct TaskRow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -52,6 +53,8 @@ struct TaskRow: View {
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        // The title wraps, never the day and time.
+                        .fixedSize()
                 }
                 Text(task.title)
                     .foregroundStyle(finished ? Color.secondary : Color.primary)
