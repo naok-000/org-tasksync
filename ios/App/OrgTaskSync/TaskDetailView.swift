@@ -9,9 +9,6 @@ struct TaskDetailView: View {
     let id: TaskID
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draft: TaskDraft
-    /// The tags as typed, which the draft's tag list cannot hold: a trailing
-    /// space between two tags would be lost.
-    @State private var tagsText: String?
     @State private var confirmingDiscard = false
 
     init(id: TaskID) {
@@ -35,14 +32,13 @@ struct TaskDetailView: View {
         let conflicts = app.model.conflictList().first { $0.task.id == id }?.fields ?? []
         return Form {
             ForEach(conflicts, id: \.field) { conflict in
-                ConflictSection(taskID: id, conflict: conflict) { draft.drop($0) }
+                ConflictSection(conflict: conflict, draft: $draft)
             }
 
             Section("タイトル") {
                 TextField(
                     "タイトル",
-                    text: Binding(get: { task.title }, set: { t in change { $0.setTitle(t, in: $1) } }),
-                    axis: .vertical
+                    text: Binding(get: { task.title }, set: { t in change { $0.setTitle(t, in: $1) } })
                 )
                 .accessibilityIdentifier("detail-title")
             }
@@ -82,12 +78,8 @@ struct TaskDetailView: View {
                     TextField(
                         "なし",
                         text: Binding(
-                            get: { tagsText ?? task.tags.joined(separator: " ") },
-                            set: { text in
-                                tagsText = text
-                                let tags = text.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
-                                change { $0.setTags(tags, in: $1) }
-                            }),
+                            get: { draft.tagsText(showing: task) },
+                            set: { text in change { $0.setTags(typed: text, in: $1) } }),
                         axis: .vertical
                     )
                     .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
@@ -170,10 +162,9 @@ private func fieldName(_ field: Field) -> LocalizedStringKey {
 /// that made it, the shown one marked, and a button to keep each.
 private struct ConflictSection: View {
     @Environment(AppModel.self) private var app
-    let taskID: TaskID
     let conflict: FieldConflict
-    /// Called once the user has chosen, with the field settled.
-    let chosen: (Field) -> Void
+    /// Choosing a value settles the field, so the draft forgets its change.
+    @Binding var draft: TaskDraft
 
     var body: some View {
         Section {
@@ -188,9 +179,8 @@ private struct ConflictSection: View {
                     Spacer(minLength: 0)
                     Button("これにする") {
                         app.edit {
-                            try app.editor.resolve(taskID, conflict.field, choosing: candidate.eventID)
+                            try draft.resolve(conflict, choosing: candidate.eventID, with: app.editor)
                         }
-                        chosen(conflict.field)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("choose.\(describe(candidate.value))")

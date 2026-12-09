@@ -14,6 +14,8 @@ public enum EditError: Error, Equatable {
     case unsupportedRepeater(TaskID)
     /// A title with nothing but spaces in it.
     case blankTitle
+    /// A title with a line break, which an org heading cannot hold.
+    case lineBreakInTitle
 }
 
 /// What marking a task done did.
@@ -27,8 +29,10 @@ public enum Completion: Equatable {
 
 /// Turns the user's actions (VISION goal 5) into events (IOS.md, Edits) and
 /// keeps them as pending. Every event for a field lists all of the field's
-/// current candidates in `replaces`, since the app shows every side of a
-/// conflict. An action that would change nothing makes no event.
+/// candidates in `replaces`, since the app shows every side of a conflict:
+/// the current ones for a single-field setter, and for a saved draft or a
+/// chosen conflict value those the user saw. An action that would change
+/// nothing makes no event.
 public final class TaskEditor {
     public let local: LocalState
     public let device: String
@@ -69,7 +73,12 @@ public final class TaskEditor {
 
     @discardableResult
     public func setTitle(_ task: TaskID, _ title: String) throws -> [Event] {
-        try set(task, .title(title))
+        try checkLines(title)
+        return try set(task, .title(title))
+    }
+
+    private func checkLines(_ title: String) throws {
+        if title.contains(where: \.isNewline) { throw EditError.lineBreakInTitle }
     }
 
     @discardableResult
@@ -92,7 +101,7 @@ public final class TaskEditor {
         for t in tags where t.isEmpty || t.contains(where: { $0 == ":" || $0.isWhitespace }) {
             throw EditError.invalidTag(t)
         }
-        return Array(Set(tags)).sorted { bytesLess($0, $1) }
+        return sortedTags(tags)
     }
 
     /// Marks the task done, as Org does. When its SCHEDULED or DEADLINE stamp
@@ -132,6 +141,7 @@ public final class TaskEditor {
         let model = try local.model()
         if case .task(let p) = parent, model.tasks[p] == nil { throw EditError.unknownTask(p) }
         if let k = todo, !todoKeywords.contains(k) { throw EditError.unknownKeyword(k) }
+        try checkLines(title)
         let id = TaskID.new()
         let time = EventTime.at(now())
         let values: [FieldValue] = [
@@ -181,9 +191,9 @@ public final class TaskEditor {
     }
 
     /// Saves a draft in one step. Every change is checked first, and when one
-    /// is refused nothing is written. Then each field whose wanted value
-    /// differs from the one the user saw gets one event, replacing the
-    /// candidates the user saw, and all of them are kept together.
+    /// is refused nothing is written. Then each changed field gets one event,
+    /// replacing the candidates the user saw, and all of them are kept
+    /// together.
     @discardableResult
     public func save(_ draft: TaskDraft) throws -> [Event] {
         let model = try local.model()
@@ -193,7 +203,6 @@ public final class TaskEditor {
         for field in Field.allCases {
             guard let change = draft.changes[field] else { continue }
             let wanted = try checked(change.wanted, of: draft.task, model)
-            if wanted == change.seen { continue }
             events.append(
                 Event(
                     id: makeID(), task: draft.task.rawValue, value: wanted, replaces: change.seenIDs,
@@ -207,6 +216,7 @@ public final class TaskEditor {
         switch value {
         case .title(let t):
             if t.isBlank { throw EditError.blankTitle }
+            try checkLines(t)
         case .todo(let k?):
             if !todoKeywords.contains(k) { throw EditError.unknownKeyword(k) }
         case .tags(let tags):
@@ -218,21 +228,21 @@ public final class TaskEditor {
         return value
     }
 
-    /// Settles a conflict with the value of one of the field's picked events,
-    /// replacing every candidate.
+    /// Settles a conflict the user was shown with the value of one of its
+    /// candidates, replacing every candidate the conflict had then. A
+    /// candidate that arrived after it was shown is not replaced, so it stays
+    /// a conflict.
     @discardableResult
-    public func resolve(_ task: TaskID, _ field: Field, choosing eventID: String) throws -> [Event] {
-        let model = try local.model()
-        guard model.tasks[task] != nil else { throw EditError.unknownTask(task) }
-        guard let chosen = model.pickedEvents(task, field).first(where: { $0.id == eventID }) else {
+    public func resolve(_ task: TaskID, _ conflict: FieldConflict, choosing eventID: String) throws -> [Event] {
+        guard try local.model().tasks[task] != nil else { throw EditError.unknownTask(task) }
+        guard let chosen = conflict.candidates.first(where: { $0.eventID == eventID }) else {
             throw EditError.notACandidate(eventID)
         }
         return try keep(
             [
                 Event(
                     id: makeID(), task: task.rawValue, value: chosen.value,
-                    replaces: model.candidateIDs(task, field), at: EventTime.at(now()),
-                    device: device)
+                    replaces: conflict.candidateIDs, at: EventTime.at(now()), device: device)
             ])
     }
 

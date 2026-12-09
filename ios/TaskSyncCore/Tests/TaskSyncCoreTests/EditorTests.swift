@@ -21,6 +21,8 @@ final class EditorTests: AppTestCase {
         ("testMoveRefusesADescendantAndItself", testMoveRefusesADescendantAndItself),
         ("testResolveByChoosingACandidate", testResolveByChoosingACandidate),
         ("testResolveByChoosingTheShownValue", testResolveByChoosingTheShownValue),
+        ("testResolveReplacesTheCandidatesTheUserSaw", testResolveReplacesTheCandidatesTheUserSaw),
+        ("testATitleWithALineBreakIsRefusedWhereverATitleIsWritten", testATitleWithALineBreakIsRefusedWhereverATitleIsWritten),
         ("testUnknownTasksAreRefused", testUnknownTasksAreRefused),
         ("testDeviceAndKeywordsAreParameters", testDeviceAndKeywordsAreParameters),
     ]
@@ -233,7 +235,8 @@ final class EditorTests: AppTestCase {
             ]
         let (local, editor) = try setup(events)
         XCTAssertEqual(try local.model().tasks[tid("a")]?.title, "soy")
-        let made = try editor.resolve(tid("a"), .title, choosing: "t1")
+        let conflict = try shownConflict(local.model(), tid("a"), .title)
+        let made = try editor.resolve(tid("a"), conflict, choosing: "t1")
         XCTAssertEqual(made.count, 1)
         XCTAssertEqual(made[0].value, .title("oat"))
         XCTAssertEqual(Set(made[0].replaces), ["t1", "t2"])
@@ -249,13 +252,53 @@ final class EditorTests: AppTestCase {
                 ev("t2", "a", .title("soy"), "10:05:00", replaces: ["a-title"]),
             ]
         let (local, editor) = try setup(events)
-        let made = try editor.resolve(tid("a"), .title, choosing: "t2")
-        XCTAssertEqual(made[0].value, .title("soy"))
-        XCTAssertEqual(try local.model().conflictList(), [])
-        XCTAssertThrowsError(try editor.resolve(tid("a"), .title, choosing: "a-title")) {
+        let conflict = try shownConflict(local.model(), tid("a"), .title)
+        XCTAssertThrowsError(try editor.resolve(tid("a"), conflict, choosing: "a-title")) {
             XCTAssertEqual($0 as? EditError, .notACandidate("a-title"))
         }
-        XCTAssertThrowsError(try editor.resolve(tid("a"), .body, choosing: "t1"))
+        let made = try editor.resolve(tid("a"), conflict, choosing: "t2")
+        XCTAssertEqual(made[0].value, .title("soy"))
+        XCTAssertEqual(try local.model().conflictList(), [])
+    }
+
+    func testResolveReplacesTheCandidatesTheUserSaw() throws {
+        let local = try makeLocal()
+        let editor = makeEditor(local)
+        // Three candidates, two with the value shown, which the conflict lists once.
+        let base = seed("a", "A") + [
+            ev("s1", "a", .title("soy"), "10:00:00", replaces: ["a-title"], device: "mac"),
+            ev("o", "a", .title("oat"), "10:01:00", replaces: ["a-title"], device: "linux"),
+            ev("s2", "a", .title("soy"), "10:02:00", replaces: ["a-title"], device: "ipad"),
+        ]
+        try local.replaceCache(events: base, version: "v1")
+        let conflict = try shownConflict(local.model(), tid("a"), .title)
+        // A sync brings a fourth value after the screen drew the conflict.
+        let late = ev("r", "a", .title("rice"), "10:03:00", replaces: ["a-title"], device: "mac")
+        try local.replaceCache(events: base + [late], version: "v2")
+
+        try editor.resolve(tid("a"), conflict, choosing: "o")
+        // The unseen value stays as a conflict, and both soy candidates are replaced.
+        let values = try shownConflict(local.model(), tid("a"), .title).candidates.map(\.value)
+        XCTAssertEqual(values.count, 2)
+        XCTAssertTrue(values.contains(.title("oat")) && values.contains(.title("rice")))
+    }
+
+    func testATitleWithALineBreakIsRefusedWhereverATitleIsWritten() throws {
+        let (local, editor) = try setup(seed("a", "A"))
+        for title in ["A\nB", "A\r\nB", "A\u{2028}B", "A\n"] {
+            XCTAssertThrowsError(try editor.setTitle(tid("a"), title)) {
+                XCTAssertEqual($0 as? EditError, .lineBreakInTitle)
+            }
+            XCTAssertThrowsError(try editor.capture(title: title, in: .file("inbox.org"))) {
+                XCTAssertEqual($0 as? EditError, .lineBreakInTitle)
+            }
+            var draft = TaskDraft(task: tid("a"))
+            draft.setTitle(title, in: try local.model())
+            XCTAssertThrowsError(try editor.save(draft)) {
+                XCTAssertEqual($0 as? EditError, .lineBreakInTitle)
+            }
+        }
+        XCTAssertEqual(try local.pending(), [])
     }
 
     func testUnknownTasksAreRefused() throws {
@@ -267,7 +310,10 @@ final class EditorTests: AppTestCase {
         XCTAssertThrowsError(try editor.archive(ghost))
         XCTAssertThrowsError(try editor.unarchive(ghost))
         XCTAssertThrowsError(try editor.move(ghost, to: .file("a.org")))
-        XCTAssertThrowsError(try editor.resolve(ghost, .title, choosing: "x"))
+        let conflict = FieldConflict(field: .title, candidates: [], candidateIDs: [])
+        XCTAssertThrowsError(try editor.resolve(ghost, conflict, choosing: "x")) {
+            XCTAssertEqual($0 as? EditError, .unknownTask(ghost))
+        }
         XCTAssertEqual(try local.pending(), [])
     }
 
@@ -292,6 +338,10 @@ final class DraftTests: AppTestCase {
         ("testAMoveIntoADescendantIsRefusedAndWritesNothing", testAMoveIntoADescendantIsRefusedAndWritesNothing),
         ("testAValueThatArrivedAfterTheFirstChangeBecomesAConflict", testAValueThatArrivedAfterTheFirstChangeBecomesAConflict),
         ("testUntouchedFieldsFollowTheModelAndDroppedFieldsAreForgotten", testUntouchedFieldsFollowTheModelAndDroppedFieldsAreForgotten),
+        ("testAFieldSetToTheValueShownKeepsFollowingTheModel", testAFieldSetToTheValueShownKeepsFollowingTheModel),
+        ("testHasChangesIsTrueExactlyWhenSavingWritesAnEvent", testHasChangesIsTrueExactlyWhenSavingWritesAnEvent),
+        ("testTheTagsFieldShowsTheTagsSavingLeaves", testTheTagsFieldShowsTheTagsSavingLeaves),
+        ("testChoosingAConflictValueForgetsTheChangeOnlyOnceKept", testChoosingAConflictValueForgetsTheChangeOnlyOnceKept),
     ]
 
     func setup(_ events: [Event]) throws -> (LocalState, TaskEditor, TaskModel) {
@@ -338,17 +388,17 @@ final class DraftTests: AppTestCase {
 
     func testABadTagOrKeywordOrTitleWritesNothingAtAll() throws {
         let (local, editor, model) = try setup(seed("a", "A"))
-        let bad: [(inout TaskDraft) -> Void] = [
-            { $0.setTags(["a:b"], in: model) },
-            { $0.setTodo("WAITING", in: model) },
-            { $0.setTitle("  ", in: model) },
+        let bad: [(change: (inout TaskDraft) -> Void, error: EditError)] = [
+            ({ $0.setTags(["a:b"], in: model) }, .invalidTag("a:b")),
+            ({ $0.setTodo("WAITING", in: model) }, .unknownKeyword("WAITING")),
+            ({ $0.setTitle("  ", in: model) }, .blankTitle),
         ]
-        for change in bad {
+        for (change, error) in bad {
             var draft = TaskDraft(task: tid("a"))
             draft.setBody("valid", in: model)
             draft.setPriority(.a, in: model)
             change(&draft)
-            XCTAssertThrowsError(try editor.save(draft))
+            XCTAssertThrowsError(try editor.save(draft)) { XCTAssertEqual($0 as? EditError, error) }
             XCTAssertEqual(try local.pending(), [], "the valid fields are not written either")
         }
         var blank = TaskDraft(task: tid("a"))
@@ -410,5 +460,93 @@ final class DraftTests: AppTestCase {
         draft.drop(.body)
         XCTAssertFalse(draft.hasChanges)
         XCTAssertEqual(draft.applied(to: shown), shown)
+    }
+
+    func testAFieldSetToTheValueShownKeepsFollowingTheModel() throws {
+        let local = try makeLocal()
+        let editor = makeEditor(local)
+        let base = seed("a", "A", todo: "TODO")
+        try local.replaceCache(events: base, version: "v1")
+        var draft = TaskDraft(task: tid("a"))
+        // A text field set to the title it shows, and a picker changed and changed back.
+        draft.setTitle("A", in: try local.model())
+        draft.setTodo("DONE", in: try local.model())
+        draft.setTodo("TODO", in: try local.model())
+        XCTAssertFalse(draft.hasChanges)
+        try local.replaceCache(
+            events: base + [
+                ev("t1", "a", .title("theirs"), "09:30:00", replaces: ["a-title"]),
+                ev("d1", "a", .todo("DONE"), "09:30:00", replaces: ["a-todo"]),
+            ], version: "v2")
+        let shown = draft.applied(to: try local.model().tasks[tid("a")]!)
+        XCTAssertEqual(shown.title, "theirs")
+        XCTAssertEqual(shown.todo, "DONE")
+        // An edit after the sync is made against the value then shown.
+        draft.setTitle("mine", in: try local.model())
+        XCTAssertEqual(try editor.save(draft).map(\.replaces), [["t1"]])
+        let after = try local.model().tasks[tid("a")]!
+        XCTAssertEqual(after.title, "mine")
+        XCTAssertEqual(after.todo, "DONE")
+        XCTAssertFalse(after.hasConflict)
+    }
+
+    func testHasChangesIsTrueExactlyWhenSavingWritesAnEvent() throws {
+        let base = seed("a", "A") + [ev("g", "a", .tags(["a", "b"]), replaces: ["a-tags"])]
+        let cases: [(name: String, change: (inout TaskDraft, TaskModel) -> Void, writes: Bool)] = [
+            ("tags in another order", { $0.setTags(typed: "b a", in: $1) }, false),
+            ("a tag twice", { $0.setTags(typed: "a b a", in: $1) }, false),
+            ("a space after the tags", { $0.setTags(typed: "a b ", in: $1) }, false),
+            ("tags as a list in another order", { $0.setTags(["b", "a"], in: $1) }, false),
+            ("the shown priority", { $0.setPriority(nil, in: $1) }, false),
+            ("a title changed back", { $0.setTitle("B", in: $1); $0.setTitle("A", in: $1) }, false),
+            ("another tag", { $0.setTags(typed: "a c", in: $1) }, true),
+            ("another title", { $0.setTitle("B", in: $1) }, true),
+        ]
+        for (name, change, writes) in cases {
+            let local = try makeLocal(name)
+            try local.replaceCache(events: base, version: "v1")
+            var draft = TaskDraft(task: tid("a"))
+            change(&draft, try local.model())
+            XCTAssertEqual(draft.hasChanges, writes, name)
+            XCTAssertEqual(try makeEditor(local).save(draft).isEmpty, !writes, name)
+        }
+    }
+
+    func testTheTagsFieldShowsTheTagsSavingLeaves() throws {
+        let local = try makeLocal()
+        let editor = makeEditor(local)
+        // The tags conflict: none, or "home" from the Mac.
+        try local.replaceCache(
+            events: seed("a", "A") + [ev("g", "a", .tags(["home"]), replaces: [], device: "mac")],
+            version: "v1")
+        var draft = TaskDraft(task: tid("a"))
+        func field() throws -> String { draft.tagsText(showing: draft.applied(to: try local.model().tasks[tid("a")]!)) }
+        draft.setTags(typed: "home ", in: try local.model())
+        XCTAssertEqual(try field(), "home ", "a space typed after the shown tag stays")
+        draft.setTags(typed: "home work", in: try local.model())
+        XCTAssertEqual(try field(), "home work")
+        // The user chooses "none" in the conflict instead.
+        try draft.resolve(
+            shownConflict(local.model(), tid("a"), .tags), choosing: "a-tags", with: editor)
+        XCTAssertEqual(try field(), "")
+        XCTAssertFalse(draft.hasChanges)
+    }
+
+    func testChoosingAConflictValueForgetsTheChangeOnlyOnceKept() throws {
+        let local = try makeLocal()
+        let editor = makeEditor(local)
+        try local.replaceCache(
+            events: seed("a", "A") + [ev("x", "a", .title("X"), replaces: [], device: "mac")], version: "v1")
+        var draft = TaskDraft(task: tid("a"))
+        draft.setTitle("mine", in: try local.model())
+        let conflict = try shownConflict(local.model(), tid("a"), .title)
+        XCTAssertThrowsError(try draft.resolve(conflict, choosing: "ghost", with: editor)) {
+            XCTAssertEqual($0 as? EditError, .notACandidate("ghost"))
+        }
+        XCTAssertTrue(draft.hasChanges, "a refused choice leaves the typed title to save")
+        XCTAssertEqual(draft.applied(to: try local.model().tasks[tid("a")]!).title, "mine")
+        try draft.resolve(conflict, choosing: "a-title", with: editor)
+        XCTAssertFalse(draft.hasChanges)
+        XCTAssertEqual(draft.applied(to: try local.model().tasks[tid("a")]!).title, "A")
     }
 }

@@ -37,14 +37,14 @@ DESIGN section 6.2: the app's own storage is a source of truth for edits the sto
 
 ### Edits
 
-`TaskEditor`, over the current picked state, turns each user action of VISION goal 5 into events. Every event made for a field lists in `replaces` all of that field's current candidates, because the app shows every side of a conflict.
+`TaskEditor`, over the current picked state, turns each user action of VISION goal 5 into events. Every event made for a field lists in `replaces` all of that field's candidates, because the app shows every side of a conflict: the current ones for a single-field setter, and the ones the user saw for a saved draft or a chosen conflict value. A title with a line break is refused (`EditError.lineBreakInTitle`) wherever a title is written, since an org heading is one line.
 
 - Change the TODO keyword, set or clear SCHEDULED and DEADLINE, edit the title and the body, change tags and priority.
 - Capture a new task, at the top level of a file or as a child of a task: a new task ID and one event per field, replacing nothing.
 - Archive a task: an `archived` event for the task and for each descendant (DESIGN section 8). Un-archive: the task alone.
 - Move a task under another task or to the top level of a file, never under its own descendant.
-- Save a `TaskDraft` in one step (`TaskEditor.save`), for the task detail screen. The draft holds only the fields the user changed (title, body, TODO keyword, priority, tags, SCHEDULED, DEADLINE, parent), each with the value wanted, the value the user saw when first changing it and the IDs of that field's candidates then. Saving checks every change first (unknown task, blank title, TODO keyword, tags, move target) and writes nothing if one fails. Then it makes one event for each field whose wanted value differs from the one the user saw, replacing the candidate IDs the user saw, not those at the time of saving, and keeps all events at once. A field changed and changed back makes no event. So when another device changed the same field and a sync brought it in while the screen was open, the saved value and the other one are both candidates: a conflict, as in Emacs, never a silent overwrite of a value the user did not see. The single-field setters stay for the other screens.
-- Resolve a conflict by choosing one of the candidates' values: an event with that value replacing every candidate.
+- Save a `TaskDraft` in one step (`TaskEditor.save`), for the task detail screen. The draft holds only the fields the user changed (title, body, TODO keyword, priority, tags, SCHEDULED, DEADLINE, parent), each with the value wanted, the value the user saw when first changing it and the IDs of that field's candidates then. A field set to the value the user saw, whether changed and changed back or set to the value it already shows, is removed from the draft, so it follows syncs again and a later edit is made against the value then shown; tags compare as stored, sorted and each once. So the draft has changes exactly when saving writes an event. Saving checks every change first (unknown task, blank title, a line break in the title, TODO keyword, tags, move target) and writes nothing if one fails. Then it makes one event for each changed field, replacing the candidate IDs the user saw, not those at the time of saving, and keeps all events at once. So when another device changed the same field and a sync brought it in while the screen was open, the saved value and the other one are both candidates: a conflict, as in Emacs, never a silent overwrite of a value the user did not see. The single-field setters stay for the other screens.
+- Resolve a conflict by choosing one of the candidates' values: an event with that value replacing every candidate of the conflict the user was shown (`FieldConflict.candidateIDs`), those with the shown value too. A candidate a sync brought after the conflict was shown is not replaced, so it stays a conflict.
 
 The TODO keywords the app offers are a setting, by default `TODO`, `DONE`, `CANCELLED`.
 
@@ -87,9 +87,9 @@ A `Form` that changes a draft, not the task: 保存 at the top right writes the 
 
 From the top: a conflict section first when a field has a conflict, listing each candidate's value, device and time, marking the one shown, with これにする for each; the title; the state (TODO, DONE, CANCELLED); 期限 and 予定 with optional time and 繰り返し; priority, tags and place (moving the task); notes; アーカイブ.
 
-Three actions stay immediate: これにする (which also drops the draft's change to that field), アーカイブから戻す, and アーカイブ, which first saves the draft, archives and goes back, and does not archive if the save fails.
+Three actions stay immediate: これにする (which, once the choice is kept, also drops the draft's change to that field; if it fails, the change stays), アーカイブから戻す, and アーカイブ, which first saves the draft, archives and goes back, and does not archive if the save fails.
 
-The draft is `TaskDraft` in the package (see Edits). The screen shows the draft's value for each field the user changed and the live value for the rest, so a sync while the screen is open still updates the fields the user did not touch.
+The draft is `TaskDraft` in the package (see Edits). The screen shows the draft's value for each field the user changed and the live value for the rest, so a sync while the screen is open still updates the fields the user did not touch. The title is a single-line field. The tags field shows the text as typed while it holds the tags shown, so a space typed before the next tag stays, and otherwise the tags shown, for example after これにする on a tags conflict.
 
 ### Other screens
 

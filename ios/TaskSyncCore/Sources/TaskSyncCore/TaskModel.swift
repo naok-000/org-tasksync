@@ -47,6 +47,9 @@ public struct FieldConflict: Equatable {
     /// The shown candidate first, then the others with a different value,
     /// newest first.
     public let candidates: [ConflictCandidate]
+    /// The IDs of all of the field's candidates, those with the shown value
+    /// too: what choosing one replaces.
+    public let candidateIDs: [String]
 }
 
 public struct TaskConflicts: Equatable {
@@ -214,7 +217,8 @@ public struct TaskModel {
                         ConflictCandidate(
                             eventID: $0.id, value: $0.value, device: $0.device, at: $0.at,
                             isShown: $0.id == shown.id)
-                    })
+                    },
+                    candidateIDs: candidateIDs(id, f.field))
             }
             out.append(TaskConflicts(task: task, fields: list))
         }

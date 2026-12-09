@@ -7,6 +7,10 @@
 /// candidates. Saving replaces those IDs, not the candidates of the moment of
 /// saving, so a value that arrived meanwhile and was never shown to the user
 /// is not overwritten but becomes a conflict.
+///
+/// A field set to the value the user saw is not a change: it is removed, so
+/// the field follows the model again, and a later edit is made against the
+/// value then shown.
 public struct TaskDraft: Equatable {
     public let task: TaskID
 
@@ -19,6 +23,9 @@ public struct TaskDraft: Equatable {
     }
 
     private(set) var changes: [Field: Change] = [:]
+    /// The tags as last typed, which a tag list cannot hold: a space after the
+    /// last tag, before the next is typed, would be lost.
+    private var typedTags: String?
 
     public init(task: TaskID) { self.task = task }
 
@@ -31,6 +38,11 @@ public struct TaskDraft: Equatable {
         record(.priority(priority), model)
     }
     public mutating func setTags(_ tags: [String], in model: TaskModel) { record(.tags(tags), model) }
+    /// Sets the tags from text, as typed in a tags field.
+    public mutating func setTags(typed text: String, in model: TaskModel) {
+        typedTags = text
+        setTags(splitTags(text), in: model)
+    }
     public mutating func setScheduled(_ stamp: OrgTimestamp?, in model: TaskModel) {
         record(.scheduled(stamp?.text), model)
     }
@@ -43,25 +55,39 @@ public struct TaskDraft: Equatable {
 
     /// Forgets the change of a field, for a field the user settled in some
     /// other way (choosing a side of its conflict).
-    public mutating func drop(_ field: Field) { changes[field] = nil }
+    mutating func drop(_ field: Field) { changes[field] = nil }
+
+    /// Settles a conflict the screen showed with `editor` and, once that is
+    /// kept, forgets the change of its field. When it is refused, the change
+    /// stays.
+    public mutating func resolve(
+        _ conflict: FieldConflict, choosing eventID: String, with editor: TaskEditor
+    ) throws {
+        try editor.resolve(task, conflict, choosing: eventID)
+        drop(conflict.field)
+    }
 
     private mutating func record(_ value: FieldValue, _ model: TaskModel) {
-        if var change = changes[value.field] {
-            change.wanted = value
-            changes[value.field] = change
-        } else {
-            changes[value.field] = Change(
+        var change =
+            changes[value.field]
+            ?? Change(
                 wanted: value, seen: model.pickedEvents(task, value.field).first?.value,
                 seenIDs: model.candidateIDs(task, value.field))
-        }
+        change.wanted = value
+        changes[value.field] = isSame(value, change.seen) ? nil : change
+    }
+
+    /// True when `a` writes the value `b` holds; tags compare as stored.
+    private func isSame(_ a: FieldValue, _ b: FieldValue?) -> Bool {
+        if case .tags(let x) = a, case .tags(let y)? = b { return sortedTags(x) == sortedTags(y) }
+        return a == b
     }
 
     // MARK: Showing
 
     /// True when saving would write something: some field wants a value other
-    /// than the one the user saw. A field changed and changed back does not
-    /// count.
-    public var hasChanges: Bool { changes.values.contains { $0.seen != $0.wanted } }
+    /// than the one the user saw.
+    public var hasChanges: Bool { !changes.isEmpty }
 
     /// True when the title is changed to one with nothing but spaces in it.
     public var hasBlankTitle: Bool {
@@ -94,6 +120,24 @@ public struct TaskDraft: Equatable {
             scheduled: scheduled, deadline: deadline, parent: parent, archived: item.archived,
             hasConflict: item.hasConflict, isUnsent: item.isUnsent)
     }
+
+    /// The text of the tags field for `shown`, the item as `applied` makes
+    /// it: the text last typed while it still holds the tags shown, else the
+    /// tags shown.
+    public func tagsText(showing shown: TaskItem) -> String {
+        if let text = typedTags, sortedTags(splitTags(text)) == sortedTags(shown.tags) { return text }
+        return shown.tags.joined(separator: " ")
+    }
+}
+
+/// The tags in text typed by the user, split at spaces and commas.
+public func splitTags(_ text: String) -> [String] {
+    text.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\u{3000}" }).map(String.init)
+}
+
+/// Tags as stored: sorted, each once (DESIGN section 3).
+func sortedTags(_ tags: [String]) -> [String] {
+    Array(Set(tags)).sorted { bytesLess($0, $1) }
 }
 
 extension String {

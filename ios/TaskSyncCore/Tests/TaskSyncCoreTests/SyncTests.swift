@@ -161,7 +161,7 @@ final class SyncTests: AppTestCase {
         XCTAssertEqual(conflict.count, 1)
         XCTAssertEqual(Set(conflict[0].fields[0].candidates.map(\.device)), ["mac", "iphone"])
         let theirs = try XCTUnwrap(conflict[0].fields[0].candidates.first { $0.device == "mac" })
-        try editor.resolve(tid("x"), .title, choosing: theirs.eventID)
+        try editor.resolve(tid("x"), conflict[0].fields[0], choosing: theirs.eventID)
         try engine(store, local).sync()
         XCTAssertEqual(try local.model().conflictList(), [])
         XCTAssertEqual(try local.model().tasks[tid("x")]?.title, "Buy oat milk")
