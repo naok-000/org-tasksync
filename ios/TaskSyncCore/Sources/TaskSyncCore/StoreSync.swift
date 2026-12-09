@@ -19,15 +19,24 @@ public final class StoreSync {
             self.token = token
         }
 
-        /// The setup for new settings. A token typed for them wins; with
-        /// none, the token carries over only to an HTTPS URL on the same
-        /// host. libgit2 gives the token to whichever host asks for one, so a
-        /// token belongs to one host, and a new host or a typo must not get
-        /// it.
-        public func changed(to settings: StoreSettings, typedToken: String?) -> Setup {
+        /// The setup at launch: the token saved for the settings' HTTPS host,
+        /// if any. `saved` looks a token up by its lowercased host.
+        public init(settings: StoreSettings, saved: (_ host: String) -> String?) {
+            self.init(settings: settings, token: settings.httpsHost.flatMap(saved))
+        }
+
+        /// The setup for new settings. A token typed for them wins. With
+        /// none, an HTTPS URL on the same host keeps the token in use, and
+        /// another host gets the token saved for it, if any. libgit2 gives
+        /// the token to whichever host asks for one, so a token belongs to
+        /// one host, and a new host or a typo must not get another's.
+        public func changed(
+            to settings: StoreSettings, typedToken: String?, saved: (_ host: String) -> String?
+        ) -> Setup {
             if let typedToken { return Setup(settings: settings, token: typedToken) }
-            let sameHost = self.settings.httpsHost != nil && self.settings.httpsHost == settings.httpsHost
-            return Setup(settings: settings, token: sameHost ? token : nil)
+            guard let host = settings.httpsHost else { return Setup(settings: settings) }
+            let kept = self.settings.httpsHost == host ? token : nil
+            return Setup(settings: settings, token: kept ?? saved(host))
         }
     }
 

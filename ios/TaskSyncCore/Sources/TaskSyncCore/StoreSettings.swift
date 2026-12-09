@@ -22,7 +22,7 @@ public struct StoreSettings: Equatable, Sendable {
     public var isHTTPS: Bool { url.lowercased().hasPrefix("https://") }
 
     /// The host an HTTPS token goes to, lowercased; nil for any other URL.
-    var httpsHost: String? {
+    public var httpsHost: String? {
         guard isHTTPS, let host = URLComponents(string: url)?.host?.lowercased(), !host.isEmpty else { return nil }
         return host
     }

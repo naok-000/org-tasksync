@@ -67,6 +67,8 @@ final class StoreSyncTests: AppTestCase {
         ("testOnlyAnotherUrlEmptiesTheCache", asyncTest(testOnlyAnotherUrlEmptiesTheCache)),
         ("testATokenCarriesOverOnlyToTheSameHost", testATokenCarriesOverOnlyToTheSameHost),
         ("testATypedTokenAlwaysWins", testATypedTokenAlwaysWins),
+        ("testALaunchTakesTheTokenSavedForItsHost", testALaunchTakesTheTokenSavedForItsHost),
+        ("testAnotherHostGetsTheTokenSavedForIt", testAnotherHostGetsTheTokenSavedForIt),
     ]
 
     let storeA = StoreSettings(url: "file:///a.git", device: "iphone")
@@ -236,13 +238,16 @@ final class StoreSyncTests: AppTestCase {
         XCTAssertEqual(try local.model().tasks.count, 0, "another store's tasks are not shown as this one's")
     }
 
+    /// The Keychain of a test: a token for github.com only.
+    static func savedForGitHub(_ host: String) -> String? { host == "github.com" ? "saved" : nil }
+
     func testATokenCarriesOverOnlyToTheSameHost() {
         let github = StoreSync.Setup(
             settings: StoreSettings(url: "https://github.com/me/tasks.git", user: "me"), token: "secret")
         func token(after url: String) -> String? {
             var settings = github.settings
             settings.url = url
-            return github.changed(to: settings, typedToken: nil).token
+            return github.changed(to: settings, typedToken: nil, saved: { _ in nil }).token
         }
         XCTAssertEqual(token(after: "https://github.com/me/other.git"), "secret", "same host")
         XCTAssertEqual(token(after: "https://GitHub.com/me/tasks.git"), "secret", "a host is not case-sensitive")
@@ -252,9 +257,10 @@ final class StoreSyncTests: AppTestCase {
         var device = github.settings
         device.device = "ipad"
         device.user = "someone"
-        XCTAssertEqual(github.changed(to: device, typedToken: nil).token, "secret", "only the URL decides")
+        XCTAssertEqual(
+            github.changed(to: device, typedToken: nil, saved: { _ in nil }).token, "secret", "only the URL decides")
         let none = StoreSync.Setup(settings: StoreSettings(url: "file:///var/tasks.git"), token: "stale")
-        XCTAssertNil(none.changed(to: github.settings, typedToken: nil).token, "from a file URL")
+        XCTAssertNil(none.changed(to: github.settings, typedToken: nil, saved: { _ in nil }).token, "from a file URL")
     }
 
     func testATypedTokenAlwaysWins() {
@@ -263,7 +269,34 @@ final class StoreSyncTests: AppTestCase {
         for url in ["https://github.com/me/tasks.git", "https://gitlab.com/me/tasks.git", "file:///var/tasks.git"] {
             var settings = github.settings
             settings.url = url
-            XCTAssertEqual(github.changed(to: settings, typedToken: "new").token, "new", url)
+            XCTAssertEqual(github.changed(to: settings, typedToken: "new", saved: Self.savedForGitHub).token, "new", url)
         }
+    }
+
+    /// A launch after the app was killed while saving another host's token
+    /// takes the token of the URL it starts with, never the other host's.
+    func testALaunchTakesTheTokenSavedForItsHost() {
+        func token(at url: String) -> String? {
+            StoreSync.Setup(settings: StoreSettings(url: url), saved: Self.savedForGitHub).token
+        }
+        XCTAssertEqual(token(at: "https://GitHub.com/me/tasks.git"), "saved")
+        XCTAssertNil(token(at: "https://gitlab.com/me/tasks.git"), "another host")
+        XCTAssertNil(token(at: "file:///var/tasks.git"), "a file URL")
+        XCTAssertNil(token(at: ""), "not set up")
+    }
+
+    /// A typo in the host finds no token, and fixing it finds the saved one
+    /// again.
+    func testAnotherHostGetsTheTokenSavedForIt() {
+        let github = StoreSync.Setup(settings: StoreSettings(url: "https://github.com/me/tasks.git"), token: "saved")
+        let typo = github.changed(
+            to: StoreSettings(url: "https://githib.com/me/tasks.git"), typedToken: nil, saved: Self.savedForGitHub)
+        XCTAssertNil(typo.token, "a typo of the host")
+        let fixed = typo.changed(
+            to: StoreSettings(url: "https://GITHUB.com/me/tasks.git"), typedToken: nil, saved: Self.savedForGitHub)
+        XCTAssertEqual(fixed.token, "saved", "the host again")
+        let fromFile = StoreSync.Setup(settings: StoreSettings(url: "file:///var/tasks.git")).changed(
+            to: github.settings, typedToken: nil, saved: Self.savedForGitHub)
+        XCTAssertEqual(fromFile.token, "saved", "from a file URL")
     }
 }
