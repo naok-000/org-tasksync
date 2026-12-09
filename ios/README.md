@@ -76,16 +76,18 @@ The app targets iOS 26 or later. Liquid Glass comes from the standard bars, tool
 
 ### libgit2 for iOS
 
-`libgit2/build.sh` downloads libgit2 1.9.1 (pinned, with its SHA-256), builds it with CMake as a static library with `USE_HTTPS=SecureTransport` and no SSH, for `iphoneos` (arm64) and `iphonesimulator` (arm64, x86_64), and writes `libgit2/build/libgit2.xcframework`. Its headers carry a module map named `CLibgit2` with the same shim as the package, so `GitStore.swift` compiles unchanged. It needs macOS with Xcode and cmake, and runs in CI before `xcodegen` (cached on the script's hash); run it by hand on a Mac before opening the project. `App/project.yml` compiles `GitStore.swift` as a source of the app and links the xcframework plus `Security`, `CoreFoundation` and `iconv`.
+`libgit2/build.sh` downloads libgit2 1.9.1 (pinned, with its SHA-256), builds it with CMake as a static library with `USE_HTTPS=SecureTransport` and no SSH, for `iphoneos` (arm64) and `iphonesimulator` (arm64, x86_64), and writes `libgit2/build/libgit2.xcframework`. Its headers carry a module map named `CLibgit2` with the same shim as the package, so `GitStore.swift` compiles unchanged. It needs macOS with Xcode and cmake, and runs in CI before `xcodegen` (cached on the script's hash and `flake.lock`); run it by hand on a Mac before opening the project. `App/project.yml` compiles `GitStore.swift` as a source of the app and links the xcframework plus `Security`, `CoreFoundation` and `iconv`.
 
-With Xcode 26 and XcodeGen (`brew install xcodegen`):
+Xcode 26 comes from Apple and `xcode-select -p` must point at it, not at the Command Line Tools. cmake and XcodeGen come from the flake, at the versions CI uses:
 
 ```sh
-ios/libgit2/build.sh
+nix shell .#ios-tools -c ios/libgit2/build.sh
 cd ios/App
-xcodegen generate
+nix shell ../..#ios-tools -c xcodegen generate
 open OrgTaskSync.xcodeproj
 ```
+
+Use `nix shell`, not `nix develop`: the dev shell points `DEVELOPER_DIR` and `SDKROOT` at nix's macOS SDK, where Xcode finds no iOS SDK. An `xcodegen` installed in a nix-darwin or home-manager profile may print `No "base" settings found` and leave the app with no product name (Xcode then reports "Multiple commands produce …/.app"), because the profile does not link `share/xcodegen`, where it looks for its setting presets.
 
 To install on your own iPhone, create `ios/App/Local.xcconfig`, which git ignores, with your team ID (Xcode, Settings, Accounts) and a bundle ID of your own, since `dev.orgtasksync.app` may be taken for a personal team:
 

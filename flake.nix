@@ -67,5 +67,22 @@
             };
           }
       );
+
+      # cmake and xcodegen for the iOS app, at the versions flake.lock pins:
+      # `nix shell .#ios-tools`. Not a dev shell, because the darwin dev shell
+      # points DEVELOPER_DIR and SDKROOT at nix's macOS SDK, which has no iOS
+      # SDK. xcodegen finds its setting presets in ../share/xcodegen next to
+      # the bin folder it runs from, and buildEnv links both.
+      packages.aarch64-darwin.ios-tools =
+        let
+          pkgs = nixpkgs.legacyPackages.aarch64-darwin;
+        in
+        pkgs.buildEnv {
+          name = "ios-tools";
+          paths = [
+            pkgs.cmake
+            pkgs.xcodegen
+          ];
+        };
     };
 }
