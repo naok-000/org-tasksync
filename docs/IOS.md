@@ -101,7 +101,7 @@ A `Form` that saves each change as it is made: a conflict section first when a f
 
 ### Screenshots
 
-The UI tests open each screen in demo mode and CI uploads one PNG per screen: the agenda in light, dark and a large accessibility size, the agenda with the region after the week open (light and dark), the agenda with a filter active, capture with a date chosen, the task detail with a conflict, ファイル別, アーカイブ, and the sync sheet.
+The UI tests open each screen in demo mode and CI uploads one PNG per screen: the agenda in light, dark and a large accessibility size, the agenda scrolled to the region after the week, closed and open (light and dark), the agenda with a filter active, capture with a date chosen, the task detail with a conflict, ファイル別, アーカイブ, and the sync sheet.
 
 ## Changes accepted
 
