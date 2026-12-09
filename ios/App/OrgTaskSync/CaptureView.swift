@@ -149,7 +149,7 @@ struct CaptureOptions {
     var repeatChoice = RepeatChoice.none
 
     var tags: [String] {
-        tagsText.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "　" }).map(String.init)
+        splitTags(tagsText)
     }
 }
 

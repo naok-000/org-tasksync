@@ -1,7 +1,7 @@
 import XCTest
 
-/// A task opened from the agenda: edits are saved as they are made, and a
-/// field the devices disagree on is shown with its candidates.
+/// A task opened from the agenda: edits are saved with 保存 or dropped with
+/// キャンセル, and a field the devices disagree on is shown with its candidates.
 final class DetailTests: XCTestCase {
     private func open(_ title: String, in app: XCUIApplication) {
         XCTAssertTrue(app.task(title).waitForExistence(timeout: 10))
@@ -17,22 +17,48 @@ final class DetailTests: XCTestCase {
         return field.waitForExistence(timeout: 5) ? field : app.textViews.matching(predicate).firstMatch
     }
 
-    func testAnEditedTitleIsSavedWithoutAnySaveButton() {
+    /// Types " 2" at the end of the title.
+    private func appendToTitle(_ title: String, in app: XCUIApplication) {
+        let field = input(holding: title, in: app)
+        XCTAssertTrue(field.exists)
+        // Tap to the right of the text so the cursor lands at its end.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        field.typeText(" 2")
+    }
+
+    func testSavingShowsTheChangedTitleInTheAgenda() {
         let app = launchApp()
         open("見積書を送る", in: app)
         XCTAssertEqual(app.candidateButtons, 0, "no conflict on this task")
         // The task has a deadline and no scheduled date.
         XCTAssertTrue(app.buttons["add-date.scheduled"].exists)
         XCTAssertFalse(app.buttons["add-date.deadline"].exists)
-        let title = input(holding: "見積書を送る", in: app)
-        XCTAssertTrue(title.exists)
-        // Tap to the right of the text so the cursor lands at its end.
-        title.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-        title.typeText(" 2")
-        // Moving to another field ends the edit.
-        input(holding: "仕事 メール", in: app).tap()
-        app.goBack()
+        XCTAssertFalse(app.buttons["保存"].isEnabled, "nothing to save yet")
+        appendToTitle("見積書を送る", in: app)
+        XCTAssertTrue(app.buttons["保存"].isEnabled)
+        app.buttons["保存"].tap()
         XCTAssertTrue(app.task("見積書を送る 2").waitForExistence(timeout: 5), "the agenda shows the new title")
+        XCTAssertFalse(app.task("見積書を送る").exists)
+    }
+
+    func testDiscardingAChangedTitleKeepsTheOldOne() {
+        let app = launchApp()
+        open("見積書を送る", in: app)
+        appendToTitle("見積書を送る", in: app)
+        app.buttons["キャンセル"].tap()
+        let discard = app.buttons["変更を破棄"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5), "changes are not thrown away unasked")
+        discard.tap()
+        XCTAssertTrue(app.task("見積書を送る").waitForExistence(timeout: 5), "the old title is back")
+        XCTAssertFalse(app.task("見積書を送る 2").exists)
+    }
+
+    func testCancelWithoutChangesLeavesAtOnce() {
+        let app = launchApp()
+        open("見積書を送る", in: app)
+        app.buttons["キャンセル"].tap()
+        XCTAssertFalse(app.buttons["変更を破棄"].exists, "nothing to discard, so no question")
+        XCTAssertTrue(app.task("見積書を送る").waitForExistence(timeout: 5))
     }
 
     func testAConflictListsEveryCandidateAndChoosingOneResolvesIt() {
@@ -47,7 +73,7 @@ final class DetailTests: XCTestCase {
         older.tap()
         XCTAssertTrue(older.waitForNonExistence(timeout: 5), "the conflict is gone")
         XCTAssertEqual(app.candidateButtons, 0)
-        app.goBack()
+        app.buttons["キャンセル"].tap()
         XCTAssertTrue(app.task("第2会議室を予約").waitForExistence(timeout: 5), "the chosen value is the title")
         XCTAssertFalse(app.task("会議室を予約").exists, "the other value is not")
         XCTAssertFalse(app.hasRow("第2会議室を予約", showing: "競合"), "the row no longer marks a conflict")

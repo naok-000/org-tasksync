@@ -115,6 +115,17 @@ final class AppModel {
         scheduleSync()
     }
 
+    /// Saves a draft of the task detail; false when it was refused, with the
+    /// reason shown.
+    func save(_ draft: TaskDraft) -> Bool {
+        var saved = false
+        edit {
+            try editor.save(draft)
+            saved = true
+        }
+        return saved
+    }
+
     func show(_ message: String, undo: (() -> Void)? = nil) {
         toast = Toast(message: message, undo: undo)
     }

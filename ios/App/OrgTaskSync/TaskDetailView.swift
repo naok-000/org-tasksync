@@ -1,32 +1,45 @@
 import SwiftUI
 import TaskSyncCore
 
-/// A task as a form; each change is saved as it is made.
+/// A task as a form. Changes go to a draft the screen shows; 保存 writes them
+/// in one step and キャンセル throws them away.
 struct TaskDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     let id: TaskID
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var draft: TaskDraft
+    @State private var confirmingDiscard = false
+
+    init(id: TaskID) {
+        self.id = id
+        _draft = State(initialValue: TaskDraft(task: id))
+    }
 
     var body: some View {
-        if let task = app.model.tasks[id] {
-            content(task)
+        if let live = app.model.tasks[id] {
+            content(draft.applied(to: live), archived: live.archived)
         } else {
             ContentUnavailableView("タスクが見つかりません", systemImage: "questionmark.folder")
         }
     }
 
-    private func content(_ task: TaskItem) -> some View {
+    private func change(_ edit: (inout TaskDraft, TaskModel) -> Void) {
+        edit(&draft, app.model)
+    }
+
+    private func content(_ task: TaskItem, archived: Bool) -> some View {
         let conflicts = app.model.conflictList().first { $0.task.id == id }?.fields ?? []
         return Form {
-            ForEach(conflicts, id: \.field) { ConflictSection(taskID: id, conflict: $0) }
+            ForEach(conflicts, id: \.field) { conflict in
+                ConflictSection(conflict: conflict, draft: $draft)
+            }
 
             Section("タイトル") {
-                CommitTextField("タイトル", value: task.title) { text in
-                    if !text.trimmingCharacters(in: .whitespaces).isEmpty {
-                        app.edit { try app.editor.setTitle(id, text) }
-                    }
-                }
+                TextField(
+                    "タイトル",
+                    text: Binding(get: { task.title }, set: { t in change { $0.setTitle(t, in: $1) } })
+                )
                 .accessibilityIdentifier("detail-title")
             }
 
@@ -35,7 +48,7 @@ struct TaskDetailView: View {
                     "状態",
                     selection: Binding(
                         get: { task.todo },
-                        set: { k in app.edit { try app.editor.setTodo(id, k) } })
+                        set: { k in change { $0.setTodo(k, in: $1) } })
                 ) {
                     Text("なし").tag(String?.none)
                     ForEach(app.todoKeywords, id: \.self) { Text($0).tag(String?.some($0)) }
@@ -44,10 +57,10 @@ struct TaskDetailView: View {
 
             Section("日付") {
                 DateRow(title: "期限", id: "deadline", stamp: task.deadline) { stamp in
-                    app.edit { try app.editor.setDeadline(id, stamp) }
+                    change { $0.setDeadline(stamp, in: $1) }
                 }
                 DateRow(title: "予定", id: "scheduled", stamp: task.scheduled) { stamp in
-                    app.edit { try app.editor.setScheduled(id, stamp) }
+                    change { $0.setScheduled(stamp, in: $1) }
                 }
             }
 
@@ -56,39 +69,43 @@ struct TaskDetailView: View {
                     "優先度",
                     selection: Binding(
                         get: { task.priority },
-                        set: { p in app.edit { try app.editor.setPriority(id, p) } })
+                        set: { p in change { $0.setPriority(p, in: $1) } })
                 ) {
                     Text("なし").tag(Priority?.none)
                     ForEach(Priority.allCases, id: \.self) { Text($0.rawValue).tag(Priority?.some($0)) }
                 }
                 LabeledContent("タグ") {
-                    CommitTextField("なし", value: task.tags.joined(separator: " ")) { text in
-                        let tags = text.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
-                        app.edit { try app.editor.setTags(id, tags) }
-                    }
+                    TextField(
+                        "なし",
+                        text: Binding(
+                            get: { draft.tagsText(showing: task) },
+                            set: { text in change { $0.setTags(typed: text, in: $1) } })
+                    )
                     .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                     .textInputAutocapitalization(.never)
                 }
                 NavigationLink {
-                    MoveView(id: id)
+                    MoveView(id: id) { parent in change { $0.setParent(parent, in: $1) } }
                 } label: {
                     LabeledContent("場所", value: placeText(task))
                 }
             }
 
             Section("メモ") {
-                CommitTextField("メモ", value: task.body, multiline: true) { text in
-                    app.edit { try app.editor.setBody(id, text) }
-                }
+                TextEditor(
+                    text: Binding(get: { task.body }, set: { b in change { $0.setBody(b, in: $1) } })
+                )
+                .frame(minHeight: 100)
             }
 
             Section {
-                if task.archived {
+                if archived {
                     Button("アーカイブから戻す", systemImage: "tray.and.arrow.up") {
                         app.edit { try app.editor.unarchive(id) }
                     }
                 } else {
                     Button("アーカイブ", systemImage: "archivebox", role: .destructive) {
+                        if draft.hasChanges, !app.save(draft) { return }
                         app.archive(task)
                         dismiss()
                     }
@@ -97,6 +114,24 @@ struct TaskDetailView: View {
         }
         .navigationTitle("タスク")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("キャンセル") {
+                    if draft.hasChanges { confirmingDiscard = true } else { dismiss() }
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    if app.save(draft) { dismiss() }
+                }
+                .disabled(!draft.hasChanges || draft.hasBlankTitle)
+            }
+        }
+        .confirmationDialog("変更を破棄しますか？", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("変更を破棄", role: .destructive) { dismiss() }
+            Button("編集を続ける", role: .cancel) {}
+        }
     }
 
     /// Its file, or the title of the task above it.
@@ -126,8 +161,9 @@ private func fieldName(_ field: Field) -> LocalizedStringKey {
 /// that made it, the shown one marked, and a button to keep each.
 private struct ConflictSection: View {
     @Environment(AppModel.self) private var app
-    let taskID: TaskID
     let conflict: FieldConflict
+    /// Choosing a value settles the field, so the draft forgets its change.
+    @Binding var draft: TaskDraft
 
     var body: some View {
         Section {
@@ -142,7 +178,7 @@ private struct ConflictSection: View {
                     Spacer(minLength: 0)
                     Button("これにする") {
                         app.edit {
-                            try app.editor.resolve(taskID, conflict.field, choosing: candidate.eventID)
+                            try draft.resolve(conflict, choosing: candidate.eventID, with: app.editor)
                         }
                     }
                     .buttonStyle(.bordered)
@@ -175,47 +211,6 @@ private struct ConflictSection: View {
         case .priority(let p): return p?.rawValue ?? "なし"
         case .tags(let t): return t.isEmpty ? "なし" : t.joined(separator: " ")
         case .archived(let a): return a ? "アーカイブ済み" : "アーカイブしていない"
-        }
-    }
-}
-
-/// A text field that sends its text when the user finishes, by return or by
-/// leaving the field.
-struct CommitTextField: View {
-    let prompt: String
-    let value: String
-    var multiline = false
-    let commit: (String) -> Void
-    @State private var draft: String
-    @FocusState private var focused: Bool
-
-    init(
-        _ prompt: String, value: String, multiline: Bool = false,
-        commit: @escaping (String) -> Void
-    ) {
-        self.prompt = prompt
-        self.value = value
-        self.multiline = multiline
-        self.commit = commit
-        _draft = State(initialValue: value)
-    }
-
-    var body: some View {
-        field
-            .focused($focused)
-            .onChange(of: value) { _, new in draft = new }
-            .onChange(of: focused) { _, now in
-                if !now && draft != value { commit(draft) }
-            }
-    }
-
-    @ViewBuilder private var field: some View {
-        if multiline {
-            TextEditor(text: $draft)
-                .frame(minHeight: 100)
-        } else {
-            TextField(prompt, text: $draft, axis: .vertical)
-                .onSubmit { commit(draft) }
         }
     }
 }
@@ -286,6 +281,7 @@ private struct MoveView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     let id: TaskID
+    let pick: (Parent) -> Void
 
     var body: some View {
         let below = Set(app.model.descendants(of: id))
@@ -306,7 +302,7 @@ private struct MoveView: View {
     }
 
     private func move(_ parent: Parent) {
-        app.edit { try app.editor.move(id, to: parent) }
+        pick(parent)
         dismiss()
     }
 }

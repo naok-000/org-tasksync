@@ -101,7 +101,7 @@ final class InteropTests: AppTestCase {
 
         let others = try XCTUnwrap(phone.model.conflictList().first?.fields.first?.candidates)
         let oat = try XCTUnwrap(others.first { $0.value == .title("Buy oat milk") })
-        try phone.editor.resolve(id, .title, choosing: oat.eventID)
+        try phone.editor.resolve(id, shownConflict(phone.model, id, .title), choosing: oat.eventID)
         try phone.sync()
         try tablet.sync()
         XCTAssertEqual(tablet.model.conflictList(), [])

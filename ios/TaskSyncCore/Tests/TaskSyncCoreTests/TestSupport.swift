@@ -103,4 +103,10 @@ func seed(
 }
 
 func tid(_ s: String) -> TaskID { TaskID(s)! }
+
+/// The conflict of a field of a task, as the detail screen shows it.
+func shownConflict(_ model: TaskModel, _ task: TaskID, _ field: Field) throws -> FieldConflict {
+    try XCTUnwrap(
+        model.conflictList().first { $0.task.id == task }?.fields.first { $0.field == field })
+}
 func stamp(_ s: String) -> OrgTimestamp { OrgTimestamp(s)! }
