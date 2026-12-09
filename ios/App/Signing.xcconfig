@@ -1,0 +1,5 @@
+// The app's bundle ID. Local.xcconfig next to this file, which git ignores,
+// may set DEVELOPMENT_TEAM and another PRODUCT_BUNDLE_IDENTIFIER, to install
+// the app on a device under your own Apple ID (ios/README.md).
+PRODUCT_BUNDLE_IDENTIFIER = dev.orgtasksync.app
+#include? "Local.xcconfig"

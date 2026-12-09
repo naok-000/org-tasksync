@@ -87,6 +87,15 @@ xcodegen generate
 open OrgTaskSync.xcodeproj
 ```
 
+To install on your own iPhone, create `ios/App/Local.xcconfig`, which git ignores, with your team ID (Xcode, Settings, Accounts) and a bundle ID of your own, since `dev.orgtasksync.app` may be taken for a personal team:
+
+```
+DEVELOPMENT_TEAM = ABCDE12345
+PRODUCT_BUNDLE_IDENTIFIER = dev.orgtasksync.app.yourname
+```
+
+`Signing.xcconfig` includes it, so it survives `xcodegen generate`. Then choose the iPhone as the run destination.
+
 Run the scheme `OrgTaskSync` on an iPhone simulator. To see sample tasks, add the launch argument `-demo` in the scheme (Edit Scheme, Run, Arguments): the app then starts on an in-memory store of demo tasks with a fresh local state, `-appearance light` or `-appearance dark` pins the colour scheme, and `-toastSeconds N` keeps a toast on screen for N seconds instead of 4 (the UI tests pass 60, so a slow runner still finds 元に戻す). Without `-demo` the app syncs with the git store in Settings (`-storeURL file:///…`, `-deviceName`, `-storeUser` override them; `-testRemote ID` makes a bare repository in the app's cache to use as the store, `-stateName NAME` picks the local state folder, `-noAutoSync YES` turns off the automatic syncs after an edit and on leaving the app, and `-autoSyncSeconds N` waits N seconds after an edit instead of 3, all for the UI tests).
 
 Tests follow a pyramid. The rules (sections, their order, what the agenda leaves out, filters, repeaters, archive, conflicts) live in `TaskSyncCore` and are tested there, in seconds, on Linux: `scripts/test-swift.sh` from the repository root. The UI tests (`OrgTaskSyncUITests`) only prove that each screen is wired to the core: it shows what the core computed, and a tap reaches the core. They run in Japanese on the demo data in two groups: journey tests (`AgendaTests`, `CaptureTests`, `DetailTests` and so on, one flow each, with a few checks on what the screen shows), and `ScreenshotGenerators`, which are not tests of the app: each reaches one screen in light and dark and attaches a screenshot, and fails only when the screen does not load. The agenda is also shot once at the accessibility text size AX2 (`-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityL`). Rows are found by their accessibility identifier (`row.<title>`), and controls and toasts by identifier too, so rewording a label does not fail a test; only the wording `docs/IOS.md` promises is queried as text. An absence check is made only on a list that is fully on screen, for example after filtering, because rows off screen do not exist in the accessibility tree. Run them:

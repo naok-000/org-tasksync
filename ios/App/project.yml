@@ -33,9 +33,12 @@ targets:
       - sdk: Security.framework
       - sdk: CoreFoundation.framework
       - sdk: libiconv.tbd
+    # The bundle ID and, from a git-ignored Local.xcconfig, the signing team.
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.orgtasksync.app
         INFOPLIST_KEY_CFBundleDisplayName: Org TaskSync
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
