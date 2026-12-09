@@ -9,7 +9,10 @@ final class AgendaTests: XCTestCase {
         ("testTodayIsAlwaysThereAndOtherEmptyDaysAreNot", testTodayIsAlwaysThereAndOtherEmptyDaysAreNot),
         ("testOrderWithinASection", testOrderWithinASection),
         ("testOverdueGoesByDayFirst", testOverdueGoesByDayFirst),
-        ("testFinishedArchivedAndFarTasksAreLeftOut", testFinishedArchivedAndFarTasksAreLeftOut),
+        ("testFinishedAndArchivedTasksAreLeftOut", testFinishedAndArchivedTasksAreLeftOut),
+        ("testTasksMoreThanAWeekAheadAreLater", testTasksMoreThanAWeekAheadAreLater),
+        ("testLaterIsOrderedByDateAndComesBeforeUndated", testLaterIsOrderedByDateAndComesBeforeUndated),
+        ("testFilterAndItsCountsIncludeLaterTasks", testFilterAndItsCountsIncludeLaterTasks),
         ("testUndatedNeedsAnActiveTodoKeyword", testUndatedNeedsAnActiveTodoKeyword),
         ("testFilterByFileTagAndBoth", testFilterByFileTagAndBoth),
         ("testChildrenBelongToTheirAncestorsFile", testChildrenBelongToTheirAncestorsFile),
@@ -111,16 +114,60 @@ final class AgendaTests: XCTestCase {
         XCTAssertEqual(titles(sections(events)[0]), ["Older timed", "Older", "Newer"])
     }
 
-    func testFinishedArchivedAndFarTasksAreLeftOut() {
+    func testFinishedAndArchivedTasksAreLeftOut() {
         let events =
             task("a", "Done", todo: "DONE", scheduled: "<2026-12-06 Sun>")
             + task("b", "Cancelled", todo: "CANCELLED", scheduled: "<2026-12-06 Sun>")
             + task("c", "Archived", scheduled: "<2026-12-06 Sun>", archived: true)
-            + task("d", "Far", deadline: "<2026-12-14 Mon>")
+            + task("d", "Done far", todo: "DONE", deadline: "<2026-12-14 Mon>")
             + task("e", "Done undated", todo: "DONE")
+            + task("g", "Archived far", deadline: "<2026-12-20 Sun>", archived: true)
             + task("f", "Kept", scheduled: "<2026-12-06 Sun>")
         let s = sections(events)
         XCTAssertEqual(s.map(titles), [["Kept"]])
+    }
+
+    func testTasksMoreThanAWeekAheadAreLater() {
+        let events =
+            task("a", "Seven", deadline: "<2026-12-13 Sun>")
+            + task("b", "Eight", deadline: "<2026-12-14 Mon>")
+            + task("c", "Scheduled far", scheduled: "<2027-03-01 Mon>")
+            + task("d", "Far but near scheduled", scheduled: "<2026-12-14 Mon>", deadline: "<2026-12-08 Tue>")
+        let s = sections(events)
+        XCTAssertEqual(
+            s.map(\.kind),
+            [
+                .day(offset: 0, date: today), .day(offset: 2, date: today.adding(days: 2)),
+                .day(offset: 7, date: today.adding(days: 7)), .later,
+            ])
+        XCTAssertEqual(titles(s[2]), ["Seven"])
+        XCTAssertEqual(titles(s[3]), ["Eight", "Scheduled far"])
+        XCTAssertEqual(s[3].entries[0].date?.date, today.adding(days: 8), "a later row keeps its date")
+    }
+
+    func testLaterIsOrderedByDateAndComesBeforeUndated() {
+        let events =
+            task("a", "No date")
+            + task("b", "Last", deadline: "<2027-01-10 Sun>")
+            + task("c", "First", deadline: "<2026-12-20 Sun>", priority: .c)
+            + task("d", "Same day timed", scheduled: "<2026-12-20 Sun 09:00>", priority: .c)
+            + task("e", "Same day A", deadline: "<2026-12-20 Sun>", priority: .a)
+        let s = sections(events)
+        XCTAssertEqual(s.map(\.kind), [.day(offset: 0, date: today), .later, .undated])
+        XCTAssertEqual(titles(s[1]), ["Same day timed", "Same day A", "First", "Last"])
+    }
+
+    func testFilterAndItsCountsIncludeLaterTasks() {
+        let events =
+            task("a", "Near", file: "work.org", scheduled: "<2026-12-06 Sun>", tags: ["x"])
+            + task("b", "Far work", file: "work.org", deadline: "<2026-12-30 Wed>", tags: ["x", "y"])
+            + task("c", "Far home", file: "home.org", deadline: "<2026-12-30 Wed>", tags: ["y"])
+        XCTAssertEqual(
+            sections(events, AgendaFilter(file: "work.org")).map(titles), [["Near"], ["Far work"]])
+        XCTAssertEqual(sections(events, AgendaFilter(tag: "y")).map(titles), [[], ["Far home", "Far work"]])
+        let c = TaskModel(events: events).filterChoices(today: today)
+        XCTAssertEqual(c.files, [FileCount(name: "home.org", count: 1), FileCount(name: "work.org", count: 2)])
+        XCTAssertEqual(c.tags, [TagCount(name: "x", count: 2), TagCount(name: "y", count: 2)])
     }
 
     func testUndatedNeedsAnActiveTodoKeyword() {

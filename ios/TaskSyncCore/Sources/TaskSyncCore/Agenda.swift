@@ -17,6 +17,8 @@ public enum AgendaSectionKind: Hashable {
     case overdue
     /// A day from today (`offset` 0) to a week from today (7).
     case day(offset: Int, date: CivilDate)
+    /// Dated tasks more than seven days ahead.
+    case later
     /// Active TODO tasks with no SCHEDULED or DEADLINE date.
     case undated
 }
@@ -81,7 +83,7 @@ extension TaskModel {
             switch days {
             case ..<0: kind = .overdue
             case 0...7: kind = .day(offset: days, date: item.date.date)
-            default: continue
+            default: kind = .later
             }
             out.append(Placed(kind: kind, entry: AgendaEntry(task: item.task, date: item.date)))
         }
@@ -127,8 +129,9 @@ extension TaskModel {
     }
 
     /// The home screen: 期限切れ when it has tasks, 今日 always, each of the
-    /// next seven days that has tasks, then 日付なし when it has tasks. DONE
-    /// and CANCELLED (`finished`) tasks and archived ones are left out.
+    /// next seven days that has tasks, then それ以降 (dated tasks further
+    /// ahead) and 日付なし when they have tasks.
+    /// DONE and CANCELLED (`finished`) tasks and archived ones are left out.
     public func agendaSections(
         today: CivilDate, filter: AgendaFilter = AgendaFilter(),
         finished: Set<String> = ["DONE", "CANCELLED"]
@@ -148,6 +151,8 @@ extension TaskModel {
             let list = entries(kind)
             if offset == 0 || !list.isEmpty { out.append(AgendaSection(kind: kind, entries: list)) }
         }
+        let later = entries(.later)
+        if !later.isEmpty { out.append(AgendaSection(kind: .later, entries: later)) }
         let undated = entries(.undated)
         if !undated.isEmpty { out.append(AgendaSection(kind: .undated, entries: undated)) }
         return out

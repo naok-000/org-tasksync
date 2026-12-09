@@ -85,6 +85,7 @@ private struct DemoData {
             "year-end", "年末調整の書類", in: home, priority: .a, tags: ["手続き", "仕事"],
             deadline: stamp(3),
             body: "源泉徴収票と控除証明書をそろえる。")
+        task("checkup", "健康診断を受ける", in: home, tags: ["健康"], scheduled: stamp(20, (9, 30)))
         task("library", "本を返す", in: home, scheduled: stamp(5))
         task("photos", "写真を整理する", in: home)
         task("electricity", "電気代を払う", in: home, todo: "DONE", scheduled: stamp(-1))
