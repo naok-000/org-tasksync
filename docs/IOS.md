@@ -43,6 +43,7 @@ DESIGN section 6.2: the app's own storage is a source of truth for edits the sto
 - Capture a new task, at the top level of a file or as a child of a task: a new task ID and one event per field, replacing nothing.
 - Archive a task: an `archived` event for the task and for each descendant (DESIGN section 8). Un-archive: the task alone.
 - Move a task under another task or to the top level of a file, never under its own descendant.
+- Save a `TaskDraft` in one step (`TaskEditor.save`), for the task detail screen. The draft holds only the fields the user changed (title, body, TODO keyword, priority, tags, SCHEDULED, DEADLINE, parent), each with the value wanted, the value the user saw when first changing it and the IDs of that field's candidates then. Saving checks every change first (unknown task, blank title, TODO keyword, tags, move target) and writes nothing if one fails. Then it makes one event for each field whose wanted value differs from the one the user saw, replacing the candidate IDs the user saw, not those at the time of saving, and keeps all events at once. A field changed and changed back makes no event. So when another device changed the same field and a sync brought it in while the screen was open, the saved value and the other one are both candidates: a conflict, as in Emacs, never a silent overwrite of a value the user did not see. The single-field setters stay for the other screens.
 - Resolve a conflict by choosing one of the candidates' values: an event with that value replacing every candidate.
 
 The TODO keywords the app offers are a setting, by default `TODO`, `DONE`, `CANCELLED`.
@@ -82,7 +83,13 @@ A sheet with the title field focused, then 期限 with quick choices なし (sel
 
 ### Task detail
 
-A `Form` that saves each change as it is made: a conflict section first when a field has a conflict, listing each candidate's value, device and time, marking the one shown, with これにする for each; the title; the state (TODO, DONE, CANCELLED); 期限 and 予定 with optional time and 繰り返し; priority, tags and place (moving the task); notes; アーカイブ.
+A `Form` that changes a draft, not the task: 保存 at the top right writes the draft and goes back, and キャンセル at the top left goes back. The back button is hidden, so the swipe back is off too. 保存 is disabled while nothing differs from what the user saw or the title is blank. キャンセル with changes first asks in a confirmation dialog whose destructive button, 変更を破棄, throws the changes away. If saving fails, the error is shown and the screen stays.
+
+From the top: a conflict section first when a field has a conflict, listing each candidate's value, device and time, marking the one shown, with これにする for each; the title; the state (TODO, DONE, CANCELLED); 期限 and 予定 with optional time and 繰り返し; priority, tags and place (moving the task); notes; アーカイブ.
+
+Three actions stay immediate: これにする (which also drops the draft's change to that field), アーカイブから戻す, and アーカイブ, which first saves the draft, archives and goes back, and does not archive if the save fails.
+
+The draft is `TaskDraft` in the package (see Edits). The screen shows the draft's value for each field the user changed and the live value for the rest, so a sync while the screen is open still updates the fields the user did not touch.
 
 ### Other screens
 
@@ -124,3 +131,5 @@ The UI tests open each screen in demo mode and CI uploads one PNG per screen: th
   - `++` and `.+` compare by date only, where Org compares the time of day too.
   - The filter counts cover every task the agenda can show, whatever the current filter, and tags are a task's own, not inherited.
   - Interpolated strings are not in the String Catalog and fall back to their Japanese key.
+
+- Task detail saves with 保存 and discards with キャンセル (branch `ios/detail-save`), instead of writing each field as it changes. The rules are `TaskDraft` and `TaskEditor.save` in the package, with core tests; the screen only shows the draft. Deviations from the plain reading of the request: the back button and the swipe back are gone; 保存 is disabled when the title is blank; これにする, アーカイブから戻す and アーカイブ stay immediate. Left for the lead to accept.

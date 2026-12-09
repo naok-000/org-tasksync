@@ -77,11 +77,7 @@ final class RealStoreTests: XCTestCase {
         // Tap to the right of the text so the cursor lands at its end.
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
         field.typeText(suffix)
-        // Moving to the notes ends the edit (return would add a line).
-        let notes = app.textViews.firstMatch
-        XCTAssertTrue(notes.waitForExistence(timeout: 5))
-        notes.tap()
-        app.goBack()
+        app.buttons["保存"].tap()
         XCTAssertTrue(app.task("\(title)\(suffix)").waitForExistence(timeout: 10))
     }
 
