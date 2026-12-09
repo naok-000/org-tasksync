@@ -53,8 +53,10 @@ struct TaskRow: View {
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        // The title wraps, never the day and time.
-                        .fixedSize()
+                        // Beside the title, the title wraps, never the day
+                        // and time. Above it, at accessibility sizes, they
+                        // may wrap rather than run off the screen.
+                        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
                 }
                 Text(task.title)
                     .foregroundStyle(finished ? Color.secondary : Color.primary)
