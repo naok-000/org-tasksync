@@ -9,6 +9,7 @@ struct AgendaView: View {
     @State private var quickTitle = ""
     @State private var captureTitle = ""
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("agendaLaterExpanded") private var laterExpanded = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -16,7 +17,7 @@ struct AgendaView: View {
                 if !app.filter.isEmpty {
                     FilterCapsules()
                 }
-                ForEach(app.sections, id: \.kind) { section in
+                ForEach(app.sections.filter { !$0.kind.isInLaterRegion }, id: \.kind) { section in
                     Section {
                         if section.entries.isEmpty {
                             Text("今日の予定はありません")
@@ -35,6 +36,10 @@ struct AgendaView: View {
                         SectionTitle(kind: section.kind, today: app.today)
                     }
                 }
+                LaterRegion(
+                    later: app.sections.first { $0.kind == .later }?.entries ?? [],
+                    undated: app.sections.first { $0.kind == .undated }?.entries ?? [],
+                    expanded: $laterExpanded)
             }
             .headerProminence(.increased)
             .overlay {
@@ -153,6 +158,8 @@ private struct SectionTitle: View {
             switch kind {
             case .overdue:
                 Text("期限切れ").foregroundStyle(.red)
+            case .later:
+                Text("それ以降")
             case .undated:
                 Text("日付なし")
             case .day(let offset, let date):
@@ -169,6 +176,86 @@ private struct SectionTitle: View {
 
     private func secondary(_ text: String) -> some View {
         Text(text).font(.subheadline).fontWeight(.regular).foregroundStyle(.secondary)
+    }
+}
+
+extension AgendaSectionKind {
+    /// The kinds that sit in the collapsible region after the week.
+    fileprivate var isInLaterRegion: Bool { self == .later || self == .undated }
+}
+
+/// After the week: the tasks dated further ahead and the undated ones, in one
+/// region that is closed until the header is tapped, and stays as the user
+/// left it. Nothing shows when both lists are empty.
+private struct LaterRegion: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let later: [AgendaEntry]
+    let undated: [AgendaEntry]
+    @Binding var expanded: Bool
+
+    private var title: String {
+        switch (later.isEmpty, undated.isEmpty) {
+        case (false, false): return "それ以降・日付なし"
+        case (false, true): return "それ以降"
+        default: return "日付なし"
+        }
+    }
+
+    var body: some View {
+        if !later.isEmpty || !undated.isEmpty {
+            Section {
+                if expanded {
+                    ForEach(later, id: \.task.id) { entry in
+                        row(entry, date: entry.date?.date.text(today: app.today))
+                    }
+                    if !later.isEmpty && !undated.isEmpty {
+                        Text("日付なし")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(undated, id: \.task.id) { entry in
+                        row(entry, date: nil)
+                    }
+                }
+            } header: {
+                header
+            }
+        }
+    }
+
+    private func row(_ entry: AgendaEntry, date: String?) -> some View {
+        TaskRow(task: entry.task, time: entry.time, date: date)
+            .swipeActions(edge: .trailing) {
+                Button("アーカイブ", systemImage: "archivebox") {
+                    app.archive(entry.task)
+                }
+                .tint(.indigo)
+            }
+    }
+
+    private var header: some View {
+        Button {
+            withAnimation { expanded.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                Text(title)
+                Spacer(minLength: 8)
+                Text("\(later.count + undated.count)")
+                    .font(.subheadline)
+                    .fontWeight(.regular)
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textCase(nil)
+        .accessibilityValue(expanded ? "開いている" : "閉じている")
+        .accessibilityIdentifier("later-region")
     }
 }
 

@@ -19,8 +19,8 @@ final class CompleteTests: XCTestCase {
         app.doneCircle("週報を書く").tap()
         XCTAssertTrue(app.toast.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["元に戻す"].exists, "a repeating task did not leave the list")
-        // A week later: below every dated task and above 日付なし.
-        scrollUntilHittable(app.staticTexts["日付なし"], in: app, "the 日付なし section")
-        app.assertOrder([app.task("本を返す"), app.task("週報を書く"), app.staticTexts["日付なし"]])
+        // A week later: below every task of the week and above the region after it.
+        scrollUntilHittable(app.laterRegion, in: app, "the later region")
+        app.assertOrder([app.task("本を返す"), app.task("週報を書く"), app.laterRegion])
     }
 }
