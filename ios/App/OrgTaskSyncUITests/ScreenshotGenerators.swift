@@ -40,6 +40,18 @@ final class ScreenshotGenerators: XCTestCase {
     func testSyncSheetLight() { sync("light") }
     func testSyncSheetDark() { sync("dark") }
 
+    /// The app icon as the home screen shows it, in the simulator's own
+    /// appearance.
+    func testHomeScreen() {
+        _ = launchApp()
+        XCUIDevice.shared.press(.home)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCTAssertTrue(
+            springboard.icons["Org TaskSync"].waitForExistence(timeout: 10),
+            "the home screen did not show the app")
+        screenshot("home")
+    }
+
     private func start(_ appearance: String) -> XCUIApplication {
         let app = launchApp(appearance: appearance)
         XCTAssertTrue(app.task("歯医者の予約").waitForExistence(timeout: 10), "the agenda did not load")
