@@ -74,7 +74,7 @@ The tests are an executable that calls `XCTMain`, not a `swift test` target, bec
 
 The app targets iOS 26 or later. Liquid Glass comes from the standard bars, toolbar, sheets and menus, plus a glass background on the quick-add bar and the toast; rows stay plain, in system colours and text styles, so Dynamic Type, light and dark, and Reduce Transparency work as in system apps. At accessibility text sizes a row puts the time above the title.
 
-The app icon is a checkmark inside a sync ring. `App/Icon/render.sh` draws it as SVG in three appearances (default, dark, and tinted, which is grayscale because iOS applies the tint) and renders each to an opaque 1024 px PNG in `OrgTaskSync/Assets.xcassets/AppIcon.appiconset` with resvg and ImageMagick from the flake's nixpkgs. Edit the script and run it again to change the icon; the PNGs are committed so a build needs neither tool.
+The app icon is a circle split into two halves, the computer's and the phone's, with one tick across the gap: two copies, one truth. `App/Icon/render.sh` draws it as SVG in three appearances (default, dark, and tinted, which is grayscale because iOS applies the tint) and renders each to an opaque 1024 px PNG in `OrgTaskSync/Assets.xcassets/AppIcon.appiconset` with resvg and ImageMagick from the flake's nixpkgs. Edit the script and run it again to change the icon; the PNGs are committed so a build needs neither tool.
 
 ### libgit2 for iOS
 

@@ -2,43 +2,47 @@
 # Draws the app icon and renders the three iOS appearances into the asset
 # catalog: default, dark and tinted (grayscale; iOS applies the tint).
 # Run from anywhere: ios/App/Icon/render.sh
+#
+# The icon is a circle split in two halves, the computer's and the phone's,
+# with one tick across the gap: two copies, one truth.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out="$here/../OrgTaskSync/Assets.xcassets/AppIcon.appiconset"
 mkdir -p "$out"
 
-# $1 file, $2 background fill, $3 glyph fill, $4.. extra <defs>
+# $1 file, $2 background, $3 left half, $4 right half, $5 tick on the left
+# half, $6 tick on the right half. Each half is shifted 10 px out from the
+# centre, and so is its part of the tick, so the tick lines up across the gap.
 svg() {
+  local tick='points="362,520 466,622 676,400" fill="none" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"'
   cat >"$here/$1.svg" <<SVG
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3CCB8F"/>
-      <stop offset="1" stop-color="#0E7A66"/>
-    </linearGradient>
-    <linearGradient id="glyph" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5BE3A8"/>
-      <stop offset="1" stop-color="#22A884"/>
-    </linearGradient>
+    <clipPath id="L"><path d="M502,212 A300,300 0 0 0 502,812 Z"/></clipPath>
+    <clipPath id="R"><path d="M522,212 A300,300 0 0 1 522,812 Z"/></clipPath>
   </defs>
   <rect width="1024" height="1024" fill="$2"/>
-  <g fill="none" stroke="$3" stroke-width="64" stroke-linecap="round">
-    <path d="M230.1 409.4 A300 300 0 0 1 766.8 353.3"/>
-    <path d="M793.9 614.6 A300 300 0 0 1 257.2 670.7"/>
+  <g clip-path="url(#L)">
+    <circle cx="502" cy="512" r="300" fill="$3"/>
+    <polyline $tick stroke="$5" transform="translate(-10,0)"/>
   </g>
-  <g fill="$3">
-    <path d="M806.8 422.6 L831.8 315.8 L701.8 390.8 Z"/>
-    <path d="M217.2 601.4 L192.2 708.2 L322.2 633.2 Z"/>
+  <g clip-path="url(#R)">
+    <circle cx="522" cy="512" r="300" fill="$4"/>
+    <polyline $tick stroke="$6" transform="translate(10,0)"/>
   </g>
-  <path d="M392 522 L472 602 L632 432" fill="none" stroke="$3"
-        stroke-width="76" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
 SVG
 }
 
-svg AppIcon 'url(#bg)' '#FFFFFF'
-svg AppIcon-dark '#0F1A17' 'url(#glyph)'
-svg AppIcon-tinted '#000000' '#FFFFFF'
+ink='#17212A'
+cream='#F1E9D8'
+# A deeper teal than the concept's #3C6A61, so the icon stands apart from
+# light teal wallpapers.
+svg AppIcon '#2E5C53' "$ink" "$cream" "$cream" "$ink"
+# On a near-black background an ink half would vanish, so the teal moves
+# into the left half.
+svg AppIcon-dark '#101614' '#3F7A6E' "$cream" "$cream" '#101614'
+svg AppIcon-tinted '#000000' '#5A5A5A' '#FFFFFF' '#FFFFFF' '#000000'
 
 for name in AppIcon AppIcon-dark AppIcon-tinted; do
   nix run --inputs-from "$here/../../.." nixpkgs#resvg -- \
